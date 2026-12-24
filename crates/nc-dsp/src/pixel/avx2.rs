@@ -65,6 +65,7 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
         sad_quads_16x16,
         sad_4x4_macroblock,
         macroblock_sad: Some(macroblock_sad),
+        macroblock_within: Some((luma_within, chroma_skip)),
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
         satd_8x8_quads: None,
@@ -674,6 +675,18 @@ unsafe fn macroblock_sad(
         luma_quadrants: luma_quadrants as u8,
         chroma,
     }
+}
+
+/// The largest SAD of a 4x4 block: a limit above it always holds.
+const MAX_4X4_SAD: u32 = 16 * 255;
+
+#[target_feature(enable = "avx2")]
+unsafe fn luma_within(luma: BlockPair<'_>, limit: u32) -> bool {
+    // SAFETY: Dsp validated the 16x16 pair.
+    let [top, bottom] = unsafe { luma_sad_lanes(luma) };
+    let limit = _mm_set1_epi16(limit.min(MAX_4X4_SAD) as i16);
+    let over = _mm_cmpgt_epi16(_mm_max_epi16(top, bottom), limit);
+    _mm_movemask_epi8(over) == 0
 }
 
 /// Complete one plane before allocating registers for the other plane.

@@ -122,3 +122,37 @@ pub(super) fn amvp(
     candidates.resize(2, Mv16::ZERO);
     [candidates[0], candidates[1]]
 }
+
+/// Vectors by list.
+#[cfg(test)]
+type Lists = [Option<Mv16>; 2];
+
+/// The merge list of `size` and the AMVP lists (by list and `AmvrShift`) of
+/// a unit with these spatial `neighbours` (B1, A1, B0, A0, B2) and `history`
+/// (oldest first), in a slice of one preceding and one following picture:
+/// what the encoder's B pictures must derive (`motion/bi.rs`).
+#[cfg(test)]
+pub(crate) fn reference_lists(
+    neighbours: [Option<Lists>; 5],
+    history: &[Lists],
+    size: usize,
+) -> (Vec<Lists>, impl Fn(usize, u32) -> [Mv16; 2]) {
+    let motion = |lists: Lists| Motion {
+        lists: lists.map(|v| {
+            v.map(|vector| Vector {
+                reference: 0,
+                vector,
+            })
+        }),
+        ..Motion::default()
+    };
+    let neighbours = neighbours.map(|n| n.map(motion));
+    let history: Vec<_> = history.iter().map(|&lists| motion(lists)).collect();
+    let merged = merge(neighbours, &history, [1, 1], size as u8, None)
+        .iter()
+        .map(|m| m.lists.map(|v| v.map(|v| v.vector)))
+        .collect();
+    (merged, move |list, shift| {
+        amvp(neighbours, &history, list, 0, [&[1], &[-1]], shift, None)
+    })
+}

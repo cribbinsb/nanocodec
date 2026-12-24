@@ -1,7 +1,9 @@
 //! Inter macroblock decision: candidate vectors, skip and static-skip
 //! vectors, predicted vectors and reference indices, and their motion bits.
 
-use super::{H264Backend, MB_SIZE, MbChoice, PredictedVectors, PredictionCache};
+use super::stress::RandomSyntax;
+use super::{H264Backend, InterMotion, MB_SIZE, MbChoice, PredictedVectors, PredictionCache};
+use crate::cabac::SliceKind;
 use crate::macroblock::{
     Prediction, Residual, ResidualSkip, copy_prediction_views, inter_residual_skip,
     inter_residual_skip_views, predict_inter, predict_inter_chroma, write_chroma_prediction,
@@ -73,9 +75,8 @@ impl H264Backend {
     ) -> (MbChoice, ResidualSkip) {
         // A cached prediction belongs to one macroblock of this frame (the
         // cache is cleared per frame), so position and vector identify it.
-        let exact = self.exact_luma.take().filter(|cached| {
-            cached.origin == (x, y) && cached.mv == mv && cached.ref_idx == self.selected_ref
-        });
+        let exact = self.exact_luma.take();
+        let exact = exact.filter(|cached| cached.is_single((x, y), mv, self.selected_ref));
         if let Some(exact) = exact {
             pred.luma = exact.pixels;
             predict_inter_chroma(&self.mc, reference, x, y, mv, pred);
@@ -102,10 +103,7 @@ impl H264Backend {
         predicted: PredictedVectors,
         (pred, zero16): (&mut Prediction, ResidualSkip),
     ) -> (MbChoice, ResidualSkip) {
-        let unsplit = MbChoice::Inter {
-            partition: MbPartition::P16x16,
-            mvs: [mv; 4],
-        };
+        let unsplit = MbChoice::Inter(InterMotion::unsplit(mv));
         // P_Skip as early as possible (the reference encoder's order): the
         // skip vector passing all residual thresholds needs no partition search.
         // With threshold scales above 1 this is a deliberate speed/quality tradeoff.
@@ -145,7 +143,7 @@ impl H264Backend {
         }
         predict_inter(&self.mc, reference, x, y, &mvs, pred);
         let zero = inter_residual_skip(&self.dsp, source, pred, x, y, &self.quantizers);
-        (MbChoice::Inter { partition, mvs }, zero)
+        (MbChoice::Inter(InterMotion::single(partition, mvs)), zero)
     }
 
     /// Whether intra refresh allows each 8x8 quadrant's vector of the
@@ -190,30 +188,16 @@ impl H264Backend {
         // The exact-ranking cache holds this whole-sample prediction at
         // best: the reference blocks themselves.
         self.exact_luma.set(None);
-        let skip = Some(mv) == predicted.skip;
+        let unsplit = InterMotion::unsplit(mv);
         if zero.all() {
             write_prediction_views(recon, pos, &luma, &chroma);
-            let coded = if skip {
-                CodedMb::Skip(mv)
-            } else {
-                CodedMb::Inter {
-                    partition: MbPartition::P16x16,
-                    mvs: [mv; 4],
-                    ref_idx: self.coded_ref_idx(),
-                    mvp: Some(predicted.mvp),
-                    residual: &Residual::EMPTY_INTER,
-                }
-            };
+            let coded = self.inter_syntax(block, &unsplit, &Residual::EMPTY_INTER);
             self.write_coded(&coded, Self::mb_index(block));
             return None;
         }
         copy_prediction_views(pred, (&luma, &chroma));
         if self.tuning.partition_search < 0.5 {
-            let unsplit = MbChoice::Inter {
-                partition: MbPartition::P16x16,
-                mvs: [mv; 4],
-            };
-            return Some((unsplit, zero));
+            return Some((MbChoice::Inter(unsplit), zero));
         }
         // The skip vector with a residual: the split search decides, from
         // the prediction and skips already in hand.
@@ -224,6 +208,67 @@ impl H264Backend {
             predicted,
             (pred, zero),
         ))
+    }
+
+    /// The syntax coding the inter macroblock `block` with `motion` and
+    /// `residual`: `P_Skip` for the skip vector with nothing to code
+    /// (§7.4.4), and in a B slice its types ([`Self::b_syntax`]).
+    #[inline]
+    pub(super) fn inter_syntax<'r>(
+        &self,
+        block: &Block,
+        motion: &InterMotion,
+        residual: &'r Residual,
+    ) -> CodedMb<'r> {
+        if self.slice == SliceKind::B {
+            return self.b_syntax(block, motion, residual);
+        }
+        let mvs = motion.mvs;
+        if motion.partition == MbPartition::P16x16
+            && residual.is_empty()
+            && Some(mvs[0]) == self.skip_mv_of(block)
+            && !self.keeps_skips_coded()
+        {
+            return CodedMb::Skip(mvs[0]);
+        }
+        self.p_syntax(block, motion, residual)
+    }
+
+    /// [`Self::inter_syntax`] where a trial prices the residual: in a P slice
+    /// the macroblock in full, even with nothing left to code.
+    #[inline]
+    pub(super) fn trial_syntax<'r>(
+        &self,
+        block: &Block,
+        motion: &InterMotion,
+        residual: &'r Residual,
+    ) -> CodedMb<'r> {
+        if self.slice == SliceKind::B {
+            return self.b_syntax(block, motion, residual);
+        }
+        self.p_syntax(block, motion, residual)
+    }
+
+    /// The inter macroblock `block` of a P slice, coded in full.
+    fn p_syntax<'r>(
+        &self,
+        block: &Block,
+        motion: &InterMotion,
+        residual: &'r Residual,
+    ) -> CodedMb<'r> {
+        CodedMb::Inter {
+            partition: motion.partition,
+            mvs: motion.mvs,
+            ref_idx: self.coded_ref_idx(),
+            mvp: self.known_mvp(block),
+            residual,
+        }
+    }
+
+    /// Whether random decisions code the macroblock in full although it could
+    /// be skipped.
+    pub(super) fn keeps_skips_coded(&self) -> bool {
+        self.random.as_ref().is_some_and(RandomSyntax::keeps_coded)
     }
 
     /// The skip and 16x16 predicted vectors of `block`. The engine asks for
@@ -317,6 +362,7 @@ impl H264Backend {
     /// (`predicted_vectors`) instead of deriving the neighbours again.
     /// Measured (callgrind, 2026-12-04, early skip on): see the commit.
     pub(super) fn static_skip_mv(&self, block: &Block) -> Mv {
+        debug_assert_eq!(self.slice, SliceKind::P);
         let index = Self::mb_index(block);
         if let Some(cache) = self.predicted.get()
             && cache.index == index
@@ -362,14 +408,17 @@ impl H264Backend {
 
     #[inline(never)]
     fn compute_predicted_vectors(&self, block: &Block) -> PredictedVectors {
+        if self.slice == SliceKind::B {
+            return self.b_predicted_vectors(block);
+        }
         let index = Self::mb_index(block);
         let nb = self.neighbours(block);
         let ref_idx = self.selected_ref;
-        let mvp = predict_16x16(&nb, ref_idx);
+        let mvp = predict_16x16::<0>(&nb, ref_idx);
         let skip = match self.predicted.get() {
             Some(cache) if cache.index == index => cache.skip,
             _ if ref_idx == 0 => skip_mv_from(&nb, || mvp),
-            _ => skip_mv_from(&nb, || predict_16x16(&nb, 0)),
+            _ => skip_mv_from(&nb, || predict_16x16::<0>(&nb, 0)),
         };
         let ref_idx_bits = self.ref_idx_bits_from_nb(&nb);
         self.predicted.set(Some(PredictionCache {
@@ -386,7 +435,7 @@ impl H264Backend {
         }
     }
 
-    fn neighbours(&self, block: &Block) -> Neighbours<'_> {
+    pub(super) fn neighbours(&self, block: &Block) -> Neighbours<'_> {
         let (col, row) = Self::mb_index(block);
         Neighbours::of(&self.mbs, self.params.mb_cols, col, row)
     }

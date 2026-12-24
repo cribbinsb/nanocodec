@@ -101,6 +101,7 @@ impl BlockCoder {
                 filter: None,
                 skip_mode: false,
                 reference: 0,
+                compound: false,
                 chroma_mode: coded_chroma,
                 coarse_mv: false,
             },

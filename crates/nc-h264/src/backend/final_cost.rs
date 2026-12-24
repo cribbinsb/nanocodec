@@ -26,12 +26,11 @@ use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
 use nc_encoder::{Block, FinalCandidate, Mv};
 
-use super::{H264Backend, MB_SIZE};
+use super::{H264Backend, InterMotion, MB_SIZE};
 use crate::macroblock::{
     IntraModes, Residual, ResidualKind, ResidualSkip, predict_inter_chroma,
     reconstruct_chroma_into, reconstruct_luma_into, transform_luma, transform_macroblock,
 };
-use crate::mbinfo::MbPartition;
 use crate::predict::{
     Availability, ChromaMode, Edges, Intra16x16Mode, chroma_8x8, dc_16x16_sse, luma_16x16,
 };
@@ -261,21 +260,11 @@ impl H264Backend {
     }
 
     /// CABAC bits of `block` coded as `candidate` with `residual`, at the
-    /// slice's contexts as they stand (`P_Skip` where it qualifies).
+    /// slice's contexts as they stand (`P_Skip` or `B_Skip` where it qualifies).
     fn final_bits(&self, block: &Block, candidate: FinalCandidate, residual: &Residual) -> f32 {
         match candidate {
             FinalCandidate::Inter(mv) => {
-                let coded = if Some(mv) == self.skip_mv_of(block) && residual.is_empty() {
-                    CodedMb::Skip(mv)
-                } else {
-                    CodedMb::Inter {
-                        partition: MbPartition::P16x16,
-                        mvs: [mv; 4],
-                        ref_idx: self.coded_ref_idx(),
-                        mvp: self.known_mvp(block),
-                        residual,
-                    }
-                };
+                let coded = self.inter_syntax(block, &InterMotion::unsplit(mv), residual);
                 self.mb_bits(block, &coded)
             }
             FinalCandidate::Intra => {
@@ -305,11 +294,7 @@ impl H264Backend {
     ) {
         let cached = self.exact_luma.take();
         match &cached {
-            Some(c)
-                if c.origin == (block.x, block.y)
-                    && c.mv == mv
-                    && c.ref_idx == self.selected_ref =>
-            {
+            Some(c) if c.is_single((block.x, block.y), mv, self.selected_ref) => {
                 *luma = c.pixels;
             }
             _ => self

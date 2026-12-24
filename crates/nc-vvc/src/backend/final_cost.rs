@@ -37,6 +37,7 @@ use nc_dsp::BlockSize;
 use nc_encoder::{Block, CodecBackend, FinalCandidate, PredictionMode, ScreenPlane};
 
 use super::VvcBackend;
+use super::references::CachedMotion;
 use crate::intra::{self, DC, HORIZONTAL, PLANAR, VERTICAL};
 use crate::{inter_cost, transform_tree};
 
@@ -144,7 +145,8 @@ impl VvcBackend {
             FinalCandidate::Inter(mv) => {
                 // As with HEVC final pricing, leave a matching exact
                 // prediction in the cache for the eventual CU coding.
-                let cached = (self.cached_luma == Some((*block, mv, self.active_ref)))
+                let motion = CachedMotion::Single(mv, self.active_ref);
+                let cached = (self.cached_luma == Some((*block, motion)))
                     .then_some(self.cached_luma_samples.as_slice());
                 let (distortion, bits) = inter_cost::luma_cost(
                     &self.dsp,

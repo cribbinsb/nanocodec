@@ -51,6 +51,9 @@ export function tickMs(tick) { return tick * 1000 / SOURCE_FPS; }
 /** The tick nearest to a source time in milliseconds. */
 export function tickAt(ms) { return Math.round(ms * SOURCE_FPS / 1000); }
 
+/** The last tick at or before a source time in milliseconds. */
+export function tickBefore(ms) { return Math.floor(ms * SOURCE_FPS / 1000 + EPSILON); }
+
 /** The frame of an `fps` video shown at `tick`. */
 export function frameAtTick(tick, fps) { return Math.floor(tick * fps / SOURCE_FPS + EPSILON); }
 

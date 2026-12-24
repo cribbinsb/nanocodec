@@ -17,7 +17,7 @@ use crate::params::{LayerParams, PersistParams, RateParams};
 use crate::partition::Block;
 use crate::partition_plan::Partition;
 use crate::rate_control::api::{
-    KeyRequest, RateControl, ReceiverReport, selects_default_controller,
+    KeyRequest, RateControl, ReceiverReport, TemporalPattern, selects_default_controller,
 };
 use crate::rate_control::block_terms::propagation::Propagation;
 use crate::rate_control::block_terms::reuse::ReuseRefine;
@@ -121,6 +121,13 @@ impl<B: CodecBackend> Encoder<B> {
             Some(padding) => padding.reconstruction(&self.dsp, coded),
             None => coded,
         }
+    }
+
+    /// The codec's backend as the last frame left it, for a codec's own checks of
+    /// what it coded.
+    #[must_use]
+    pub fn backend(&self) -> &B {
+        &self.backend
     }
 
     /// Visible size of the last reconstruction, without copying its pixels.
@@ -269,6 +276,9 @@ impl<B: CodecBackend> Encoder<B> {
             self.layer.rate_control_ladder,
         )?;
         controller.set_codec(self.config.codec);
+        if self.delay.is_on() {
+            controller.set_delayed(self.reordered_offsets);
+        }
         Ok(controller)
     }
 
@@ -283,12 +293,13 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .map_or(&self.structure, |spatial| spatial.structure.base());
         let legal = structure.legal_patterns();
+        let codable = |code| TemporalPattern::of_code(code).is_some_and(|p| legal.contains(p));
         // Rounded: the parameters are small pattern codes.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let codes = [params.structure_force, params.structure_force_rest].map(|c| c.round() as u8);
-        if codes.iter().any(|&code| code > 0 && !legal.contains(&code)) {
+        if codes.iter().any(|&code| code > 0 && !codable(code)) {
             return Err(RateControlError(
-                "rate.structure_force / rate.structure_force_rest name a pattern this stream cannot code (its layer count or a fixed structure)",
+                "rate.structure_force / rate.structure_force_rest name a pattern this stream cannot code (its layer count, its delay or a fixed structure)",
             ));
         }
         // A fixed layered structure (one pattern, no flat cadence to open)
@@ -296,7 +307,9 @@ impl<B: CodecBackend> Encoder<B> {
         // a forced allocation would never be admitted: refused, not ignored
         // (pre-review of the 2026-12-09 stack, finding 5: fixed L1T2 forced
         // to depth 0.25 and 2.0 coded identical streams).
-        let fixed_layered = legal.start() == legal.end() && !legal.contains(&1);
+        let fixed_layered = legal
+            .only()
+            .is_some_and(|only| only != TemporalPattern::Flat);
         let (depth, base_cadence, leaf) = forced_allocation(params);
         let allocation = depth.is_some() || base_cadence.is_some() || leaf.is_some();
         if fixed_layered && allocation {
@@ -330,10 +343,8 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let controller = self.new_layer_rate_controller(config, rate_params)?;
         let layer = self.default_layer(controller, rate_params);
-        let port = DefaultController::new(layer)
-            .with_steering(steered)
-            .with_structure_choice(rate_params)?;
-        Ok(Box::new(port))
+        let port = DefaultController::new(layer).with_steering(steered);
+        Ok(Box::new(port.with_structure_choice(rate_params)?))
     }
 
     /// The default controller's layer driving `controller`, with its block
@@ -341,13 +352,18 @@ impl<B: CodecBackend> Encoder<B> {
     fn default_layer(&self, controller: LevelEngine, rate_params: &RateParams) -> Layer {
         let persist = PersistParams::from_overrides(&self.config.params);
         let layers = LayerParams::from_overrides(&self.config.params);
-        let planner = Self::default_block_planner(&persist, &layers);
+        // Block quantizers are all the first-key refinement needs: it runs
+        // whether or not another block term is on. Not on a spatial stream:
+        // its lower layers have no block planner to apply the map with, and
+        // would keep only the finer frame step (review 2026-12-22).
+        let refines =
+            B::SUPPORTS_BLOCK_QP && rate_params.first_key_refine_qp > 0. && self.spatial.is_none();
         Layer::new(controller)
             .with_reuse(
                 self.default_reuse(rate_params, &persist),
                 self.default_reuse_quantizers(),
             )
-            .with_first_key(planner)
+            .with_first_key(refines)
             .with_propagation(Self::default_propagation(rate_params, &layers))
     }
 
@@ -653,16 +669,6 @@ impl<B: CodecBackend> Encoder<B> {
             f64::from(layers.propagation_grid),
             f64::from(rate_params.prekey_quiet),
         ))
-    }
-
-    /// Whether the legacy encoder builds a block planner for this stream's
-    /// settings (`construct.rs`): its first-key refinement goes through it,
-    /// so the port refines only where it would.
-    ///
-    /// Variance AQ is left out: it acts at fixed QP only, so under rate
-    /// control it builds nothing (review 2026-12-11).
-    fn default_block_planner(persist: &PersistParams, layers: &LayerParams) -> bool {
-        B::SUPPORTS_BLOCK_QP && (persist.reuse >= 0.5 || Propagation::new(layers).is_some())
     }
 
     /// The quantizers the legacy port's reuse level is read from: the

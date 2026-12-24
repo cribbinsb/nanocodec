@@ -5,11 +5,13 @@
 //! than it shows.
 
 use super::FrameStart;
+use super::delay_queue::Turn;
 use super::{EncodedFrame, Encoder};
 use crate::backend::CodecBackend;
 use crate::config::EncoderConfig;
 use crate::hold::FrameHold;
 use crate::startup_lookahead::startup_scene_profile;
+use crate::timeline::FrameTime;
 use nc_analysis::Analyzer;
 use nc_analysis::motion::SB as ANALYSIS_BLOCK;
 use nc_common::{
@@ -19,12 +21,16 @@ use nc_common::{
 use nc_dsp::Dsp;
 use std::cell::{OnceCell, RefCell};
 
+/// Why the calls that return their input's packet are refused on a stream
+/// with a frame of delay.
+const INPUTS_WAIT: &str = "a stream with a frame of delay is coded through encode_delayed";
+
 impl<B: CodecBackend> Encoder<B> {
     /// Start the staged frame: its time, and its index unless it is not
     /// coded. A frame held (`hold.rs`, unless it is coded as a repeat) is
     /// finished here, returned as the error (boxed: a frame not coded is
-    /// the rare path, and the result stays small). The input is dated first,
-    /// once: the key schedule counts it whether or not it is coded, and an
+    /// the rare path, and the result stays small). The input was dated on
+    /// arrival, once: the key schedule counts it whether or not it is coded, and an
     /// input at a key deadline is never held: it is coded as the key even if it
     /// repeats the picture shown, as a repeat-coding stream
     /// (`hold.code_skip`) codes it, so a key's interval is bounded however
@@ -32,22 +38,26 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn begin_frame(
         &mut self,
         source: &mut FrameSource<'_>,
-        timestamp_us: Option<i64>,
+        time: FrameTime,
+        turn: Turn,
     ) -> Result<FrameStart, Box<EncodedFrame>> {
-        let time = self.timeline.next(timestamp_us);
         self.frame_time = time;
         // The controller hears of the input before its hold decision.
         self.plugged_advance(time.interval);
-        let held = self.hold_due(source);
+        let held = turn.held.unwrap_or_else(|| self.hold_due(source));
         let omitted = held && !self.hold.as_ref().is_some_and(FrameHold::emits_repeats);
         if omitted && !self.periodic_key() {
             return Err(Box::new(self.hold_frame(time)));
         }
         self.switched_recon = None;
-        let index = self.next_index;
         self.drain_plugged_queue();
-        self.next_index += 1;
-        Ok(FrameStart { index, time, held })
+        let index = self.take_index(turn.place);
+        Ok(FrameStart {
+            index,
+            time,
+            held,
+            turn,
+        })
     }
 
     /// The startup look-ahead: the first frame, which `analyzer` has just
@@ -65,6 +75,11 @@ impl<B: CodecBackend> Encoder<B> {
     /// Encode one frame, timed one nominal frame after the previous one.
     /// `source` must match the configured dimensions; it is read in place,
     /// as [`Encoder::encode_raw`] reads a camera frame.
+    ///
+    /// # Panics
+    ///
+    /// If it does not, or on a stream with a frame of delay, which only
+    /// [`Encoder::new_delayed`] creates ([`Encoder::encode_delayed`]).
     pub fn encode(&mut self, source: &Picture) -> EncodedFrame {
         self.encode_picture(source, None)
     }
@@ -87,6 +102,7 @@ impl<B: CodecBackend> Encoder<B> {
             (self.config.width, self.config.height),
             "source picture does not match the encoder configuration"
         );
+        assert!(!self.delay.is_on(), "{INPUTS_WAIT}");
         self.encode_frame(RawFrame::from_picture(source), timestamp_us)
     }
 
@@ -99,7 +115,9 @@ impl<B: CodecBackend> Encoder<B> {
     /// # Errors
     ///
     /// [`nc_common::Error::InvalidDimensions`] if the frame's planes do not
-    /// have the configured size; nothing is encoded then.
+    /// have the configured size, [`nc_common::Error::OutOfOrder`] on a stream
+    /// with a frame of delay ([`Encoder::encode_delayed`]); nothing is
+    /// encoded then.
     pub fn encode_raw(&mut self, frame: &RawFrame<'_>) -> Result<EncodedFrame, nc_common::Error> {
         self.encode_raw_timed(frame, None)
     }
@@ -124,6 +142,9 @@ impl<B: CodecBackend> Encoder<B> {
         timestamp_us: Option<i64>,
     ) -> Result<EncodedFrame, nc_common::Error> {
         frame.check(self.config.width, self.config.height)?;
+        if self.delay.is_on() {
+            return Err(nc_common::Error::OutOfOrder(INPUTS_WAIT));
+        }
         Ok(self.encode_frame(*frame, timestamp_us))
     }
 
@@ -188,6 +209,23 @@ impl<B: CodecBackend> Encoder<B> {
         with_frame_fetch(&dsp, &mut self.source_buffers, frame, |fetch| {
             scaler.scale(&dsp, fetch, target);
         });
+    }
+}
+
+/// Copy `frame`, in any layout, into `target` of its size.
+pub(super) fn copy_raw(dsp: &Dsp, frame: &RawFrame<'_>, target: &mut Picture) {
+    dsp.copy_plane(
+        &frame.luma(),
+        &mut target.plane_mut(PlaneIndex::Y).view_mut(),
+    );
+    let [_, u_out, v_out] = target.planes_mut();
+    let (mut u_out, mut v_out) = (u_out.view_mut(), v_out.view_mut());
+    match frame {
+        RawFrame::I420 { u, v, .. } => {
+            dsp.copy_plane(u, &mut u_out);
+            dsp.copy_plane(v, &mut v_out);
+        }
+        RawFrame::Nv12 { uv, .. } => dsp.deinterleave_uv(uv, &mut u_out, &mut v_out),
     }
 }
 

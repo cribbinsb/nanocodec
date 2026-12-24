@@ -11,9 +11,9 @@
 //! answer is the mini-GOP's: its plan, layer rows, drop eligibility,
 //! `compute`, reference slots and temporal ids, and its commit
 //! (`TemporalStructure::choose_next_pattern`). The encoder's own choice under
-//! a plugged controller is to continue: the current pattern, flat from a
-//! restart (`TemporalStructure::continued_pattern`). Without rate control
-//! nothing chooses and the stream codes flat
+//! a plugged controller is to continue: the current pattern, from a restart
+//! flat, or pairs with a frame of delay (`TemporalStructure::continued_pattern`). Without rate control
+//! nothing chooses and the stream codes that
 //! (`TemporalStructure::configured_pattern`). An answer outside the options is coded as the encoder's
 //! own choice (the trace counts and warns it, `traced.rs`).
 //!
@@ -114,9 +114,10 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             index.saturating_sub(self.layer.cadence_origin)
         };
-        let cadence_open = legal.contains(&1) && distance.is_multiple_of(CHUNK_FRAMES);
+        let cadence_open =
+            legal.contains(TemporalPattern::Flat) && distance.is_multiple_of(CHUNK_FRAMES);
         let own = self.structure.continued_pattern(restarts);
-        if legal.start() == legal.end() && !cadence_open {
+        if legal.only().is_some() && !cadence_open {
             self.structure.choose_next_pattern(Some(own));
             return;
         }
@@ -131,7 +132,7 @@ impl<B: CodecBackend> Encoder<B> {
             _ => encoder_place,
         };
         let target_bps = self.plugged.as_ref().map_or(0, |p| p.config.target_bps);
-        let patterns: Vec<TemporalPattern> = legal.filter_map(TemporalPattern::of_layers).collect();
+        let patterns: Vec<TemporalPattern> = legal.iter().collect();
         let rows: Vec<Vec<LayerBudget>> = patterns
             .iter()
             .map(|&pattern| self.plugged_layers(target_bps, pattern))
@@ -149,14 +150,12 @@ impl<B: CodecBackend> Encoder<B> {
                 },
             })
             .collect();
-        let as_pattern =
-            |layers| TemporalPattern::of_layers(layers).unwrap_or(TemporalPattern::Flat);
         let offered = StructureOptions {
             picture: index,
             cadence_distance: distance,
             options: &options,
-            current: as_pattern(self.structure.current_pattern()),
-            encoder_pattern: as_pattern(own),
+            current: self.structure.current_pattern(),
+            encoder_pattern: own,
             encoder_cadence: cadence_open.then(|| {
                 u32::try_from(encoder_place.1)
                     .ok()
@@ -176,12 +175,14 @@ impl<B: CodecBackend> Encoder<B> {
             StructureChoice::Pattern {
                 pattern,
                 flat_cadence,
-            } if offered.admits(answer) => (pattern.layers(), flat_cadence),
+            } if offered.admits(answer) => (pattern, flat_cadence),
             // An illegal answer is the trace's to report (`traced.rs`).
             _ => (own, None),
         };
         self.structure.choose_next_pattern(Some(pattern));
-        if cadence_open || key {
+        // A B pattern runs on the encoder's cadence: its anchors take the finer
+        // places.
+        if cadence_open || key || pattern.reorders() {
             plugged.structure.staged = Some(cadence.map_or(CadenceOwner::Encoder, |cadence| {
                 let period = u64::from(cadence.period());
                 CadenceOwner::Chosen(ChosenCadence {
@@ -227,27 +228,29 @@ impl<B: CodecBackend> Encoder<B> {
         if !base.at_mini_gop_start(restarts) {
             return;
         }
-        let index = structure.layer_coded_count(0);
+        let index = structure.next_layer_index(0);
+        let layer = spatial.layer(&self.layer, 0);
         let distance = if key {
             0
         } else {
-            index.saturating_sub(self.layer.cadence_origin)
+            index.saturating_sub(layer.cadence_origin)
         };
         let legal = base.legal_patterns();
-        let cadence_open = legal.contains(&1) && distance.is_multiple_of(CHUNK_FRAMES);
+        let cadence_open =
+            legal.contains(TemporalPattern::Flat) && distance.is_multiple_of(CHUNK_FRAMES);
         let own = base.continued_pattern(restarts);
-        if legal.start() == legal.end() && !cadence_open {
+        if legal.only().is_some() && !cadence_open {
             if let Some(spatial) = self.spatial.as_mut() {
                 spatial.structure.choose_next_pattern(own);
             }
             return;
         }
-        let patterns: Vec<TemporalPattern> = legal.filter_map(TemporalPattern::of_layers).collect();
+        let patterns: Vec<TemporalPattern> = legal.iter().collect();
         let target_bps = self.plugged.as_ref().map_or(0, |p| p.config.target_bps);
         let rows: Vec<Vec<LayerBudget>> = patterns
             .iter()
-            .map(|pattern| {
-                let layers = structure.layer_patterns(pattern.layers());
+            .map(|&pattern| {
+                let layers = structure.layer_patterns(pattern);
                 self.plugged_spatial_rows(target_bps, Some(layers))
                     .unwrap_or_default()
             })
@@ -261,15 +264,13 @@ impl<B: CodecBackend> Encoder<B> {
                 flat_cadences: &[],
             })
             .collect();
-        let as_pattern =
-            |layers| TemporalPattern::of_layers(layers).unwrap_or(TemporalPattern::Flat);
-        let encoder_place = self.layer.cadence.place(distance).unwrap_or((0, 1));
+        let encoder_place = layer.cadence.place(distance).unwrap_or((0, 1));
         let offered = StructureOptions {
             picture: index,
             cadence_distance: distance,
             options: &options,
-            current: as_pattern(base.current_pattern()),
-            encoder_pattern: as_pattern(own),
+            current: base.current_pattern(),
+            encoder_pattern: own,
             encoder_cadence: cadence_open.then(|| {
                 u32::try_from(encoder_place.1)
                     .ok()
@@ -288,7 +289,7 @@ impl<B: CodecBackend> Encoder<B> {
         };
         let answer = plugged.control.plan_structure(&offered);
         let pattern = match answer {
-            StructureChoice::Pattern { pattern, .. } if offered.admits(answer) => pattern.layers(),
+            StructureChoice::Pattern { pattern, .. } if offered.admits(answer) => pattern,
             _ => own,
         };
         if let Some(spatial) = self.spatial.as_mut() {

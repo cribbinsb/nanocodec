@@ -43,8 +43,8 @@
 //!   (`plugged_structure.rs`); `RateConfig::layers` carries the chosen
 //!   pattern's rows at main's measured per-picture split
 //!   ([`picture_weights`]), not yet configurable;
-//! - `FrameParams::scene_change`: always false (the encoder runs no
-//!   scene-cut test);
+//! - `FrameParams::scene_change`: only where the temporal structure may choose
+//!   B patterns, which look for cuts (`TemporalStructure::observe_prediction`);
 //! - spatial layers: per temporal unit (`plugged_spatial.rs`);
 //! - `--qp-replay`: the controller is told the forced step before it
 //!   decides (`FrameParams::forced`); the picture is coded at it, never
@@ -56,7 +56,6 @@
 //! unchanged and keeps an independent record and gross-failure warnings
 //! (`rate_control/traced.rs`): the `--rate-log` is written from its rows ([`Encoder::take_rate_trace_row`]).
 
-use super::frame_schedule::cadence_motion_hint;
 use super::plugged_blocks::{KeptPicture, PluggedBlocks, picture_cells};
 use super::plugged_layers::TemporalRows;
 use super::plugged_spatial::{PluggedUnit, UnitPictures};
@@ -67,8 +66,7 @@ use super::plugged_structure::PluggedStructure;
 use super::{EncodedFrame, Encoder, FrameSchedule, FrameStart};
 use crate::aq::BlockAq;
 use crate::backend::{CodecBackend, FrameType};
-use crate::layer::LayerPosition;
-use crate::qp_cadence::nearest_quantizer;
+use crate::qp_cadence::{MotionHint, nearest_quantizer};
 use crate::rate_control::api::{
     Attempt, CodeDecision, Complexity, ComplexityValues, Decision, DropPolicy, Feedback,
     ForcedStep, FrameKind, FrameParams, KeptStats, KeyCause, LayerBudget, Measurements, PictureIds,
@@ -82,6 +80,7 @@ use crate::rate_control::{ForcedQuantizer, RateControlConfig, RunningStillness};
 use crate::reference_refinement::RefineTools;
 use crate::spatial::MAX_SPATIAL_LAYERS;
 use crate::structure::FrameReferences;
+use crate::timeline::FrameTime;
 use nc_analysis::FrameAnalysis;
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
 use nc_common::{Picture, SourceFetch};
@@ -255,36 +254,37 @@ fn key_cause(index: u64, on_schedule: bool) -> KeyCause {
 /// reference distances, which a dropped picture can leave gaps in.
 fn picture_ids(index: u64, key: bool, references: &FrameReferences) -> PictureIds {
     let back = |distance: u32| index.checked_sub(u64::from(distance));
+    let ahead = |distance: u32| Some(index + u64::from(distance));
     PictureIds {
         picture: index,
         primary: (!key)
             .then(|| back(references.reference.distance))
             .flatten(),
-        secondary: references
-            .secondary
-            .filter(|_| !key)
-            .and_then(|link| back(link.distance)),
+        secondary: references.secondary.filter(|_| !key).and_then(|link| {
+            if references.secondary_follows() {
+                ahead(link.distance)
+            } else {
+                back(link.distance)
+            }
+        }),
     }
 }
 
 /// The input's pre-analysis as the trait's complexity view (zeros and
 /// `None` without an analysis: a picture below the analysis pyramid's
 /// minimum size, or a repeat frame, which is not analysed), for a picture
-/// `distance` pictures after its reference on a picture `width` samples
-/// wide: its block sums are made only where the controller reads them.
+/// that moves as `motion` says: its block sums are made only where the
+/// controller reads them.
 pub(super) fn complexity(
     analysis: Option<&FrameAnalysis>,
-    distance: u32,
-    width: usize,
+    motion: Option<MotionHint>,
 ) -> Complexity<'_> {
     let Some(analysis) = analysis else {
         return Complexity::from_values(ComplexityValues::default());
     };
-    // Scene: how does the camera move, and how much of the change does
-    // motion compensation remove? The QP cadence's motion gate's own
-    // reading (`cadence_motion_hint`: the camera at any distance, the share
-    // only at distance 1), measured in f32: the casts back are exact.
-    let motion = cadence_motion_hint(analysis.scene(), distance, width).map(|m| {
+    // The QP cadence's motion gate's own reading (`cadence_motion_hint`),
+    // measured in f32: the casts back are exact.
+    let motion = motion.map(|m| {
         (
             m.camera_motion as f32,
             m.compensable.map(|share| share as f32),
@@ -403,9 +403,8 @@ impl<B: CodecBackend> Encoder<B> {
         references: &FrameReferences,
     ) -> Option<f64> {
         // Scene: how does the picture move (the inheritance's motion backoff)?
-        let motion = analysis.and_then(|a| {
-            cadence_motion_hint(a.scene(), references.reference.distance, self.layer.width)
-        });
+        let motion =
+            analysis.and_then(|a| self.cadence_motion(a.scene(), references.reference.distance));
         self.inherited_depth(motion)
     }
 
@@ -619,19 +618,36 @@ impl<B: CodecBackend> Encoder<B> {
         nearest_quantizer(&self.rate_steps, bounds, step / scale)
     }
 
-    /// An input arrived at `interval` seconds after the preceding one
+    /// The next input, captured at `timestamp_us` if known, arrived: its time,
+    /// and the channel drains up to it.
+    pub(super) fn date_input(&mut self, timestamp_us: Option<i64>) -> FrameTime {
+        let time = self.timeline.next(timestamp_us);
+        let elapsed = self.plugged_interval(time.interval);
+        if let Some(plugged) = self.plugged.as_mut() {
+            plugged.queue.arrive(elapsed);
+        }
+        time
+    }
+
+    /// The `interval` of an input under the plugged controller: the nominal
+    /// one where it is `None`, none before the first picture.
+    fn plugged_interval(&self, interval: Option<f64>) -> Duration {
+        let nominal = Duration::from_micros(self.timeline.nominal_us().unsigned_abs());
+        if self.plugged.as_ref().is_some_and(|p| p.started) {
+            interval.map_or(nominal, Duration::from_secs_f64)
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    /// The input coded next came `interval` seconds after the preceding one
     /// (`None`: the nominal interval): the controller hears it before the
     /// input's hold decision, which may read its view (`hold_view`); the
     /// encoder's own queue drains at [`Self::drain_plugged_queue`].
     pub(super) fn plugged_advance(&mut self, interval: Option<f64>) {
-        let nominal = Duration::from_micros(self.timeline.nominal_us().unsigned_abs());
+        let elapsed = self.plugged_interval(interval);
         let Some(plugged) = self.plugged.as_mut() else {
             return;
-        };
-        let elapsed = if plugged.started {
-            interval.map_or(nominal, Duration::from_secs_f64)
-        } else {
-            Duration::ZERO
         };
         plugged.started = true;
         plugged.elapsed = elapsed;
@@ -668,6 +684,21 @@ impl<B: CodecBackend> Encoder<B> {
         // input or keeps the layered place, as for any drop.
         self.next_index -= 1;
         Some(self.drop_frame(start.index, start.time))
+    }
+
+    /// `bytes` leave in a dropped picture's place (`CodecBackend::drop_between`):
+    /// the encoder's own queue, its counts and the rate log hold them. The
+    /// controller is not told of so few.
+    pub(super) fn charge_stand_in(&mut self, bytes: usize) {
+        let Some(plugged) = self.plugged.as_mut() else {
+            return;
+        };
+        let bits = 8 * bytes as u64;
+        let queue = &mut plugged.queue;
+        let room = (queue.capacity_bits(), queue.room_bits(), plugged.strict);
+        plugged.stats.send(bits, room);
+        queue.charge(bits);
+        plugged.control.note_stand_in_bits(bits);
     }
 
     /// Whether the plugged controller may drop the input `start` as
@@ -718,10 +749,15 @@ impl<B: CodecBackend> Encoder<B> {
             place.flat_offsets = Some(self.layer.cadence.flat_offsets(distance, depth));
         }
         let inheritance_strength = self.inheritance_strength(analysis, &references);
+        // Scene: how does the camera move, and how much of the change does
+        // motion compensation remove?
+        let motion =
+            analysis.and_then(|a| self.cadence_motion(a.scene(), references.reference.distance));
         let Some(mut plugged) = self.plugged.take() else {
             return false;
         };
-        self.follow_plugged_pattern(&mut plugged, references.position);
+        self.follow_plugged_pattern(&mut plugged, references.pattern());
+        let hard_room_bits = plugged.strict.then(|| plugged.queue.room_bits());
         let size = (self.layer.width, self.layer.height);
         let block_quantizers = self.block_quantizer_grid();
         let blocks = plugged.blocks.stats(analysis, size, block_quantizers);
@@ -736,7 +772,7 @@ impl<B: CodecBackend> Encoder<B> {
             referenced: key || !references.is_disposable(),
             droppable,
             protected_after: self.protected_after(droppable),
-            scene_change: false,
+            scene_change: self.structure.scene_starts(),
             key_cause: key.then_some(key_cause(start.index, schedule.on_schedule)),
             frames_to_next_key: schedule
                 .key_horizon
@@ -744,11 +780,13 @@ impl<B: CodecBackend> Encoder<B> {
             repeat: schedule.repeat,
             hold: self.hold_trace,
             cadence,
-            complexity: complexity(analysis, references.reference.distance, self.layer.width),
+            complexity: complexity(analysis, motion),
             reference_step: plugged.slot_steps[references.reference.slot].filter(|_| !key),
-            hard_room_bits: plugged.strict.then(|| plugged.queue.room_bits()),
+            hard_room_bits,
             blocks,
             ids: picture_ids(start.index, key, &references),
+            reordered: references.reordered,
+            passed_places: schedule.passed_places,
             inheritance_strength,
             forced: self.forced_step(&plugged.config, schedule.repeat),
         };
@@ -760,14 +798,12 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// A structure switch (flat <-> layered) changes the layer rows: the
     /// controller of `plugged` sees them before the first picture of the
-    /// new structure, the picture at `position`.
+    /// new structure, `active`.
     pub(super) fn follow_plugged_pattern(
         &self,
         plugged: &mut PluggedRate,
-        position: LayerPosition,
+        active: TemporalPattern,
     ) {
-        let active =
-            TemporalPattern::of_layers(position.pattern_layers()).unwrap_or(TemporalPattern::Flat);
         if active != plugged.active_pattern {
             plugged.active_pattern = active;
             let rate_config = self.plugged_rate_config(&plugged.config, active);

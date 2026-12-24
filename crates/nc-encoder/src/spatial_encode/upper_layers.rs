@@ -4,7 +4,7 @@
 
 use super::{LayerFrameMetadata, next_layer_hme_seed, operating_point_mask};
 use crate::backend::{CodecBackend, FramePlan, FrameType, SpatialLayerFrame};
-use crate::encoder::block_plan::on_reuse_chain;
+use crate::encoder::block_plan::is_on_reuse_chain;
 use crate::encoder::picture_coding::bit_count;
 use crate::encoder::recon_analysis::{measured_against, slot_pictures};
 use crate::encoder::staging::{analysed_size, copy_visible};
@@ -33,6 +33,7 @@ impl<B: CodecBackend> Encoder<B> {
         let sid = layer_plan.spatial_id;
         let layer_reset = key_unit || layer_plan.enhancement_repair;
         let mut recon_buf = self.prepare_upper_layer_state(layer_plan);
+        self.align_layer_cadence(layer_plan.starts, layer_plan.layer_frame_index);
         // The layer's picture is started once for its analysis and its coding.
         let (next_hme, (layer_bytes, layer_quantizer)) =
             self.with_layer_frame(full_src, |encoder, frame| {
@@ -66,6 +67,7 @@ impl<B: CodecBackend> Encoder<B> {
             layer_plan.references.refresh,
             false,
         );
+        self.note_hidden_layer(layer_plan, layer_bytes.len());
         self.store_visible_recon(recon_buf);
         let ((layer_w, layer_h), op_mask) = {
             let spatial = self.spatial.as_mut().expect("spatial mode");
@@ -338,6 +340,7 @@ impl<B: CodecBackend> Encoder<B> {
             temporal_id: layer_plan.temporal_id,
             key_unit,
             intra_only: layer_plan.intra_only,
+            display_index: self.spatial.as_ref().map_or(0, |s| s.unit_index),
             from_base_only: layer_plan.spatial_id > 0
                 && (key_unit || layer_plan.enhancement_repair)
                 && !layer_plan.intra_only,
@@ -409,7 +412,7 @@ impl<B: CodecBackend> Encoder<B> {
             return self.plan_plugged_blocks(analysis).reuse_frame;
         }
         let index = layer_plan.layer_frame_index;
-        let reuse_frame = on_reuse_chain(rc_key, &layer_plan.references);
+        let reuse_frame = is_on_reuse_chain(rc_key, &layer_plan.references);
         self.reuse_frame = reuse_frame.then_some(index);
         // Scene: which blocks have been still for several frames?
         let Some((analysis, still)) = analysis.and_then(|a| Some((a, a.scene().still()?))) else {

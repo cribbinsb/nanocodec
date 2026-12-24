@@ -190,18 +190,6 @@
     "toward_slower": null,
     "toward_faster": 0.1227
    },
-   "slower": {
-    "k": 0.1221,
-    "chord": [
-     "h264@slow",
-     "h264"
-    ],
-    "on_front": false,
-    "j": -16.21,
-    "fps": 101.30430577758496,
-    "toward_slower": null,
-    "toward_faster": null
-   },
    "veryfast": {
     "k": 0.257,
     "chord": [

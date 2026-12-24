@@ -394,6 +394,27 @@ impl PreAnalysis {
         (total as f64 / (self.blocks.cells().len().max(1) * BLOCK * BLOCK) as f64) as f32
     }
 
+    /// Whether [`Self::mean_variance`] is below `limit`. Exact, and cheap where
+    /// it is not: the blocks' sums of squares are never negative, so once the
+    /// rows read reach the limit's own total no later row can bring the mean
+    /// under it.
+    #[must_use]
+    pub fn mean_variance_is_below(&self, limit: f32) -> bool {
+        let samples = self.blocks.cells().len() * BLOCK * BLOCK;
+        let enough = f64::from(limit) * samples as f64;
+        if let Some(totals) = self.sums.totals.get() {
+            return (totals.sum_sq_dev as f64) < enough;
+        }
+        let mut sum = 0_u64;
+        for row in self.blocks.cells().chunks(self.cols().max(1)) {
+            sum += row.iter().map(|b| u64::from(b.sum_sq_dev)).sum::<u64>();
+            if sum as f64 >= enough {
+                return false;
+            }
+        }
+        (sum as f64) < enough
+    }
+
     /// `per_sad` of each block's change against the reference's source
     /// ([`PreAnalysis::scene_sads`]), summed over the frame: the scene's
     /// own change, at any reference distance. The blocks' own SADs also
@@ -855,6 +876,20 @@ mod tests {
         let rows = pass.rows();
         pass.run_to(dsp, (&mut fetch, against), rows, half.half_to_fill());
         pass.finish()
+    }
+
+    #[test]
+    fn the_variance_bound_agrees_with_the_mean() {
+        let dsp = Dsp::new();
+        let picture = textured(64, 32, 0);
+        let mean = analyze(&dsp, &picture, None).mean_variance();
+        for limit in [0., 0.5 * mean, 0.999 * mean, 1.001 * mean, 2. * mean] {
+            let pre = analyze(&dsp, &picture, None);
+            assert_eq!(pre.mean_variance_is_below(limit), mean < limit);
+            assert!(!pre.totals_made(), "it needs no total");
+            let _ = pre.mean_variance();
+            assert_eq!(pre.mean_variance_is_below(limit), mean < limit);
+        }
     }
 
     #[test]

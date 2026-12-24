@@ -7,11 +7,10 @@ use super::mode_syntax::{CompoundInterMode, InterMode, intra_inter_context, skip
 use super::p_intra::InterFrameIntra;
 use super::prediction::{CodedPrediction, Prediction, WarpedPrediction};
 use super::residual::PlaneResidual;
-use super::{Av1Backend, TxMode, to_av1_mv, to_engine_mv};
+use super::{Av1Backend, BlockLists, TxMode, to_av1_mv, to_engine_mv};
 use crate::cfl::ChromaFromLuma;
 use crate::intra::LumaIntra;
-use crate::modeinfo::{Av1Mv, InterRefs, MI_LOG2, ModeInfo};
-use crate::mvref::find_compound_mv_stack;
+use crate::modeinfo::{Av1Mv, BlockMode, InterRefs, MI_LOG2, ModeInfo};
 use crate::obu::FrameKind;
 use crate::tx_partition::TxSplit;
 use nc_common::{Picture, PlaneIndex, Source};
@@ -77,8 +76,11 @@ impl Av1Backend {
         let skip = residuals.iter().all(|r| r.eob == 0);
 
         let (above, left) = self.neighbours(block);
-        self.writer
-            .write_bool(skip, &mut self.cdfs.skip[skip_context(above, left)]);
+        let skip_mode = self.write_skip_mode(block, compound, skip, (above, left));
+        if !skip_mode {
+            self.writer
+                .write_bool(skip, &mut self.cdfs.skip[skip_context(above, left)]);
+        }
         let area = (block.x, block.y, block.width(), block.height());
         let segment_cdfs = &mut self.cdfs.segment_id;
         (self.segments).write(&mut self.writer, segment_cdfs, area, block_q_idx, skip);
@@ -89,14 +91,20 @@ impl Av1Backend {
             mode_detail: intra_mode.mode.symbol() as u8,
             ..ModeInfo::block(block.log2_width, block.log2_height)
         };
-        self.write_block_mode(
-            block,
-            coded,
-            intra_mode,
-            cfl.as_ref(),
-            (above, left),
-            &mut info,
-        );
+        if let Some(pair) = compound.filter(|_| skip_mode) {
+            info.mv = pair.mvs[0];
+            info.mode = BlockMode::SkipMode;
+            info.mode_detail = InterRefs::LastLast2.code();
+        } else {
+            self.write_block_mode(
+                block,
+                coded,
+                intra_mode,
+                cfl.as_ref(),
+                (above, left),
+                &mut info,
+            );
+        }
 
         // A skipped block codes no tree: its transform is the block.
         let (tx_split, luma_leaves) = if skip {
@@ -123,7 +131,7 @@ impl Av1Backend {
         }
         self.record_block(block, info, tx_split);
         self.scratch.uv_mode = LumaIntra::DC;
-        self.current = None;
+        self.lists = BlockLists::default();
         self.active_ref = ReferenceChoice::Primary;
         self.use_block_qindex(self.frame_q_idx);
     }
@@ -206,12 +214,7 @@ impl Av1Backend {
                     &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
                 );
                 self.write_comp_ref_frame(above, left);
-                let stack = find_compound_mv_stack(
-                    &self.grids.mode_info,
-                    block.x,
-                    block.y,
-                    block.log2_size(),
-                );
+                let stack = self.compound_for(block).stack;
                 let mode = self.choose_compound_inter_mode(&stack, compound.mvs);
                 self.write_compound_inter_mode(&stack, compound.mvs, mode);
                 let global = mode == CompoundInterMode::GlobalGlobal;

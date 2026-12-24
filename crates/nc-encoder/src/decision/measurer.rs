@@ -74,14 +74,12 @@ pub(crate) fn leaf_area<B: CodecBackend>(block: &Block) -> usize {
 /// reconstructions carry extended borders, and vectors that reach past them
 /// use a clamped copy of the reference window.
 ///
-/// Not generic over the backend (only [`Measurer::new`] is): its methods
+/// Not generic over the backend (only the constructors are): its methods
 /// stay shared, out-of-line functions, as before rectangular leaves. Generic,
 /// every method inlined into its single caller per backend and H.264 Fast
 /// cost +0.5-0.8% Jetson cycles.
 pub(crate) struct Measurer<'a> {
-    pub(super) dsp: &'a Dsp,
-    src: PlaneView<'a>,
-    plane: &'a Plane,
+    trial: BlockTrial<'a>,
     /// The whole reference plane, borders included, and the block's
     /// top-left in its coordinates: positions are offsets into this one
     /// view, so a measurement needs no window construction.
@@ -89,6 +87,16 @@ pub(crate) struct Measurer<'a> {
     origin: (isize, isize),
     /// The block's variance against windows of `padded`.
     windows: WindowVariance<'a>,
+}
+
+/// One block and one reference: its predictions with the codec's own filter
+/// and their residual. What an average of two references needs of each; the
+/// bilinear search windows, which cost more to set up than the rest, are
+/// [`Measurer`]'s.
+pub(crate) struct BlockTrial<'a> {
+    pub(super) dsp: &'a Dsp,
+    src: PlaneView<'a>,
+    plane: &'a Plane,
     block: Block,
     pub(super) size: BlockSize,
     /// Intra refresh: vectors this window forbids measure as
@@ -167,22 +175,10 @@ impl<'a> MeasureSetup<'a> {
     }
 }
 
-impl<'a> Measurer<'a> {
-    /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]), set up
-    /// by default.
-    pub(crate) fn new<B: CodecBackend>(
-        dsp: &'a Dsp,
-        source: &'a Source<'a>,
-        reference: &'a Picture,
-        block: &Block,
-    ) -> Self {
-        Self::with_setup::<B>(dsp, source, reference, block, MeasureSetup::default())
-    }
-
-    /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]) with
-    /// `setup`.
+impl<'a> BlockTrial<'a> {
+    /// The trial of leaf `block` of backend `B` ([`leaf_extent`]) with `setup`.
     #[inline]
-    pub(crate) fn with_setup<B: CodecBackend>(
+    pub(super) fn new<B: CodecBackend>(
         dsp: &'a Dsp,
         source: &'a Source<'a>,
         reference: &'a Picture,
@@ -190,22 +186,12 @@ impl<'a> Measurer<'a> {
         setup: MeasureSetup<'a>,
     ) -> Self {
         let (w, h) = leaf_extent::<B>(block);
-        let plane = reference.plane(PlaneIndex::Y);
-        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, w, h);
-        let padded = plane.padded_view();
-        let size = BlockSize::new(w, h).expect("engine blocks are kernel sizes");
         Self {
             dsp,
-            windows: dsp.window_variance(size, &padded, &src),
-            src,
-            plane,
-            padded,
-            origin: (
-                (block.x + plane.border_x()) as isize,
-                (block.y + plane.border_y()) as isize,
-            ),
+            src: source.plane(PlaneIndex::Y).block(block.x, block.y, w, h),
+            plane: reference.plane(PlaneIndex::Y),
             block: *block,
-            size,
+            size: BlockSize::new(w, h).expect("engine blocks are kernel sizes"),
             refresh: setup.refresh,
             scratch: setup.scratch,
             energy: setup.energy,
@@ -280,19 +266,6 @@ impl<'a> Measurer<'a> {
         }
     }
 
-    /// Residual statistics of the block predicted at `mv` with the codec's
-    /// own luma interpolation `filter` (the prediction the codec will code).
-    pub(crate) fn measure_exact(&self, mv: Mv, filter: Filter) -> Variance {
-        if !self.allows(mv) {
-            return FORBIDDEN_STATS;
-        }
-        if mv.is_full_pel() {
-            // Whole-sample vectors are copies under any filter.
-            return self.measure(mv);
-        }
-        self.with_exact_prediction(mv, filter, |stats, _, _| stats)
-    }
-
     /// Borrow the exact samples while they are alive, avoiding a second filter
     /// when a backend preserves the improving candidate for reconstruction.
     pub(super) fn with_exact_prediction<R>(
@@ -331,19 +304,34 @@ impl<'a> Measurer<'a> {
         }
     }
 
-    /// [`Self::measure_exact`]'s prediction into `pred` (the block's area):
-    /// its residual statistics and, when the measurer measures energy, the
-    /// prediction's AC energy from the same pass.
-    fn predict_into(
+    /// Predict the block at `mv` with `filter` into `pred` (its area), in
+    /// samples: a half of the average of two (H.264 §8.4.2.3.1).
+    pub(super) fn predict_samples_into(&self, filter: Filter, mv: Mv, pred: &mut [u8]) {
+        let (dx, dy) = mv.full_pel();
+        let per_unit = filter.positions() as i32 / MV_UNITS_PER_SAMPLE;
+        let (phase_x, phase_y) = mv.fraction();
+        let phases = ((phase_x * per_unit) as usize, (phase_y * per_unit) as usize);
+        let before = filter.before() as isize;
+        let extra = filter.taps() - 1;
+        let (w, h) = self.extent();
+        let origin = (
+            self.block.x as isize + dx as isize - before,
+            self.block.y as isize + dy as isize - before,
+        );
+        self.fill_prediction(filter, origin, (w + extra, h + extra), phases, pred);
+    }
+
+    /// The prediction whose filter window starts at `(x0, y0)` and covers
+    /// `(span_w, span_h)`, at sub-sample phases `(fx, fy)`, into `pred`.
+    #[inline]
+    fn fill_prediction(
         &self,
         filter: Filter,
-        x0: isize,
-        y0: isize,
+        (x0, y0): (isize, isize),
         (span_w, span_h): (usize, usize),
-        fx: usize,
-        fy: usize,
+        (fx, fy): (usize, usize),
         pred: &mut [u8],
-    ) -> (Variance, Option<u64>) {
+    ) {
         let (w, h) = self.extent();
         let mut dst = PlaneViewMut::new(pred, w, w, h).expect("block fits");
         let predict = |window: &PlaneView<'_>, dst: &mut PlaneViewMut<'_>| {
@@ -369,14 +357,32 @@ impl<'a> Measurer<'a> {
                 .expect("window covers its samples");
             predict(&window, &mut dst);
         }
+    }
+
+    /// [`Self::measure_exact`]'s prediction into `pred` (the block's area):
+    /// its residual statistics and, when the measurer measures energy, the
+    /// prediction's AC energy from the same pass.
+    fn predict_into(
+        &self,
+        filter: Filter,
+        x0: isize,
+        y0: isize,
+        (span_w, span_h): (usize, usize),
+        fx: usize,
+        fy: usize,
+        pred: &mut [u8],
+    ) -> (Variance, Option<u64>) {
+        self.fill_prediction(filter, (x0, y0), (span_w, span_h), (fx, fy), pred);
+        let (w, h) = self.extent();
+        let dst = PlaneView::new(pred, w, w, h).expect("block fits");
         // Even-row distortion has no fused form, as for whole-sample
         // vectors (`measure_with_energy`): the energy is measured later
         // from the pixels where it is needed.
         if self.energy && self.even_rows.is_none() {
-            let (stats, energy) = self.stats_and_energy(&dst.as_view());
+            let (stats, energy) = self.stats_and_energy(&dst);
             (stats, Some(energy))
         } else {
-            (self.residual_stats(&dst.as_view()), None)
+            (self.residual_stats(&dst), None)
         }
     }
 
@@ -390,6 +396,120 @@ impl<'a> Measurer<'a> {
             measured.residual,
             u64::from(measured.prediction.n_variance(area)),
         )
+    }
+
+    /// The source block's AC energy ([`crate::psy::ac_energy`]), found once
+    /// and only when asked for: from the pre-analysis moments where they
+    /// cover the block (the same value), else with a variance pass.
+    pub(super) fn source_energy(&self) -> u64 {
+        if let Some(energy) = self.source_energy.get() {
+            return energy;
+        }
+        let block = &self.block;
+        let energy = self
+            .source_moments
+            .filter(|_| block.is_square())
+            .and_then(|pre| pre.luma_energy(block.x, block.y, block.log2_width))
+            .unwrap_or_else(|| ac_energy(self.dsp, self.size, &self.src));
+        self.source_energy.set(Some(energy));
+        energy
+    }
+
+    /// Whether the label dump prices every intra trial
+    /// ([`DecisionScratch::record_intra_trials`]).
+    pub(super) fn records_intra_trials(&self) -> bool {
+        self.scratch.is_some_and(|s| s.records_intra_trials.get())
+    }
+
+    /// Keep `trial` for the label dump (only while it records them).
+    pub(super) fn record_intra_trial(&self, trial: IntraTrialLabel) {
+        if let Some(scratch) = self.scratch {
+            scratch.intra_trial.set(Some(trial));
+        }
+    }
+
+    /// AC energy of the prediction at `mv` ([`crate::psy`]): `pixels` when the
+    /// caller holds them (exact sub-sample predictions), otherwise the
+    /// whole-sample reference block; 0 for vectors intra refresh forbids.
+    pub(super) fn prediction_energy(&self, mv: Mv, pixels: Option<&[u8]>) -> u64 {
+        let (w, h) = self.extent();
+        let energy = |view: &PlaneView<'_>| ac_energy(self.dsp, self.size, view);
+        if let Some(pixels) = pixels {
+            return energy(&PlaneView::new(pixels, w, w, h).expect("prediction covers the block"));
+        }
+        if !self.allows(mv) {
+            return 0;
+        }
+        let (dx, dy) = mv.full_pel();
+        let (x, y) = (
+            self.block.x as isize + dx as isize,
+            self.block.y as isize + dy as isize,
+        );
+        if let Some(view) = self.plane.region(x, y, w, h) {
+            energy(&view)
+        } else {
+            let gathered = clamped_window(self.plane, x, y, w, h);
+            energy(&PlaneView::new(&gathered, w, w, h).expect("window covers its samples"))
+        }
+    }
+}
+
+impl<'a> core::ops::Deref for Measurer<'a> {
+    type Target = BlockTrial<'a>;
+
+    #[inline]
+    fn deref(&self) -> &BlockTrial<'a> {
+        &self.trial
+    }
+}
+
+impl<'a> Measurer<'a> {
+    /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]), set up
+    /// by default.
+    pub(crate) fn new<B: CodecBackend>(
+        dsp: &'a Dsp,
+        source: &'a Source<'a>,
+        reference: &'a Picture,
+        block: &Block,
+    ) -> Self {
+        Self::with_setup::<B>(dsp, source, reference, block, MeasureSetup::default())
+    }
+
+    /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]) with
+    /// `setup`.
+    #[inline]
+    pub(crate) fn with_setup<B: CodecBackend>(
+        dsp: &'a Dsp,
+        source: &'a Source<'a>,
+        reference: &'a Picture,
+        block: &Block,
+        setup: MeasureSetup<'a>,
+    ) -> Self {
+        let trial = BlockTrial::new::<B>(dsp, source, reference, block, setup);
+        let plane = trial.plane;
+        let padded = plane.padded_view();
+        Self {
+            windows: dsp.window_variance(trial.size, &padded, &trial.src),
+            padded,
+            origin: (
+                (block.x + plane.border_x()) as isize,
+                (block.y + plane.border_y()) as isize,
+            ),
+            trial,
+        }
+    }
+
+    /// Residual statistics of the block predicted at `mv` with the codec's
+    /// own luma interpolation `filter` (the prediction the codec will code).
+    pub(crate) fn measure_exact(&self, mv: Mv, filter: Filter) -> Variance {
+        if !self.allows(mv) {
+            return FORBIDDEN_STATS;
+        }
+        if mv.is_full_pel() {
+            // Whole-sample vectors are copies under any filter.
+            return self.measure(mv);
+        }
+        self.with_exact_prediction(mv, filter, |stats, _, _| stats)
     }
 
     /// [`Self::measure`] of the whole-sample vector `mv` and, when the
@@ -425,36 +545,6 @@ impl<'a> Measurer<'a> {
             )
         };
         (stats, Some(energy))
-    }
-
-    /// The source block's AC energy ([`crate::psy::ac_energy`]), found once
-    /// and only when asked for: from the pre-analysis moments where they
-    /// cover the block (the same value), else with a variance pass.
-    pub(super) fn source_energy(&self) -> u64 {
-        if let Some(energy) = self.source_energy.get() {
-            return energy;
-        }
-        let block = &self.block;
-        let energy = self
-            .source_moments
-            .filter(|_| block.is_square())
-            .and_then(|pre| pre.luma_energy(block.x, block.y, block.log2_width))
-            .unwrap_or_else(|| ac_energy(self.dsp, self.size, &self.src));
-        self.source_energy.set(Some(energy));
-        energy
-    }
-
-    /// Whether the label dump prices every intra trial
-    /// ([`DecisionScratch::record_intra_trials`]).
-    pub(super) fn records_intra_trials(&self) -> bool {
-        self.scratch.is_some_and(|s| s.records_intra_trials.get())
-    }
-
-    /// Keep `trial` for the label dump (only while it records them).
-    pub(super) fn record_intra_trial(&self, trial: IntraTrialLabel) {
-        if let Some(scratch) = self.scratch {
-            scratch.intra_trial.set(Some(trial));
-        }
     }
 
     /// The label dump's sums of an intra trial (`IntraTrialLabel`): the source
@@ -495,31 +585,6 @@ impl<'a> Measurer<'a> {
             }
         }
         (mae, sad)
-    }
-
-    /// AC energy of the prediction at `mv` ([`crate::psy`]): `pixels` when the
-    /// caller holds them (exact sub-sample predictions), otherwise the
-    /// whole-sample reference block; 0 for vectors intra refresh forbids.
-    pub(super) fn prediction_energy(&self, mv: Mv, pixels: Option<&[u8]>) -> u64 {
-        let (w, h) = self.extent();
-        let energy = |view: &PlaneView<'_>| ac_energy(self.dsp, self.size, view);
-        if let Some(pixels) = pixels {
-            return energy(&PlaneView::new(pixels, w, w, h).expect("prediction covers the block"));
-        }
-        if !self.allows(mv) {
-            return 0;
-        }
-        let (dx, dy) = mv.full_pel();
-        let (x, y) = (
-            self.block.x as isize + dx as isize,
-            self.block.y as isize + dy as isize,
-        );
-        if let Some(view) = self.plane.region(x, y, w, h) {
-            energy(&view)
-        } else {
-            let gathered = clamped_window(self.plane, x, y, w, h);
-            energy(&PlaneView::new(&gathered, w, w, h).expect("window covers its samples"))
-        }
     }
 
     /// Residual statistics of the block at each of `mvs` (the cross of one

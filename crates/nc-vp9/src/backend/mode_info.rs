@@ -7,7 +7,7 @@ use crate::mvref::MvRefs;
 use crate::probs::{Counts, FrameContext, SWITCHABLE_CONTEXTS, SWITCHABLE_FILTERS};
 use crate::recorder::TileRecorder;
 use crate::transform::TxSize;
-use crate::types::{InterMode, ModeInfo, ModeInfoGrid, max_tx_size, size_group};
+use crate::types::{InterMode, ModeInfo, ModeInfoGrid, Mv, max_tx_size, size_group};
 use crate::{contexts, motion, recorder, segmentation, tables, tree};
 use nc_encoder::{Block, BlockDecision, PredictionMode};
 
@@ -49,15 +49,16 @@ impl Vp9Backend {
     }
 
     /// Write a block's mode info (VP9 §6.4.3 key frames, §6.4.11 inter
-    /// frames): skip, then intra modes or the inter reference, mode and
-    /// vector difference.
+    /// frames): skip, then intra modes or the inter references, mode and
+    /// vector differences. `refs`: the reference vectors into each reference an
+    /// inter block predicts from.
     #[allow(clippy::too_many_lines)]
     pub(super) fn write_mode_info(
         &mut self,
         row: usize,
         col: usize,
         info: &ModeInfo,
-        refs: Option<MvRefs>,
+        refs: &[MvRefs],
     ) {
         self.write_segment_id(row, col, info);
         let fc = &self.context;
@@ -111,31 +112,48 @@ impl Vp9Backend {
             info,
             self.lossless,
         );
-        if let (Some((mode, mv)), Some(refs)) = (info.inter, refs) {
-            let p1 = contexts::single_ref_p1(&self.grids.grid, row, col);
-            self.writer.write_mode(
-                info.secondary_ref,
-                fc.single_ref[p1][0],
-                recorder::single_ref_slot(p1, 0),
-            );
-            counts.single_ref[p1][0][usize::from(info.secondary_ref)] += 1;
-            if info.secondary_ref {
-                let p2 = contexts::single_ref_p2(&self.grids.grid, row, col);
+        if let Some((mode, mv)) = info.inter {
+            if self.header.between {
+                let ctx = contexts::comp_inter(&self.grids.grid, row, col);
                 self.writer.write_mode(
-                    false,
-                    fc.single_ref[p2][1],
-                    recorder::single_ref_slot(p2, 1),
-                ); // GOLDEN_FRAME
-                counts.single_ref[p2][1][0] += 1;
+                    info.is_compound(),
+                    fc.comp_inter[ctx],
+                    recorder::comp_inter_slot(ctx),
+                );
+                counts.comp_inter[ctx][usize::from(info.is_compound())] += 1;
             }
-            let mode_probs = &fc.inter_mode[refs.mode_context];
+            if info.is_compound() {
+                let ctx = contexts::comp_ref(&self.grids.grid, row, col);
+                self.writer
+                    .write_mode(false, fc.comp_ref[ctx], recorder::comp_ref_slot(ctx)); // LAST_FRAME
+                counts.comp_ref[ctx][0] += 1;
+            } else {
+                let p1 = contexts::single_ref_p1(&self.grids.grid, row, col);
+                self.writer.write_mode(
+                    info.secondary_ref,
+                    fc.single_ref[p1][0],
+                    recorder::single_ref_slot(p1, 0),
+                );
+                counts.single_ref[p1][0][usize::from(info.secondary_ref)] += 1;
+                if info.secondary_ref {
+                    let p2 = contexts::single_ref_p2(&self.grids.grid, row, col);
+                    self.writer.write_mode(
+                        false,
+                        fc.single_ref[p2][1],
+                        recorder::single_ref_slot(p2, 1),
+                    ); // GOLDEN_FRAME
+                    counts.single_ref[p2][1][0] += 1;
+                }
+            }
+            let mode_context = refs[0].mode_context;
+            let mode_probs = &fc.inter_mode[mode_context];
             self.writer.write_mode_tree(
                 tree::INTER_MODE,
                 mode_probs,
-                recorder::inter_mode_slot(refs.mode_context),
+                recorder::inter_mode_slot(mode_context),
                 mode as usize,
             );
-            counts.inter_mode[refs.mode_context][mode as usize] += 1;
+            counts.inter_mode[mode_context][mode as usize] += 1;
             if self.header.interp_filter.is_none() {
                 let ctx = contexts::switchable_interp(&self.grids.grid, row, col);
                 let symbol = contexts::filter_symbol(info.filter);
@@ -147,7 +165,9 @@ impl Vp9Backend {
                 );
                 counts.switchable_interp[ctx][symbol] += 1;
             }
-            if mode == InterMode::New {
+            let vectors = std::iter::once(mv).chain(info.golden_mv).zip(refs);
+            for (mv, refs) in vectors.filter(|_| mode == InterMode::New) {
+                let mv = Mv::from(mv);
                 let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
                 let usehp = self.header.allow_hp && motion::uses_high_precision(refs.nearest);
                 motion::encode(&mut self.writer, dr, dc, fc, counts, usehp)

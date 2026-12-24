@@ -245,7 +245,11 @@ impl LevelEngine {
     /// [`Self::cycle_slots`] lists, in its order.
     fn cycle_layers(&self, layer: LayerPosition, distance: u64, count: usize) -> Vec<u8> {
         if layer.is_flat() {
-            return vec![0; count];
+            if self.cadence.is_flat() {
+                return vec![0; count];
+            }
+            let layer = |d: u64| self.reordered.layer_at(d).unwrap_or(0);
+            return self.cadence.cycle(distance).map(layer).collect();
         }
         let positions = layer.cycle();
         let period = positions.len() as u64;
@@ -377,6 +381,9 @@ impl LevelEngine {
     /// +11.87 with the inheritance on, -0.56 and +3.14 with it off
     /// (structure-model depth check, 2026-12-09).
     pub(super) fn cadence_strength_at(&self, hint: &Complexity, depth: Option<f64>) -> f64 {
+        if let Some(strength) = self.reordered.anchor_strength() {
+            return strength;
+        }
         // An unmeasured share reads as no static blocks, as on a frame
         // without a reference (step 7 of the source-history removal).
         let static_fraction = hint.static_fraction.unwrap_or(0.);
@@ -516,9 +523,11 @@ impl LevelEngine {
     /// would put every later T0 on a leaf place and give it the leaf
     /// penalty instead of the base boost (review 2026-12-05, round 6: one T2
     /// repeat at frame 5 of L1T3, period 4, left every later T0 one QP
-    /// coarser than the level instead of four finer).
+    /// coarser than the level instead of four finer). With a frame of delay
+    /// every pattern counts from the one origin, which each mini-GOP is
+    /// aligned to (`Encoder::align_cadence`).
     pub(super) fn cadence_distance(&self, layer: LayerPosition, index: u64) -> u64 {
-        let origin = if layer.is_flat() {
+        let origin = if layer.is_flat() || self.reordered.counts_alike() {
             self.cadence_origin
         } else {
             self.last_key_index
@@ -564,9 +573,15 @@ impl LevelEngine {
 
     /// The QP cadence's offset `distance` frames after the key at
     /// `strength`, scaled by `rate.cadence_depth_scale`: what both the
-    /// cycle solve and the picture plan read.
+    /// cycle solve and the picture plan read. In a B pattern the places of
+    /// the pictures no later mini-GOP predicts from take the pattern's
+    /// offsets at any strength (`reordered.rs`).
     fn cadence_role_offset(&self, distance: u64, strength: f64) -> f64 {
-        self.depth_scale * self.cadence.offset(distance, strength)
+        let offset = self
+            .reordered
+            .offset(distance)
+            .unwrap_or_else(|| self.cadence.offset(distance, strength));
+        self.depth_scale * offset
     }
 
     /// The layer ladder's offset of `position` from its base layer, scaled

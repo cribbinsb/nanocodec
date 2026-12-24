@@ -89,19 +89,30 @@ impl CellSads {
         if self.size != shown.size {
             return true;
         }
-        let (width, height) = self.size;
-        let planes = [
-            ((width, height), slack.luma),
-            ((width.div_ceil(2), height.div_ceil(2)), slack.chroma),
-            ((width.div_ceil(2), height.div_ceil(2)), slack.chroma),
-        ];
         self.sads
             .iter()
             .zip(&shown.sads)
-            .zip(planes)
+            .zip(self.planes(slack))
             .any(|((ours, theirs), (size, per_sample))| {
                 plane_exceeds(ours, theirs, size, per_sample)
             })
+    }
+
+    /// Whether every cell's SAD is at most `slack` per sample of the cell.
+    #[must_use]
+    pub fn within(&self, slack: Slack) -> bool {
+        let nothing = Self {
+            size: self.size,
+            sads: self.sads.each_ref().map(|plane| vec![0; plane.len()]),
+        };
+        !self.exceeds(&nothing, slack)
+    }
+
+    /// Each plane's size and slack per sample.
+    fn planes(&self, slack: Slack) -> [((usize, usize), f64); 3] {
+        let (width, height) = self.size;
+        let chroma = ((width.div_ceil(2), height.div_ceil(2)), slack.chroma);
+        [((width, height), slack.luma), chroma, chroma]
     }
 }
 

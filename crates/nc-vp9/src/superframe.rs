@@ -49,6 +49,8 @@
 //! show them with `show_existing_frame`; stripping such a unit to a hidden
 //! frame adds one ([`strip_superframe_to_base`], [`pack_coded_layers`]).
 
+use std::ops::Range;
+
 use nc_common::decode::{BitReader, DecodeError, Result};
 
 /// Maximum number of frames an Annex B superframe can hold (`VP9 Annex B §B.2`).
@@ -71,6 +73,11 @@ pub(crate) const FRAME_MARKER: u32 = 0b10;
 /// (`frame_marker`, `profile_low_bit`, `profile_high_bit`,
 /// `show_existing_frame = 1`): one byte with the slot (`VP9 §6.2`).
 const SHOW_EXISTING_FRAME: u8 = 0b1000_1000;
+
+/// The one-byte frame that shows the picture in `slot` (`VP9 §6.2`).
+pub(crate) const fn show_existing_frame(slot: u8) -> u8 {
+    SHOW_EXISTING_FRAME | slot
+}
 
 /// VP9 24-bit `sync_code` on key and intra-only frames (`VP9 §6.2.2`).
 pub(crate) const SYNC_CODE: u32 = 0x49_83_42;
@@ -205,7 +212,7 @@ pub fn pack_superframe(frames: &[&[u8]]) -> Vec<u8> {
 /// Append the superframe index of frames of `lengths` bytes (Annex B §B.2):
 /// the marker, each size in the fewest little-endian bytes that hold the
 /// largest, and the marker again.
-fn write_superframe_index(out: &mut Vec<u8>, lengths: &[usize]) {
+pub(crate) fn write_superframe_index(out: &mut Vec<u8>, lengths: &[usize]) {
     assert!(
         (2..=MAX_SUPERFRAME_FRAMES).contains(&lengths.len()),
         "VP9 superframes hold 2 to {MAX_SUPERFRAME_FRAMES} frames"
@@ -535,7 +542,7 @@ fn show_hidden_base(base: &[u8]) -> Result<Vec<u8>> {
         ));
     }
     let slot = refresh.trailing_zeros() as u8;
-    Ok(pack_superframe(&[base, &[SHOW_EXISTING_FRAME | slot]]))
+    Ok(pack_superframe(&[base, &[show_existing_frame(slot)]]))
 }
 
 /// The `refresh_frame_flags` of a Profile 0 frame, read from the header
@@ -571,7 +578,7 @@ fn refresh_frame_flags(frame: &[u8]) -> Result<u8> {
 /// Whether `frame` is shown (`show_existing_frame` or `show_frame`, read
 /// from the first bits of its uncompressed header, VP9 §6.2), without the
 /// frame size the rest of the header needs.
-fn shows_frame(frame: &[u8]) -> Result<bool> {
+pub(crate) fn shows_frame(frame: &[u8]) -> Result<bool> {
     let mut bits = BitReader::new(frame);
     if bits.read_bits(2)? != FRAME_MARKER {
         return Err(DecodeError::Malformed("VP9 frame marker"));
@@ -638,7 +645,7 @@ pub fn pack_coded_layers(coded: &[&[u8]]) -> Result<Vec<u8>> {
                         "VP9 hidden layer frame refreshes no slot to show",
                     ));
                 }
-                let sef = [SHOW_EXISTING_FRAME | (refresh.trailing_zeros() as u8)];
+                let sef = [show_existing_frame(refresh.trailing_zeros() as u8)];
                 let mut slices = Vec::with_capacity(many.len() + 1);
                 slices.extend_from_slice(many);
                 slices.push(&sef);
@@ -648,41 +655,45 @@ pub fn pack_coded_layers(coded: &[&[u8]]) -> Result<Vec<u8>> {
     }
 }
 
-fn is_show_existing_frame(frame: &[u8]) -> Result<bool> {
-    let mut bits = BitReader::new(frame);
-    if bits.read_bits(2)? != FRAME_MARKER {
-        return Err(DecodeError::Malformed("VP9 frame marker"));
-    }
-    if bits.read_bits(2)? != 0 {
-        return Err(DecodeError::Unsupported("VP9 profile other than 0"));
-    }
-    bits.read_bit()
-}
-
-/// Filter the coded spatial layers (`0..N`, excluding any trailing
-/// `show_existing_frame` pointer) of `packet` by `keep(coded_index)` and repack
-/// the kept frames as a valid VP9 packet (or empty `Vec` if none are kept).
+/// Filter the frames of spatial layers in `packet` by `keep(index)`, their place in
+/// it, and repack those kept as a valid VP9 packet (or empty `Vec` if none are kept).
+/// The one-byte headers that show a hidden frame count: those of a stream with a
+/// frame of delay belong to a layer, and one that only ended the packet
+/// ([`pack_coded_layers`]) is past the last layer and made anew where needed.
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError`] if any frame header in `packet` is malformed.
+/// Returns [`DecodeError`] if the header of the last frame kept is malformed.
 pub fn filter_superframe_layers(
     packet: &[u8],
     mut keep: impl FnMut(usize) -> bool,
 ) -> Result<Vec<u8>> {
     let raw_frames = split_superframe(packet).unwrap_or_else(|| vec![trim_escape_padding(packet)]);
-    let mut kept = Vec::with_capacity(raw_frames.len());
-    let mut coded_idx = 0usize;
-    for raw in raw_frames {
-        if is_show_existing_frame(raw)? {
-            continue;
-        }
-        if keep(coded_idx) {
-            kept.push(raw);
-        }
-        coded_idx += 1;
-    }
+    let kept = raw_frames.into_iter().enumerate();
+    let kept: Vec<&[u8]> = kept
+        .filter(|&(index, _)| keep(index))
+        .map(|(_, frame)| frame)
+        .collect();
     pack_coded_layers(&kept)
+}
+
+/// [`filter_superframe_layers`] by where the layers' frames are: those that start in
+/// one of the `kept` byte ranges of `packet` (`nc_encoder::LayerFrameMetadata`).
+///
+/// # Errors
+///
+/// Returns [`DecodeError`] if the header of the last frame kept is malformed.
+pub fn filter_superframe_ranges(packet: &[u8], kept: &[Range<usize>]) -> Result<Vec<u8>> {
+    let frames = split_superframe(packet).unwrap_or_else(|| vec![packet]);
+    let starts = frames.iter().scan(0, |next, frame| {
+        let start = *next;
+        *next += frame.len();
+        Some(start)
+    });
+    let starts: Vec<usize> = starts.collect();
+    filter_superframe_layers(packet, |index| {
+        kept.iter().any(|range| range.contains(&starts[index]))
+    })
 }
 
 #[cfg(test)]
@@ -699,6 +710,8 @@ mod tests {
     fn sample_coded_frame(key: bool, width: usize, height: usize) -> Vec<u8> {
         let header = FrameHeader {
             key,
+            hidden: false,
+            between: false,
             error_resilient: true,
             context_index: 0,
             refresh_context: false,

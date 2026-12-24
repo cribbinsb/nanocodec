@@ -74,6 +74,8 @@ struct FieldOutput {
     poc: i64,
     /// An IDR field, or one with memory management operation 5.
     new_sequence: bool,
+    /// An IDR field.
+    idr: bool,
 }
 
 /// A decoded first field waiting for the second field of its frame.
@@ -158,6 +160,7 @@ pub(super) struct Finished<T: H264Sample> {
     pub visible: Visible<T>,
     pub poc: i64,
     pub new_sequence: bool,
+    pub idr: bool,
     pub reorder_depth: usize,
     pub depths: BitDepths,
 }
@@ -173,6 +176,7 @@ impl<T: H264Sample> Finished<T> {
             },
             poc: output.poc,
             new_sequence: output.new_sequence,
+            idr: output.idr,
             reorder_depth: sps.reorder_frames(),
             depths: sps.depths,
         }
@@ -191,6 +195,7 @@ impl<T: H264Sample> Finished<T> {
             size,
             poc: self.poc,
             new_sequence: self.new_sequence,
+            idr: self.idr,
             reorder_depth: self.reorder_depth,
             depths: self.depths,
         }
@@ -719,6 +724,7 @@ impl<T: H264Sample> Core<T> {
         let output = FieldOutput {
             poc: poc.value(),
             new_sequence: header.idr || reset,
+            idr: header.idr,
         };
         match (structure, first_field) {
             (Structure::Frame, _) => self.finished.push(Finished::new(&sps, picture, output)),
@@ -726,6 +732,7 @@ impl<T: H264Sample> Core<T> {
                 let frame = FieldOutput {
                     poc: first.poc.min(output.poc),
                     new_sequence: first.new_sequence || output.new_sequence,
+                    idr: first.idr,
                 };
                 self.finished.push(Finished::new(&sps, picture, frame));
             }

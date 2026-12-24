@@ -6,7 +6,7 @@ use super::inter_coding::mvd_bits;
 use super::{HevcBackend, cost};
 use crate::backend::HevcParams;
 use crate::contexts::SliceKind;
-use crate::headers::{LongTermEntry, ReferenceSet, sps, vps};
+use crate::headers::{InterLists, LongTermEntry, ReferenceSet, sps, vps};
 use crate::mvpred::{
     AMVP_CANDIDATES, List, MergeList, Motion, ReferenceDistances, SliceLists, amvp_candidates,
     candidate_lists,
@@ -134,6 +134,27 @@ pub(super) struct L1Amvp {
     pub(super) list: [Mv; AMVP_CANDIDATES],
 }
 
+/// Short-term entries of a slice's reference picture set: POC distance back
+/// (negative: ahead) and whether the picture is used.
+#[derive(Debug)]
+pub(super) struct SignedEntries(Vec<(i32, bool)>);
+
+impl SignedEntries {
+    /// The entries before the picture and those after it, as distances,
+    /// nearest first.
+    pub(super) fn split(self) -> [Vec<(u32, bool)>; 2] {
+        let (mut before, mut after): (Vec<_>, Vec<_>) =
+            self.0.into_iter().partition(|&(distance, _)| distance > 0);
+        before.sort_unstable();
+        after.sort_unstable_by_key(|&(distance, _)| -distance);
+        [before, after].map(|side| {
+            side.into_iter()
+                .map(|(distance, used)| (distance.unsigned_abs(), used))
+                .collect()
+        })
+    }
+}
+
 impl HevcBackend {
     /// The recovery point SEI (§D.2.8) of a picture starting an intra-refresh
     /// sweep: decoding from it, pictures are exact from the one the sweep
@@ -172,8 +193,8 @@ impl HevcBackend {
 
     /// The slice reference set with a long-term slot (§7.4.8): the picture
     /// this one predicts from (used), and, kept for later pictures unless
-    /// this one replaces them, slot 0's T0 picture and the long-term slot's
-    /// picture. A recovery picture (predicting from the long-term slot)
+    /// this one replaces them, those the structure still reads
+    /// (`FrameReferences::kept`) and the long-term slot's picture. A recovery picture (predicting from the long-term slot)
     /// replaces every short-term slot, so the pictures it follows, which
     /// the receiver may have lost, leave the set. Returns the short-term
     /// entries (distance, used), nearest first, and the long-term ones.
@@ -182,10 +203,13 @@ impl HevcBackend {
     /// entry ([`Self::long_term_signalled`]), so its distance is not bound
     /// by the POC LSBs (§8.3.2); otherwise (the second reference,
     /// `refs.second`) it is one more short-term entry.
-    pub(super) fn long_term_set(&self) -> (Vec<(u32, bool)>, Vec<LongTermEntry>) {
-        let distance = |slot: usize| self.poc - self.slot_poc[slot];
+    ///
+    /// The anchor shown after a B picture is an entry at a negative distance
+    /// ([`SignedEntries::split`] tells the two sides apart).
+    pub(super) fn long_term_set(&self) -> (SignedEntries, Vec<LongTermEntry>) {
+        let distance = |slot: usize| self.distance_to(slot);
         let is_long_term = |slot: usize| self.is_long_term(slot);
-        let mut set: Vec<(u32, bool)> = Vec::new();
+        let mut set: Vec<(i32, bool)> = Vec::new();
         let mut long_term = Vec::new();
         let mut list = |slot: usize, used: bool| {
             if is_long_term(slot) {
@@ -208,13 +232,40 @@ impl HevcBackend {
         if let Some(second) = self.references.secondary {
             list(second.slot, true);
         }
-        for kept in [0, self.long_term_slot] {
+        let held = self.info.kept_slot.is_kept().then_some(self.long_term_slot);
+        let structure = (0..self.slot_poc.len()).filter(|&s| self.references.kept.contains(s));
+        for kept in structure.chain(held) {
             if !self.references.refresh.contains(kept) {
                 list(kept, false);
             }
         }
-        set.sort_unstable();
-        (set, long_term)
+        (SignedEntries(set), long_term)
+    }
+
+    /// POC distance back to the picture in `slot` (negative: it follows the
+    /// current one).
+    fn distance_to(&self, slot: usize) -> i32 {
+        self.poc.cast_signed() - self.slot_poc[slot].cast_signed()
+    }
+
+    /// How the slice's two lists relate.
+    pub(super) fn inter_lists(&self) -> InterLists {
+        match self.slice {
+            SliceKind::Bi if self.references.secondary_follows() => InterLists::Between,
+            SliceKind::Bi => InterLists::Same,
+            SliceKind::Predicted | SliceKind::Intra => InterLists::L0,
+        }
+    }
+
+    /// [`Self::long_term_set`] with the short-term entries split into those
+    /// before the picture and those after it; empty where slices name an SPS
+    /// set ([`crate::headers::StreamInfo::explicit_reference_sets`]).
+    pub(super) fn explicit_reference_set(&self) -> ([Vec<(u32, bool)>; 2], Vec<LongTermEntry>) {
+        if !self.info.explicit_reference_sets() {
+            return Default::default();
+        }
+        let (short_term, long_term) = self.long_term_set();
+        (short_term.split(), long_term)
     }
 
     /// Whether the picture in `slot` is a long-term entry of the current
@@ -225,10 +276,10 @@ impl HevcBackend {
 
     /// Whether the current picture names the long-term slot's picture as a
     /// long-term entry (`long_term_ref_pics_present_flag`): with an LTR,
-    /// once an earlier picture has, or once neither the picture's reference
-    /// nor its kept T0 picture is that same picture. The pictures right
+    /// once an earlier picture has, or once neither a reference of the picture
+    /// nor one the structure keeps is that same picture. The pictures right
     /// after it is marked predict from it as their short-term reference (or
-    /// keep it as T0) and list it so; a picture marked long-term never
+    /// keep it) and list it so; a picture marked long-term never
     /// returns to short-term (§8.3.2).
     pub(super) fn long_term_signalled(&self) -> bool {
         if !self.info.kept_slot.long_term_refs() {
@@ -238,10 +289,13 @@ impl HevcBackend {
         if self.long_term_poc == Some(held) {
             return true;
         }
-        let slot = self.references.reference.slot;
-        let reference_is_held = slot != self.long_term_slot && self.slot_poc[slot] == held;
-        let t0_is_held = !self.references.refresh.contains(0) && self.slot_poc[0] == held;
-        !(reference_is_held || t0_is_held)
+        let refs = &self.references;
+        let is_held = |slot: usize| slot != self.long_term_slot && self.slot_poc[slot] == held;
+        let read = [Some(refs.reference), refs.secondary];
+        let is_read = read.into_iter().flatten().any(|link| is_held(link.slot));
+        let is_kept = (0..self.slot_poc.len())
+            .any(|s| refs.kept.contains(s) && !refs.refresh.contains(s) && is_held(s));
+        !(is_read || is_kept)
     }
 
     /// The SPS reference picture set of the current picture: its reference
@@ -270,8 +324,7 @@ impl HevcBackend {
     /// The merge list of `block` and its list 0 AMVP list for `ref_idx`.
     pub(super) fn predictors_for(&self, block: &Block, ref_idx: u8) -> Predictors {
         let size = block.size();
-        // The collocated picture is `ref_idx_l0` 0 (`collocated_ref_idx` 0).
-        let collocated = self.motion.collocated(self.references.reference.slot);
+        let collocated = self.motion.collocated(self.references.collocated_slot());
         let collocated = self.temporal_mvp().then_some(&collocated);
         let (merge, amvp) = candidate_lists(
             &self.grid,
@@ -305,7 +358,7 @@ impl HevcBackend {
         if let Some(cached) = self.l1_amvp.filter(|c| c.key == key) {
             return cached.list;
         }
-        let collocated = self.motion.collocated(self.references.reference.slot);
+        let collocated = self.motion.collocated(self.references.collocated_slot());
         let list = amvp_candidates(
             &self.grid,
             self.temporal_mvp().then_some(&collocated),
@@ -338,7 +391,8 @@ impl HevcBackend {
             + cost::MODE_AND_PART
             + cost::FLAG
             + cost::INTER_PRED_IDC_BI
-            + 2.0 * (cost::FLAG + self.ref_idx_bits())
+            + (cost::FLAG + self.ref_idx_bits())
+            + (cost::FLAG + self.ref_idx_l1_bits())
             + best(motion.mv, &p.amvp)
             + best(l1.mv, &l1_amvp)
     }
@@ -347,10 +401,13 @@ impl HevcBackend {
     /// and the second reference (`refs.second`) when the engine gave one, by
     /// POC distance, and which is a long-term picture.
     pub(super) fn slice_reference_list(&self) -> ReferenceDistances {
-        let distance = |slot: usize| (self.poc - self.slot_poc[slot]) as i32;
+        let distance = |slot: usize| self.distance_to(slot);
         let slot = self.references.reference.slot;
         let primary = distance(slot);
         let list = match self.references.secondary {
+            Some(second) if self.references.secondary_follows() => {
+                ReferenceDistances::between(primary, -distance(second.slot))
+            }
             Some(second) => ReferenceDistances::two(primary, distance(second.slot)),
             None => ReferenceDistances::one(primary),
         };
@@ -377,6 +434,20 @@ impl HevcBackend {
     /// reference).
     pub(super) fn ref_idx_bits(&self) -> f32 {
         if self.reference_list.count() > 1 {
+            cost::REF_IDX
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether `ref_idx_l1` is coded: list 1 has two entries.
+    pub(super) fn codes_ref_idx_l1(&self) -> bool {
+        self.reference_list.count() > 1 && !self.reference_list.follows()
+    }
+
+    /// Estimated bits of `ref_idx_l1`.
+    fn ref_idx_l1_bits(&self) -> f32 {
+        if self.codes_ref_idx_l1() {
             cost::REF_IDX
         } else {
             0.0

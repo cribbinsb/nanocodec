@@ -355,6 +355,7 @@ impl BlockCoder {
                 filter_context,
                 precision,
             } => {
+                self.write_compound_flag((x, y), size, false)?;
                 // AVM `read_ref_frames` (`read_single_ref`): with two
                 // references, one symbol names rank 0 (1) or rank 1 (0).
                 if self.state.motion.reference_count() > 1 {
@@ -387,6 +388,20 @@ impl BlockCoder {
                 max_drl_bits,
                 ..
             } => mv_refs::write_skip_drl(&mut self.writer, max_drl_bits, index)?,
+            Signal::Pair {
+                pair,
+                signal,
+                mode_context,
+                max_drl_bits,
+                filter_context,
+            } => {
+                self.write_compound_flag((x, y), size, true)?;
+                self.write_pair((x, y), size, (pair, signal), (mode_context, max_drl_bits))?;
+                if let Some(context) = filter_context {
+                    self.filter_symbols
+                        .write(&mut self.writer, context, filter)?;
+                }
+            }
         }
         let Some((coded, layout)) = residual else {
             // A skipped block leaves all-zero entropy contexts (AVM

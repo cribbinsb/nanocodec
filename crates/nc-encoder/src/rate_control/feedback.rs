@@ -77,6 +77,7 @@ impl LevelEngine {
         roles: &[RoleInputs; CadenceRole::COUNT],
         picture: RoleInputs,
     ) {
+        self.learned.keep_kinds_apart(self.in_reordered_pattern());
         self.learned.plan(facts, roles, picture);
     }
 
@@ -279,10 +280,14 @@ impl LevelEngine {
         (!self.first_key_refine_settled).then_some(self.first_key_refine_frame)
     }
 
-    /// Whether the refinement is due on the frame just planned.
+    /// Whether the refinement is due on the frame just planned. The due
+    /// frame counts frames shown: in pairs the default, frame 2,
+    /// is the first anchor, coded before frame 1, so the refinement is shown
+    /// when it is on a stream coded in order and every later picture still
+    /// predicts from it.
     fn due_first_key_refine(&self) -> bool {
         self.next_first_key_refine()
-            .is_some_and(|due| due <= self.stats.frames)
+            .is_some_and(|due| due <= self.stats.frames + self.reordered.owed())
     }
 
     /// Settle the refinement after the frame just coded: a frame that

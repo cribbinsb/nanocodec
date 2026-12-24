@@ -32,6 +32,7 @@
 // is the one allowed `unsafe` call (CLAUDE.md "`unsafe` is confined").
 #![deny(unsafe_code)]
 
+mod coding_order;
 mod colour;
 mod decode;
 mod display;
@@ -44,6 +45,7 @@ mod input;
 mod key_oracle;
 mod label_columns;
 mod label_dump;
+mod layer_log;
 mod md5;
 mod mid_stream;
 mod mux;
@@ -56,6 +58,7 @@ mod rate_trace_log;
 mod rate_warning;
 mod rtp;
 mod session;
+mod simulated_loss;
 mod spatial_stats;
 mod sse_log;
 #[cfg(feature = "analysis")]
@@ -68,6 +71,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use coding_order::{CodedPicture, CodingOrder, DisplayOrder};
 use label_dump::LabelDump;
 
 use crate::framing::IvfWriter;
@@ -80,7 +84,7 @@ use crate::input::{FrameReader, InputFormat};
 use nc_encoder::{
     Codec, CodecBackend, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType,
     MAX_TEMPORAL_LAYERS, MICROS_PER_SECOND, ParamOverrides, RateControlConfig, ScalabilityMode,
-    SessionSwitches, StreamSignal, TimingSignal,
+    SentUnit, SentUnits, SessionSwitches, StreamSignal, TimingSignal,
 };
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
@@ -201,16 +205,9 @@ struct EncodeArgs {
     /// Loss simulation (`--simulate-loss N[:S]`): every coded frame is
     /// acknowledged at once, except frame `N` (or spatial layer `S` on TU `N`),
     /// which is reported lost and left out of every output.
-    simulate_loss: Option<SimulatedLoss>,
+    simulate_loss: Option<simulated_loss::SimulatedLoss>,
     /// `--rtp` and its options: the coded units as RTP packets.
     rtp: Option<rtp::RtpOptions>,
-}
-
-/// `--simulate-loss FRAME[:SPATIAL_ID]`.
-#[derive(Clone, Copy, Debug)]
-struct SimulatedLoss {
-    frame: u64,
-    spatial_id: Option<u8>,
 }
 
 /// `nanocodec --version`: the package version and the commit the binary was
@@ -475,7 +472,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         rtp: rtp::RtpOptions::parse(args, codec)?,
         simulate_loss: get("--simulate-loss")
             .as_deref()
-            .map(parse_simulate_loss)
+            .map(str::parse)
             .transpose()?,
     })
 }
@@ -507,22 +504,6 @@ fn parse_transplant(record: Option<String>, replay: Option<String>) -> Result<Tr
         record: record.map(PathBuf::from),
         replay,
     })
-}
-
-/// `--simulate-loss FRAME[:SPATIAL_ID]`.
-fn parse_simulate_loss(spec: &str) -> Result<SimulatedLoss, String> {
-    let bad = || format!("bad value for --simulate-loss: {spec} (expected FRAME or FRAME:LAYER)");
-    if let Some((frame, layer)) = spec.split_once(':') {
-        Ok(SimulatedLoss {
-            frame: frame.parse::<u64>().map_err(|_| bad())?,
-            spatial_id: Some(layer.parse::<u8>().map_err(|_| bad())?),
-        })
-    } else {
-        Ok(SimulatedLoss {
-            frame: spec.parse::<u64>().map_err(|_| bad())?,
-            spatial_id: None,
-        })
-    }
 }
 
 /// `--scalability` when given, rejecting combination with `--temporal-layers`.
@@ -843,15 +824,17 @@ impl<W: Write> FrameSink for AnnexB<W> {
 }
 
 /// The reconstruction outputs: `--recon` (every coded frame),
-/// `--display-recon` (the picture shown at every input frame's time),
-/// `--layer-md5` (per-layer reconstruction hashes) and `--sse-log`.
+/// `--display-recon` (the picture shown at every input frame's time) and
+/// `--sse-log`.
 struct ReconOutputs {
     coded: Option<stdio::Output>,
     shown: Option<stdio::Output>,
-    layer_md5: Option<stdio::Output>,
     sse: Option<sse_log::SseLog>,
     /// Shown pictures coded smaller than the stream, scaled to it.
     display: display::Display,
+    order: DisplayOrder,
+    /// Inputs whose pictures are lost, with a frame of delay.
+    lost: Vec<u32>,
 }
 
 impl ReconOutputs {
@@ -866,24 +849,17 @@ impl ReconOutputs {
 
     fn create(args: &EncodeArgs) -> Result<Self, String> {
         let create = |path: &Option<PathBuf>| path.as_deref().map(stdio::create).transpose();
-        let mut layer_md5 = create(&args.layer_md5)?;
-        if let Some(out) = layer_md5.as_mut() {
-            writeln!(
-                out,
-                "tu,spatial_id,temporal_layer,frame_type,width,height,bytes,md5,droppable,op_mask,inter_layer_ref"
-            )
-            .map_err(|e| e.to_string())?;
-        }
         Ok(Self {
             coded: create(&args.recon)?,
             shown: create(&args.display_recon)?,
-            layer_md5,
             sse: args
                 .sse_log
                 .as_ref()
                 .map(|(log, reference)| sse_log::SseLog::create(reference, log))
                 .transpose()?,
             display: display::Display::default(),
+            order: DisplayOrder::default(),
+            lost: Vec::new(),
         })
     }
 
@@ -901,85 +877,63 @@ impl ReconOutputs {
         coded: bool,
         lost: bool,
     ) -> Result<(), String> {
-        let coded = self.coded.as_mut().filter(|_| coded);
-        if lost && let Some(sse) = self.sse.as_mut() {
-            sse.skip(index, (encoder.config().width, encoder.config().height))?;
+        let delayed = nc_encoder::delays_output(&encoder.config().params);
+        let stream = (encoder.config().width, encoder.config().height);
+        if lost && delayed {
+            self.lost.push(index);
+        } else if lost && let Some(sse) = self.sse.as_mut() {
+            sse.skip(index, stream)?;
         }
-        let display = !lost && (self.shown.is_some() || self.sse.is_some());
-        if coded.is_none() && !display {
+        let display = (delayed || !lost) && (self.shown.is_some() || self.sse.is_some());
+        let wanted = display || (coded && self.coded.is_some());
+        // An input not coded takes its turn in display order whoever sees it;
+        // with no output to write, no picture is copied to wait for its turn.
+        let outputs = self.shown.is_some() || self.sse.is_some() || self.coded.is_some();
+        if !(wanted || (delayed && outputs)) {
             return Ok(());
         }
         let picture =
             last_layer_reconstruction(frame, encoder).unwrap_or_else(|| encoder.reconstruction());
-        if let Some(out) = coded {
-            yuv::write_frame(out, picture).map_err(|e| e.to_string())?;
-        }
-        if !display {
-            return Ok(());
-        }
-        let stream = (encoder.config().width, encoder.config().height);
-        let shown = self.display.shown(picture, stream)?;
-        if let Some(out) = self.shown.as_mut() {
-            yuv::write_frame(out, shown).map_err(|e| e.to_string())?;
-        }
-        if let Some(sse) = self.sse.as_mut() {
-            sse.write(index, shown)?;
-        }
-        Ok(())
-    }
-
-    fn write_layers<B: CodecBackend>(
-        &mut self,
-        index: u32,
-        frame: &EncodedFrame,
-        encoder: &Encoder<B>,
-    ) -> Result<(), String> {
-        let Some(out) = self.layer_md5.as_mut() else {
-            return Ok(());
-        };
-        if frame.layers.is_empty() {
-            let pic = encoder.reconstruction();
-            writeln!(
-                out,
-                "{index},0,{},{:?},{},{},{},{},0,1,0",
-                frame.metadata.temporal_layer,
-                frame.metadata.frame_type,
-                pic.width(),
-                pic.height(),
-                frame.data.len(),
-                md5::picture(pic)
-            )
-            .map_err(|e| e.to_string())?;
-        } else {
-            for layer in &frame.layers {
-                let pic = encoder
-                    .layer_reconstruction(layer.spatial_id)
-                    .ok_or("missing spatial layer reconstruction")?;
-                writeln!(
-                    out,
-                    "{index},{},{},{:?},{},{},{},{},{},{},{}",
-                    layer.spatial_id,
-                    layer.temporal_layer,
-                    layer.frame_type,
-                    pic.width(),
-                    pic.height(),
-                    layer.byte_len,
-                    md5::picture(pic),
-                    u8::from(layer.droppable),
-                    layer.operating_point_mask,
-                    u8::from(layer.inter_layer_ref)
-                )
-                .map_err(|e| e.to_string())?;
+        let left_out = &self.lost;
+        let mut show = |index: u32, picture: &Picture, coded: bool| -> Result<(), String> {
+            if let Some(out) = self.coded.as_mut().filter(|_| coded) {
+                yuv::write_frame(out, picture).map_err(|e| e.to_string())?;
             }
+            if !display {
+                return Ok(());
+            }
+            if left_out.contains(&index) {
+                return self
+                    .sse
+                    .as_mut()
+                    .map_or(Ok(()), |sse| sse.skip(index, stream));
+            }
+            let shown = self.display.shown(picture, stream)?;
+            if let Some(out) = self.shown.as_mut() {
+                yuv::write_frame(out, shown).map_err(|e| e.to_string())?;
+            }
+            if let Some(sse) = self.sse.as_mut() {
+                sse.write(index, shown)?;
+            }
+            Ok(())
+        };
+        if delayed {
+            if lost {
+                self.order.not_coded(index, show)
+            } else if frame.metadata.codes_picture() {
+                self.order.coded(index, picture, show)
+            } else if frame.metadata.stands_in && B::STAND_IN_REPEATS_ANCHOR {
+                self.order.repeated_early(index, show)
+            } else {
+                self.order.not_coded(index, show)
+            }
+        } else {
+            show(index, picture, coded)
         }
-        Ok(())
     }
 
     fn finish(self) -> Result<(), String> {
-        for mut out in [self.coded, self.shown, self.layer_md5]
-            .into_iter()
-            .flatten()
-        {
+        for mut out in [self.coded, self.shown].into_iter().flatten() {
             out.flush().map_err(|e| e.to_string())?;
         }
         self.sse.map_or(Ok(()), sse_log::SseLog::finish)
@@ -992,8 +946,8 @@ fn start_encoder<B: CodecBackend>(
     args: &EncodeArgs,
     config: EncoderConfig,
 ) -> Result<(Encoder<B>, Option<LabelDump>), String> {
-    let mut encoder = Encoder::<B>::new(config).map_err(|e| e.to_string())?;
-    check_simulated_loss(args.simulate_loss, &encoder)?;
+    let mut encoder = Encoder::<B>::new_delayed(config).map_err(|e| e.to_string())?;
+    simulated_loss::check(args.simulate_loss, &encoder)?;
     encoder.set_reconstruction_read(ReconOutputs::requested(args));
     // The rate log prints rate control's plan of each frame, its spatial hint
     // included (`Encoder::set_rate_trace`); the trace's warnings are printed
@@ -1090,18 +1044,18 @@ fn report_rate<B: CodecBackend>(
         Option<&mut rate_trace_log::TracedRateLog>,
         Option<&mut impl Write>,
     ),
-    (index, frame, coded): (u32, &EncodedFrame, bool),
+    (index, frame, sent): (u32, &EncodedFrame, bool),
     encoder: &mut Encoder<B>,
     encode_us: u128,
 ) -> Result<(), String> {
     // Read every frame: without the controller's key loan, which only the
     // log prints (`rate_trace_log.rs`).
     let rate_stats = encoder.rate_buffer_stats();
-    warnings.frame((index, coded), frame, rate_stats.as_ref());
+    warnings.frame((index, sent), frame, rate_stats.as_ref());
     if let Some(trace) = traced {
         if rate_log.is_some() {
             let size = coded_size(frame, encoder);
-            let facts = rate_trace_log::InputFacts::of(encoder, u64::from(index), size, encode_us);
+            let facts = rate_trace_log::InputFacts::of(encoder, size, encode_us);
             trace.note_input(facts);
         }
         return trace.drain(encoder, rate_log);
@@ -1144,6 +1098,19 @@ fn set_input_oracles<B: CodecBackend>(
     Ok(())
 }
 
+/// The `--timestamps-out` file.
+fn start_timestamps(
+    args: &EncodeArgs,
+) -> Result<Option<timestamps::Writer<impl Write + use<>>>, String> {
+    let Some(path) = &args.timestamps_out else {
+        return Ok(None);
+    };
+    let writer = timestamps::Writer::new(stdio::create(path)?);
+    writer
+        .map(Some)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 fn run<B: CodecBackend, S: FrameSink>(
     args: &EncodeArgs,
     config: EncoderConfig,
@@ -1157,51 +1124,57 @@ fn run<B: CodecBackend, S: FrameSink>(
         .map(stdio::create)
         .transpose()?;
     let mut input = FrameReader::open(&args.input, args.input_format)?;
-    let mut timestamps_out = args
-        .timestamps_out
-        .as_ref()
-        .map(|path| {
-            timestamps::Writer::new(stdio::create(path)?)
-                .map_err(|e| format!("{}: {e}", path.display()))
-        })
-        .transpose()?;
+    let mut timestamps_out = start_timestamps(args)?;
     let mut recon_out = ReconOutputs::create(args)?;
+    let mut layer_log = (args.layer_md5.as_deref())
+        .map(|path| layer_log::LayerLog::create(path, &encoder))
+        .transpose()?;
     let mut rtp_out = args.rtp.as_ref().map(rtp::RtpOutput::create).transpose()?;
     let mut telemetry = SpatialTelemetry::default();
     input.look_ahead_second(&mut encoder)?;
-    let mut pending = mid_stream::PendingChanges::new(args);
+    let mut pictures = CodingOrder::new(args, &encoder);
+    let mut units = SentUnits::new(&encoder);
+    let mut losses = simulated_loss::SimulatedLosses::new(args.simulate_loss, &encoder);
     let mut end_pts = 0;
     let mut warnings = rate_warning::RateWarnings::new();
-    for index in 0..args.frames {
-        pending.apply(index, &mut encoder)?;
-        set_input_oracles(args, index, &mut encoder)?;
-        let timestamp = frame_timestamp(args.timestamps.as_deref(), index)?;
+    loop {
         let started = Instant::now();
-        let Some(mut frame) = input.encode_next(&mut encoder, timestamp)? else {
-            return Err(format!("input ended after {index} frames"));
+        let Some(picture) = pictures.next(&mut encoder, &mut input)? else {
+            break;
         };
+        let CodedPicture {
+            index,
+            timestamp,
+            mut frame,
+        } = picture;
         let encode_us = started.elapsed().as_micros();
-        let pts = match (&args.timestamps, timestamp) {
-            (Some(times), Some(t)) => u64::try_from(t - times[0]).unwrap_or(0),
-            _ => u64::from(index),
-        };
-        let uncoded = frame.metadata.dropped || frame.metadata.held;
-        let lost = apply_simulated_loss(args.simulate_loss, &mut frame, &mut encoder, uncoded)?;
+        let pts = presentation_time(args, timestamp, index.into());
+        let uncoded = !frame.metadata.codes_picture();
+        let lost = losses.apply(&mut frame, &mut encoder)?;
         let coded = !uncoded && !lost;
-        end_pts = next_pts(args, timestamp, pts);
-        if coded {
-            sink.write_frame(&frame.data, pts, is_key(&frame))?;
-            rtp::write(rtp_out.as_mut(), &frame, &encoder)?;
-            telemetry.observe(&frame);
-            recon_out.write_layers(index, &frame, &encoder)?;
+        end_pts = end_pts.max(next_pts(args, timestamp, pts));
+        if let Some(log) = layer_log.as_mut().filter(|_| coded) {
+            log.coded(index, &frame, &encoder)?;
         }
-        if let (true, Some(out)) = (coded, timestamps_out.as_mut()) {
+        for unit in losses.received(units.push(frame.clone())) {
+            if let Some(log) = &mut layer_log {
+                log.sent(&unit)?;
+            }
+            write_unit(&mut sink, args, &unit)?;
+            rtp::write(rtp_out.as_mut(), &unit, &encoder)?;
+        }
+        if coded {
+            telemetry.observe(&frame);
+        }
+        // A stand-in that is a unit of its own is one more frame to time.
+        let timed = coded || (frame.metadata.stands_in && B::SPLIT_PAIR.is_none());
+        if let (true, Some(out)) = (timed, timestamps_out.as_mut()) {
             out.write(frame.metadata.timestamp_us)
                 .map_err(|e| e.to_string())?;
         }
         report_rate(
             (&mut warnings, traced.as_mut(), rate_log.as_mut()),
-            (index, &frame, coded),
+            (index, &frame, coded || frame.metadata.stands_in),
             &mut encoder,
             encode_us,
         )?;
@@ -1234,6 +1207,7 @@ fn run<B: CodecBackend, S: FrameSink>(
     write_forced_skips_log(args, &mut encoder)?;
     labels.map_or(Ok(()), |dump| dump.finish(&mut encoder, args.codec))?;
     recon_out.finish()?;
+    layer_log.map_or(Ok(()), layer_log::LayerLog::finish)?;
     rtp_out.map_or(Ok(()), rtp::RtpOutput::finish)?;
     if let Some(out) = timestamps_out {
         out.finish().map_err(|e| e.to_string())?;
@@ -1247,9 +1221,26 @@ fn run<B: CodecBackend, S: FrameSink>(
     )
 }
 
-/// Whether `frame` is a key frame (containers index them for seeking).
-fn is_key(frame: &EncodedFrame) -> bool {
-    frame.metadata.frame_type == FrameType::Key
+/// Write `unit` to `sink` at the time of the picture it shows.
+fn write_unit<S: FrameSink>(
+    sink: &mut S,
+    args: &EncodeArgs,
+    unit: &SentUnit,
+) -> Result<(), String> {
+    let shows = &unit.shows;
+    let key = shows.frame_type == FrameType::Key;
+    let timestamp = args.timestamps.is_some().then_some(shows.timestamp_us);
+    let pts = presentation_time(args, timestamp, shows.input);
+    sink.write_frame(&unit.data, pts, key)
+}
+
+/// The container time of input `input`, captured at `timestamp` when timed: from
+/// the first input's on, or its place among the inputs.
+fn presentation_time(args: &EncodeArgs, timestamp: Option<i64>, input: u64) -> u64 {
+    match (&args.timestamps, timestamp) {
+        (Some(times), Some(t)) => u64::try_from(t - times[0]).unwrap_or(0),
+        _ => input,
+    }
 }
 
 /// When the frame presented at `pts` (captured at `timestamp`, when
@@ -1299,99 +1290,6 @@ fn write_filter_stats(path: &Path, stats: &nc_encoder::FilterOutcomeStats) -> Re
     writeln!(out, "[{}]", rows.join(","))
         .and_then(|()| out.flush())
         .map_err(|error| format!("{}: {error}", path.display()))
-}
-
-/// `--simulate-loss FRAME:LAYER` names a spatial layer the encoder codes
-/// (its resolved configuration: presets and fixed-QP settings applied).
-fn check_simulated_loss<B: CodecBackend>(
-    loss: Option<SimulatedLoss>,
-    encoder: &Encoder<B>,
-) -> Result<(), String> {
-    let layers = encoder.spatial_config().map_or(1, |spatial| spatial.layers);
-    match loss.and_then(|loss| loss.spatial_id) {
-        Some(layer) if layer >= layers => Err(format!(
-            "--simulate-loss names spatial layer {layer}; the stream codes {layers} spatial \
-             layer(s), numbered from 0"
-        )),
-        _ => Ok(()),
-    }
-}
-
-fn apply_simulated_loss<B: CodecBackend>(
-    simulate_loss: Option<SimulatedLoss>,
-    frame: &mut EncodedFrame,
-    encoder: &mut Encoder<B>,
-    uncoded: bool,
-) -> Result<bool, String> {
-    let Some(sim) = simulate_loss else {
-        return Ok(false);
-    };
-    if uncoded {
-        return Ok(false);
-    }
-    let tu = frame.metadata.index;
-    if sim.frame != tu {
-        encoder.acknowledge(tu);
-        return Ok(false);
-    }
-    if let Some(lost_sid) = sim.spatial_id
-        && lost_sid >= 1
-        && !frame.layers.is_empty()
-    {
-        let mut lost_mask = 1u8 << lost_sid;
-        for layer in &frame.layers {
-            if layer.spatial_id > lost_sid
-                && layer.inter_layer_ref
-                && (lost_mask & (1u8 << (layer.spatial_id - 1))) != 0
-            {
-                lost_mask |= 1u8 << layer.spatial_id;
-            }
-        }
-        for layer in &frame.layers {
-            if (lost_mask & (1u8 << layer.spatial_id)) == 0 {
-                encoder.acknowledge_layer(tu, layer.spatial_id);
-            } else {
-                encoder.report_layer_loss(tu, layer.spatial_id);
-            }
-        }
-        if frame
-            .layers
-            .iter()
-            .any(|l| (lost_mask & (1u8 << l.spatial_id)) != 0)
-        {
-            frame.data = match encoder.config().codec {
-                Codec::Av1 => nc_av1::filter_temporal_unit_layers(&frame.data, |_, sid| {
-                    (lost_mask & (1u8 << sid)) == 0
-                })
-                .map_err(|e| e.to_string())?,
-                Codec::Vp9 => {
-                    let coded_sids: Vec<u8> = frame.layers.iter().map(|l| l.spatial_id).collect();
-                    nc_vp9::filter_superframe_layers(&frame.data, |idx| {
-                        coded_sids
-                            .get(idx)
-                            .is_some_and(|&sid| (lost_mask & (1u8 << sid)) == 0)
-                    })
-                    .map_err(|e| e.to_string())?
-                }
-                codec => return Err(format!("{codec:?} does not support spatial layer loss")),
-            };
-            frame
-                .layers
-                .retain(|l| (lost_mask & (1u8 << l.spatial_id)) == 0);
-            let mut offset = 0usize;
-            let remaining = frame.layers.len();
-            for (idx, layer) in frame.layers.iter_mut().enumerate() {
-                layer.byte_offset = offset;
-                if idx + 1 == remaining {
-                    layer.byte_len = frame.data.len().saturating_sub(offset);
-                }
-                offset += layer.byte_len;
-            }
-        }
-        return Ok(false);
-    }
-    encoder.report_loss(tu);
-    Ok(true)
 }
 
 fn frame_timestamp(times: Option<&[i64]>, index: u32) -> Result<Option<i64>, String> {

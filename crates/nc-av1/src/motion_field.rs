@@ -2,7 +2,8 @@
 //! (AV1 §7.19 motion field motion vector storage), their projection onto
 //! the current frame (§7.9 motion field estimation), and the projection
 //! of a projected vector to one of the current block's references
-//! (§7.9.3, `get_mv_projection`).
+//! (§7.9.3, `get_mv_projection`). The decoder and the encoder's vector lists
+//! (`backend/temporal_motion.rs`) share it.
 //!
 //! Both work on 8x8 units. The projection follows dav1d's `refmvs`
 //! (`src/refmvs.c` `load_tmvs`, BSD-2-Clause, Copyright (c) 2020,
@@ -15,12 +16,20 @@
 //! `av1_setup_motion_field` (`av1/common/mvref_common.c`, BSD-2-Clause).
 use std::ops::Range;
 
-use super::frame_header::{
-    ALTREF_FRAME, FrameType, GOLDEN_FRAME, LAST_FRAME, SlotHeader, TOTAL_REFS, relative_distance,
-};
-use super::motion::{INTRA_FRAME, MotionCell};
-use super::sequence::Sequence;
-use crate::backend::Av1Mv;
+use crate::display_order::relative_distance;
+use crate::modeinfo::Av1Mv;
+
+/// Reference frame names (AV1 §6.10.24): index into per-reference arrays.
+pub(crate) const LAST_FRAME: usize = 1;
+pub(crate) const LAST2_FRAME: usize = 2;
+pub(crate) const GOLDEN_FRAME: usize = 4;
+const BWDREF_FRAME: usize = 5;
+const ALTREF2_FRAME: usize = 6;
+pub(crate) const ALTREF_FRAME: usize = 7;
+/// `TOTAL_REFS_PER_FRAME`: `INTRA_FRAME` plus the seven references.
+pub(crate) const TOTAL_REFS: usize = 8;
+/// `INTRA_FRAME` as a block's reference: no vector.
+const INTRA_FRAME: i8 = 0;
 
 /// `REFMVS_LIMIT`: larger vector components are not kept.
 const REFMVS_LIMIT: i32 = (1 << 12) - 1;
@@ -49,9 +58,6 @@ const MAX_OFFSET_COLUMNS: usize = 8;
 const FIELD_ROWS: usize = 16;
 /// `MFMV_STACK_SIZE`: references projected at most.
 const MFMV_STACK_SIZE: usize = 3;
-const LAST2_FRAME: usize = 2;
-const BWDREF_FRAME: usize = 5;
-const ALTREF2_FRAME: usize = 6;
 
 /// One 8x8 unit's kept vector: its reference (`MfRefFrames`, or
 /// `INTRA_FRAME` for none) and vector, packed in one word: a block's units
@@ -65,7 +71,7 @@ const SAVED_COL_SHIFT: u32 = 16;
 const SAVED_REFERENCE_SHIFT: u32 = 32;
 
 impl SavedMv {
-    const NONE: Self = Self::new(INTRA_FRAME, Av1Mv::ZERO);
+    pub(crate) const NONE: Self = Self::new(INTRA_FRAME, Av1Mv::ZERO);
 
     const fn new(reference: i8, mv: Av1Mv) -> Self {
         Self(
@@ -73,6 +79,21 @@ impl SavedMv {
                 | (mv.col as u16 as u64) << SAVED_COL_SHIFT
                 | (reference as u8 as u64) << SAVED_REFERENCE_SHIFT,
         )
+    }
+
+    /// What a block predicting from `refs` at `mvs` keeps: the last of its
+    /// references that is not ahead of the frame (`side` false) with a small
+    /// enough vector.
+    pub(crate) fn of(refs: [i8; 2], mvs: [Av1Mv; 2], side: [bool; TOTAL_REFS]) -> Self {
+        let mut kept = Self::NONE;
+        for (reference, mv) in refs.into_iter().zip(mvs) {
+            let small =
+                i32::from(mv.row).abs() <= REFMVS_LIMIT && i32::from(mv.col).abs() <= REFMVS_LIMIT;
+            if reference > INTRA_FRAME && !side[reference as usize] && small {
+                kept = Self::new(reference, mv);
+            }
+        }
+        kept
     }
 
     fn reference(self) -> i8 {
@@ -89,7 +110,7 @@ impl SavedMv {
 
 /// The vectors a frame keeps (§7.19), one per 8x8 unit.
 ///
-/// Like [`super::motion::MotionGrid`] (dav1d `splat_mv`), the store has a
+/// Like the decoder's `MotionGrid` (dav1d `splat_mv`), the store has a
 /// block's worth of spare units past the frame's right and bottom edges,
 /// so a block is written whole, one fixed-width run per row, never clipped
 /// to the frame (units outside it are never read).
@@ -119,30 +140,19 @@ impl SavedMotion {
         }
     }
 
-    /// Keep the vectors of `cell`, the block at 4x4 unit (`mi_col`,
-    /// `mi_row`): the last of its references that is not ahead of the
-    /// frame (`side` false) with a small enough vector.
+    /// Keep `kept` for the block of `width_mi` x `height_mi` 4x4 units at
+    /// (`mi_col`, `mi_row`).
     pub(crate) fn record(
         &mut self,
         (mi_col, mi_row): (usize, usize),
-        cell: &MotionCell,
-        side: [bool; TOTAL_REFS],
+        (width_mi, height_mi): (usize, usize),
+        kept: SavedMv,
     ) {
-        let mut kept = SavedMv::NONE;
-        for list in 0..2 {
-            let reference = cell.refs[list];
-            let mv = cell.mv[list];
-            let small =
-                i32::from(mv.row).abs() <= REFMVS_LIMIT && i32::from(mv.col).abs() <= REFMVS_LIMIT;
-            if reference > INTRA_FRAME && !side[reference as usize] && small {
-                kept = SavedMv::new(reference, mv);
-            }
-        }
         // A block 4 units wide (high) covers half an 8x8 unit, whose
         // value is that of the block after it (at the odd unit).
         let at = (mi_row >> 1) * self.stride + (mi_col >> 1);
-        let h8 = cell.height_mi().div_ceil(2);
-        match cell.width_mi() {
+        let h8 = height_mi.div_ceil(2);
+        match width_mi {
             1 | 2 => self.splat::<1>(at, h8, kept),
             4 => self.splat::<2>(at, h8, kept),
             8 => self.splat::<4>(at, h8, kept),
@@ -166,6 +176,21 @@ impl SavedMotion {
         }
     }
 
+    /// Keep a whole frame's vectors: `unit_at(x8, y8)` gives the vector of the
+    /// unit there and how many units its block still spans to the right.
+    pub(crate) fn fill_rows(&mut self, unit_at: impl Fn(usize, usize) -> (SavedMv, usize)) {
+        let rows = self.units.chunks_exact_mut(self.stride).take(self.rows);
+        for (y8, row) in rows.enumerate() {
+            let mut x8 = 0;
+            while x8 < self.columns {
+                let (kept, run) = unit_at(x8, y8);
+                let end = (x8 + run).min(self.columns);
+                row[x8..end].fill(kept);
+                x8 = end;
+            }
+        }
+    }
+
     /// The kept vectors of row `y8` of units.
     fn row(&self, y8: usize) -> &[SavedMv] {
         &self.units[y8 * self.stride..y8 * self.stride + self.columns]
@@ -175,21 +200,20 @@ impl SavedMotion {
 /// The references whose order hint is not behind the frame's
 /// (`ref_frame_side` nonzero): their vectors are not kept.
 pub(crate) fn reference_sides(
-    seq: &Sequence,
+    order_hint_bits: u32,
     order_hint: u32,
     ref_order_hints: &[u32; TOTAL_REFS],
 ) -> [bool; TOTAL_REFS] {
     std::array::from_fn(|name| {
         name >= LAST_FRAME
-            && seq.enable_order_hint
-            && relative_distance(seq, ref_order_hints[name], order_hint) >= 0
+            && relative_distance(order_hint_bits, ref_order_hints[name], order_hint) >= 0
     })
 }
 
 /// One 8x8 unit of the projected field: a reference frame's kept vector
 /// (`MotionFieldMvs`) and the distance it spans (`MotionFieldRefOffset`,
 /// 1 to 31; 0 marks a unit nothing projected to).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C, align(8))]
 pub(crate) struct ProjectedMv {
     pub mv: Av1Mv,
@@ -197,7 +221,7 @@ pub(crate) struct ProjectedMv {
 }
 
 impl ProjectedMv {
-    const NONE: Self = Self {
+    pub(crate) const NONE: Self = Self {
         mv: Av1Mv::ZERO,
         offset: 0,
     };
@@ -205,8 +229,11 @@ impl ProjectedMv {
 
 /// A reference frame the field projects from.
 pub(crate) struct ProjectionSource<'a> {
-    pub header: &'a SlotHeader,
-    pub motion: &'a SavedMotion,
+    pub order_hint: u32,
+    /// The order hints of its own references, by name.
+    pub ref_order_hints: &'a [u32; TOTAL_REFS],
+    /// Its vectors; `None` when it is an intra frame.
+    pub motion: Option<&'a SavedMotion>,
 }
 
 /// One reference frame's kept vectors as the current frame projects them
@@ -228,6 +255,15 @@ pub(crate) struct MotionField {
 }
 
 impl MotionField {
+    /// Clear the field for a frame of `mi_cols` x `mi_rows` 4x4 units.
+    pub(crate) fn resize(&mut self, (mi_cols, mi_rows): (usize, usize)) {
+        self.columns = mi_cols >> 1;
+        self.rows = mi_rows >> 1;
+        self.units.clear();
+        self.units
+            .resize(FIELD_ROWS * self.columns, ProjectedMv::NONE);
+    }
+
     /// Row `y8` of the field (8x8 units; [`ProjectedMv::offset`] 0 where
     /// nothing projected); the row's superblock row must be the one last
     /// projected.
@@ -247,43 +283,45 @@ pub(crate) struct TemporalField<'a> {
 
 impl<'a> TemporalField<'a> {
     /// The field of a frame of `mi_cols` x `mi_rows` 4x4 units with order
-    /// hint `order_hint`, projected from its references `sources` (by
-    /// reference name) as §7.9.1 orders them, in the buffer `field`.
+    /// hint `order_hint` of `order_hint_bits`, projected from its references
+    /// `sources` (by reference name) as §7.9.1 orders them, in the buffer
+    /// `field` resized for it.
     pub(crate) fn new(
         field: &'a mut MotionField,
-        seq: &Sequence,
+        order_hint_bits: u32,
         (mi_cols, mi_rows): (usize, usize),
         order_hint: u32,
         sources: &[Option<ProjectionSource<'a>>; TOTAL_REFS],
     ) -> Self {
-        field.columns = mi_cols >> 1;
-        field.rows = mi_rows >> 1;
-        field.units.clear();
-        field
-            .units
-            .resize(FIELD_ROWS * field.columns, ProjectedMv::NONE);
+        let size = (mi_cols.div_ceil(2), mi_rows.div_ceil(2));
         let mut projections: [Option<Projection<'a>>; MFMV_STACK_SIZE] = Default::default();
         let mut count = 0;
+        let mut previous: Option<&SavedMotion> = None;
         let mut add = |source: &ProjectionSource<'a>| {
             // A reference with no vectors to give does not take a place.
-            let usable = !matches!(
-                source.header.frame_type,
-                FrameType::Key | FrameType::IntraOnly
-            ) && (source.header.size.mi_cols(), source.header.size.mi_rows())
-                == (mi_cols, mi_rows);
-            if usable && count < MFMV_STACK_SIZE {
-                projections[count] = Projection::new(seq, order_hint, source, field);
+            let Some(motion) = source.motion.filter(|m| (m.columns, m.rows) == size) else {
+                return false;
+            };
+            if count < MFMV_STACK_SIZE {
+                // Several names of one frame in a row project the same units
+                // to the same places.
+                let repeats = count > 0 && previous.is_some_and(|m| std::ptr::eq(m, motion));
+                if !repeats {
+                    projections[count] =
+                        Projection::new(order_hint_bits, order_hint, source, motion);
+                }
+                previous = Some(motion);
                 count += 1;
             }
-            usable
+            true
         };
-        let hint = |name: usize| sources[name].as_ref().map_or(0, |s| s.header.order_hint);
-        let ahead = |name: usize| relative_distance(seq, hint(name), order_hint) > 0;
+        let hint = |name: usize| sources[name].as_ref().map_or(0, |s| s.order_hint);
+        let ahead = |name: usize| relative_distance(order_hint_bits, hint(name), order_hint) > 0;
         let mut stamp = MFMV_STACK_SIZE as i32 - 1;
         if let Some(last) = &sources[LAST_FRAME] {
             // LAST is an overlay of the frame GOLDEN shows when its
             // ALTREF is GOLDEN.
-            if last.header.ref_order_hints[ALTREF_FRAME] != hint(GOLDEN_FRAME) {
+            if last.ref_order_hints[ALTREF_FRAME] != hint(GOLDEN_FRAME) {
                 add(last);
             }
             stamp -= 1;
@@ -338,18 +376,20 @@ impl<'a> Projection<'a> {
     /// The projection of `source`'s kept vectors onto the current frame of
     /// order hint `order_hint`; none when it is too far away to project.
     fn new(
-        seq: &Sequence,
+        order_hint_bits: u32,
         order_hint: u32,
         source: &ProjectionSource<'a>,
-        field: &MotionField,
+        motion: &'a SavedMotion,
     ) -> Option<Self> {
-        let header = source.header;
-        let distance = relative_distance(seq, header.order_hint, order_hint);
-        let sized = (source.motion.columns, source.motion.rows) == (field.columns, field.rows);
-        (distance.abs() <= MAX_FRAME_DISTANCE && sized).then(|| Self {
-            motion: source.motion,
+        let distance = relative_distance(order_hint_bits, source.order_hint, order_hint);
+        (distance.abs() <= MAX_FRAME_DISTANCE).then(|| Self {
+            motion,
             references: std::array::from_fn(|name| {
-                let span = relative_distance(seq, header.order_hint, header.ref_order_hints[name]);
+                let span = relative_distance(
+                    order_hint_bits,
+                    source.order_hint,
+                    source.ref_order_hints[name],
+                );
                 if name > INTRA_FRAME as usize && (1..=MAX_FRAME_DISTANCE).contains(&span) {
                     (span, distance * DIV_MULT[span as usize])
                 } else {

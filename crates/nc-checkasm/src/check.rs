@@ -349,6 +349,15 @@ fn check_quads_16x16(
             &fields(candidate.macroblock_sad((src, &refs[0]), chroma, limits)),
             &fields(reference.macroblock_sad((src, &refs[0]), chroma, limits)),
         );
+        let within = |dsp: &Dsp| {
+            let [luma, block, cell] = limits;
+            [
+                u32::from(dsp.macroblock_luma_within(src, &refs[0], luma)),
+                u32::from(dsp.macroblock_chroma_within(src, &refs[3], (block, cell))),
+                u32::from(dsp.macroblock_chroma_within(&refs[3], &refs[0], (block, cell))),
+            ]
+        };
+        compare("macroblock_within", &within(candidate), &within(reference));
     }
 }
 

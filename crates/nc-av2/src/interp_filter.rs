@@ -7,12 +7,12 @@
 //! Of the subset's inter blocks, `GLOBALMV` ones code no symbol and take
 //! `EIGHTTAP_REGULAR` (`av2_is_interp_needed` exempts non-translational
 //! global motion, which includes the identity at 8×8 and above;
-//! `set_default_interp_filters` with `av2_unswitchable_filter`). The other
-//! exemptions (skip mode, `WARPMV`, optical-flow and refined-MV compound
-//! modes, warped motion, TIP references) are outside the subset. With a
-//! single reference (`num_total_refs = 1`) and AVM's one filter for both
-//! directions, the context offset is always zero, so only contexts 0..3
-//! occur.
+//! `set_default_interp_filters` with `av2_unswitchable_filter`), and
+//! skip-mode blocks take `MULTITAP_SHARP`. The other exemptions (`WARPMV`,
+//! optical-flow and refined-MV compound modes, warped motion, TIP
+//! references) are outside the subset. With AVM's one filter for both
+//! directions, contexts 0..3 are single-reference blocks' and 4..7
+//! ([`COMPOUND_CONTEXT`]) compound ones'.
 use crate::cdf_models::TileCdfs;
 use crate::entropy::{Reader, Writer};
 use crate::mv_refs::InterMode;
@@ -40,8 +40,11 @@ pub(crate) const UNCODED: InterpFilter = InterpFilter::Regular;
 
 /// Symbols of the switchable alphabet (AVM `SWITCHABLE_FILTERS`).
 const SYMBOLS: usize = InterpFilter::SWITCHABLE.len();
-/// `switchable_interp` contexts of single-reference blocks.
-pub(crate) const CONTEXTS: usize = SYMBOLS + 1;
+/// `switchable_interp` contexts: those of single-reference blocks, then
+/// those of compound blocks.
+pub(crate) const CONTEXTS: usize = 2 * COMPOUND_CONTEXT;
+/// The context offset of a compound block (AVM `INTER_FILTER_COMP_OFFSET`).
+pub(crate) const COMPOUND_CONTEXT: usize = SYMBOLS + 1;
 /// The neighbour filter type of a missing, intra or other-reference
 /// neighbour, and the context of disagreeing neighbours (AVM
 /// `SWITCHABLE_FILTERS` used as a filter type).

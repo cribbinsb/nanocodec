@@ -130,6 +130,17 @@ impl BlockCoder {
         Ok(codable)
     }
 
+    /// Code the block of side `size` at `(x, y)` as a skipped copy of the primary
+    /// reference at the zero vector, without writing its samples anywhere: for a
+    /// picture nothing predicts from and whose samples the encoder has.
+    /// # Errors
+    /// Propagates candidate and syntax errors.
+    pub fn code_copy(&mut self, (x, y): (usize, usize), size: usize) -> Result<()> {
+        self.state.check_order(x, y)?;
+        self.leaf_choices.begin_block();
+        self.code_armed_skip((x, y), size, (0, 0))
+    }
+
     /// Code the armed block of side `size` at `(x, y)` as a skip at `mv`:
     /// its syntax and its state, nothing else.
     ///

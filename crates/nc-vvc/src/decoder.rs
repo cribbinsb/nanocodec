@@ -271,7 +271,16 @@ impl Decoder {
         }
     }
 
-    /// Complete a NAL stream and release delayed pictures through `next_output`.
+    /// Pictures decoded but not output yet: they wait for one that is shown
+    /// before them ([`Self::flush`] makes them due).
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        with_general!(&self.instance, general => general.waiting())
+    }
+
+    /// Release the pictures still waiting through [`Self::next_output`] or
+    /// [`Self::next_shown`]: at the end of the stream, or when their time has
+    /// come by the caller's clock and the one before them is missing.
     /// # Errors
     /// Rejects parameter sets left without a following picture.
     pub fn flush(&mut self) -> Result<()> {

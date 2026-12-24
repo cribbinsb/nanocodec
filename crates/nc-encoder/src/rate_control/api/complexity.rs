@@ -193,6 +193,31 @@ impl<'a> Complexity<'a> {
         }
     }
 
+    /// Whether the reference has lost the scene that left an error of `usual`
+    /// a sample until now: the picture's error is nearer, in bits (its
+    /// logarithm), to what each block's own mean leaves, the plainest intra
+    /// prediction, than to `usual`. So it lies above the geometric mean of the
+    /// two, half way in bits between prediction as before and none; no constant
+    /// is tuned. The blocks' standard deviation, the root of the mean variance,
+    /// stands for the error their means leave.
+    ///
+    /// True at 58 of 58 joins of development clips and at 40 of 40 cuts between
+    /// a pan and a still, smooth and textured; in 10 of 3,497 pictures of 45
+    /// development clips without a known cut (a fade, jerks of a head camera),
+    /// 2026-12-24.
+    #[must_use]
+    pub(crate) fn has_lost_scene(&self, usual: f32) -> bool {
+        self.unclamped_mc_sad().is_some_and(|error| {
+            // error^2 > usual x deviation, squared.
+            let deviation = error * error / usual;
+            let bound = deviation * deviation;
+            match self.0 {
+                Facts::Values(v) => v.intra_variance < bound,
+                Facts::Measured { analysis, .. } => analysis.pre().mean_variance_is_below(bound),
+            }
+        })
+    }
+
     /// [`ComplexityValues::source_change_sad`].
     #[must_use]
     #[inline(never)]

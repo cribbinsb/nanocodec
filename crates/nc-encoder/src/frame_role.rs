@@ -36,6 +36,7 @@
 
 use nc_analysis::motion::SearchConfig;
 
+use crate::delay::search_config;
 use crate::params::{
     AnalysisParams, DecisionParams, ParamError, ParamOverrides, ParamSpec, PlannerParams,
     engine_specs,
@@ -110,7 +111,7 @@ impl RoleParams {
         Self {
             decision: DecisionParams::from_overrides(overrides),
             planner: PlannerParams::from_overrides(overrides),
-            search: AnalysisParams::from_overrides(overrides).search_config(),
+            search: search_config(overrides),
         }
     }
 }

@@ -21,7 +21,6 @@ max_spatial_layers  # K: derived from supports_spatial_layers
 configure_spatial  # F: spatial family; refuses with ConfigError::SpatialScalability already
 prepare_spatial_layer  # F: spatial family; to become a backstop
 commit_spatial_reference  # F: spatial family; to become a backstop
-finish_spatial_tu  # F: spatial family; nothing to finish in AV1's temporal unit, to be stated there
 subpel_skip_variance  # D: R3 moves the floor into DecisionParams (uniform-work agent)
 exact_luma_filter  # K: derived from luma_filter
 CACHE_EXACT_LUMA  # R: VP9 to state (exact speed cache)

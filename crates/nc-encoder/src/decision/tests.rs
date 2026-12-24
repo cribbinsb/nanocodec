@@ -1,6 +1,7 @@
 //! Unit tests of the inter mode decision (`decision.rs` and its modules).
 
 use super::*;
+use crate::backend::ReferenceChoice;
 use crate::decision::finalists::FinalistList;
 use crate::decision::refine::QuarterSwitch;
 use crate::mv::MV_UNITS_PER_SAMPLE;
@@ -326,6 +327,11 @@ struct RankingCacheBackend {
 }
 impl CodecBackend for RankingCacheBackend {
     const CONTEXT_CHAIN: crate::Support = crate::Support::Unsupported("test backend");
+    const OUTPUT_DELAY: crate::Support = crate::Support::Unsupported("test backend");
+    const REORDERED_LAYERS: bool = false;
+    const STAND_IN_REPEATS_ANCHOR: bool = false;
+    const SPLIT_PAIR: Option<crate::PairSplitter> = None;
+    const SPATIAL_FRAMING: crate::SpatialFraming = crate::SpatialFraming::NONE;
     const NODE_TRIALS: crate::Support = crate::Support::Unsupported("test backend");
     // A stub: no container.
     fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
@@ -368,6 +374,13 @@ impl CodecBackend for RankingCacheBackend {
         } else {
             1e9
         }
+    }
+    fn pair_merge_candidates(&mut self, _: &Block, out: &mut Vec<(Mv, ReferenceChoice)>) {
+        let secondary_mv = Mv::ZERO;
+        out.push((Mv::ZERO, ReferenceChoice::Compound { secondary_mv }));
+    }
+    fn compound_mode_bits(&mut self, _: &Block, _: Mv, _: Mv) -> f32 {
+        0.0
     }
     fn cache_exact_luma(&mut self, _: &Block, mv: Mv, _: Filter, pixels: &[u8], stats: Variance) {
         self.saved = Some((mv, pixels.to_vec(), stats));
@@ -453,4 +466,41 @@ fn subpel_and_skip_shifts_are_exact_at_zero_and_linear_when_active() {
 
     params.skip_no_refine_shift_bias = -0.5;
     assert_eq!(effective_skip_no_refine(33.0, &params), 0.0);
+}
+
+/// Two pictures darker than the source by a constant predict it with no
+/// variance and a large DC error. The pair's cost counts that error once
+/// against intra, whose cost holds it, and against a vector as far as the
+/// vectors' own ranking did: else a pair of the wrong brightness beats both.
+#[test]
+fn a_merged_pair_counts_the_dc_error_its_rival_counts() {
+    const DARKER: u8 = 10;
+    let texture = |y: usize, x: usize| ((x * 13 + y * 7) % 200) as u8;
+    let reference = picture_with(texture);
+    let source = picture_with(|y, x| texture(y, x) + DARKER);
+    let block = Block::square(8, 8, 3);
+    let dc = (u32::from(DARKER) * u32::from(DARKER) * 64) as f32;
+    let mut params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());
+    params.intra_test_dc = 1.0;
+    for (weight, rival, counted) in [
+        (0.0, PredictionMode::Inter(Mv::ZERO), 0.0),
+        (1.0, PredictionMode::Inter(Mv::ZERO), dc),
+        (0.0, PredictionMode::IntraDc, dc),
+        (1.0, PredictionMode::IntraDc, dc),
+    ] {
+        params.rank_dc_weight = weight;
+        let pair = choose_pair_merge(
+            &Dsp::new(),
+            &mut RankingCacheBackend { saved: None },
+            &block,
+            &Source::from(&source),
+            (&reference, Some(&reference)),
+            rival,
+            &mut DecisionScratch::default(),
+            (&params, None),
+            None,
+        )
+        .expect("a pair is offered");
+        assert_eq!(pair.choice.cost, counted, "weight {weight}, {rival:?}");
+    }
 }

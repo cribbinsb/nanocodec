@@ -126,14 +126,16 @@ def _frame_hashes(path: Path, frame_bytes: int) -> list[str]:
 
 
 def check_recovery(codec: Codec, stream: Path, coded: tuple[Path, list[str]],
-                   frame_bytes: int, period: int, paths: Paths, work: Path) -> LossResult:
+                   frame_bytes: int, period: int, paths: Paths, work: Path,
+                   longest_step: int = 1) -> LossResult:
     """Lose coded unit LOST_UNIT of the intra-refresh `stream` (sweeps of
     `period` frames) whose every coded picture `recon` holds, and require
     each decoding of the rest to end with the reconstruction's pictures from
     RECOVERY_SWEEPS sweeps after the loss. `coded` is `recon` and the rate
     log's `type` of each coded unit, which must show no key after the first:
     a decoder that resumes at a key would credit it with the sweep's
-    recovery."""
+    recovery. A sweep moves on base-layer pictures alone, up to `longest_step`
+    pictures apart, so it may end that much later."""
     recon, frame_types = coded
     cut = work / f"{stream.stem}.lost{stream.suffix}"
     units = without_unit(stream, codec, LOST_UNIT, cut)
@@ -147,7 +149,7 @@ def check_recovery(codec: Codec, stream: Path, coded: tuple[Path, list[str]],
     expected = _frame_hashes(recon, frame_bytes)
     if len(expected) != units:
         return LossResult(False, f"{units} coded units, {len(expected)} reconstructed pictures")
-    recovered = expected[LOST_UNIT + 1 + RECOVERY_SWEEPS * period:]
+    recovered = expected[LOST_UNIT + 1 + RECOVERY_SWEEPS * (period + longest_step - 1):]
     if not recovered:
         return LossResult(False, "the stream ends before the recovery")
     try:

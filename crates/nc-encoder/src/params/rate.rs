@@ -33,6 +33,13 @@ param_group! {
         // streams; 1.4 the only value clearly worse than shipped (+0.39 [+0.09, +0.70]).
         cadence_leaf_penalty: 2.8, [0.0, 6.0],
             "QP units coarser on odd-position P frames: higher saves bits on frames nothing at base level refers back to",
+        // B patterns (`structure.delay_frames`). No later mini-GOP inherits it, so
+        // the offset does not scale with the cadence's strength. Fitted under CBR, one
+        // value for HEVC and AV1 (docs/handoff/reordered-pairs.md "Fitted values"). The
+        // picture between takes the two-layer ladder's step
+        // (`layers.cbr_base_step_ratio_two`).
+        halfway_offset: 4.0, [-4.0, 10.0],
+            "with `structure.delay_frames`, QP units the halfway anchor of layered pairs is coded coarser than the level of the base pictures around it: two pictures predict from it, and no later mini-GOP does",
         first_key_boost_scale: 2.5, [1.0, 8.0],
             "rate control: first key budget multiple of the normal key budget: higher codes the picture every later frame inherits finer, at more start-up debt",
         // Retired 2026-12-07 (owner): the look-ahead no longer feeds rate
@@ -250,8 +257,8 @@ param_group! {
         // Measurement only (docs/handoff/structure-model.md): the fixed
         // options and twin switch pairs a learned structure choice is
         // labelled from. 0 leaves the choice to the encoder.
-        structure_force: 0.0, [0.0, 3.0],
-            "rate control (measurement): the temporal pattern the default controller chooses at each decision point in the forced span (0 = the encoder's choice; 1 flat, 2 L1T2, 3 L1T3; a pattern the stream does not offer is a configuration error)",
+        structure_force: 0.0, [0.0, 5.0],
+            "rate control (measurement): the temporal pattern the default controller chooses at each decision point in the forced span (0 = the encoder's choice; 1 flat, 2 L1T2, 3 L1T3, and with `structure.delay_frames` 4 pairs, 5 layered pairs; a pattern the stream does not offer is a configuration error)",
         structure_force_from: 4.0, [0.0, 1.0e9],
             "with `rate.structure_force`, the first frame of the forced span (4: the key's own mini-GOP keeps the encoder's choice)",
         structure_force_frames: 0.0, [0.0, 1.0e9],
@@ -287,8 +294,8 @@ param_group! {
             "with `rate.structure_explore_seed`, the share of a switch (or of a stretch's first draw) given to the flat options, each group uniform",
         structure_explore_greedy: 0.0, [0.0, 1.0],
             "with `rate.structure_explore_seed`, the weight of the trees' own winner in the draw (an epsilon-greedy perturbation of the shipped policy: epsilon is 1 minus this)",
-        structure_force_rest: 0.0, [0.0, 3.0],
-            "rate control (measurement): the temporal pattern outside the forced span, from the first section after the key's (frame 4) on (0 = the encoder's choice; 1 flat, 2 L1T2, 3 L1T3; a pattern the stream does not offer is a configuration error): A -> B -> A switch-cost twins",
+        structure_force_rest: 0.0, [0.0, 5.0],
+            "rate control (measurement): the temporal pattern outside the forced span, from the first section after the key's (frame 4) on (0 = the encoder's choice; 1 flat, 2 L1T2, 3 L1T3, and with `structure.delay_frames` 4 pairs, 5 layered pairs; a pattern the stream does not offer is a configuration error): A -> B -> A switch-cost twins",
         structure_force_cadence: 0.0, [0.0, 8.0],
             "with `rate.structure_force` 1, the flat cadence period chosen in the span where a cadence is open (0 = the encoder's; 1, 4 or 8): the encoder's cadence roles only, the level engine's cadence offsets and cycle solve keep the configured cadence",
         structure_force_base_cadence: -1.0, [-1.0, 2.0],
@@ -297,6 +304,8 @@ param_group! {
             "rate control (measurement): `rate.cadence_leaf_penalty` in force over the span `rate.structure_force_from` and `rate.structure_force_frames` set, as `rate.structure_force_depth` is (-1 = not forced; 0 is a leaf penalty of 0)",
         structure_force_depth: 0.0, [0.0, 3.0],
             "rate control (measurement): `rate.cadence_depth_scale` in force over the span `rate.structure_force_from` and `rate.structure_force_frames` set, from its first picture's plan (cycle solve included) to its last (0 = not forced); on a fixed layered structure, where nothing chooses, a configuration error",
+        structure_force_level: 0.0, [0.0, 400.0],
+            "rate control (measurement): the inter level every inter picture is planned around, in the codec's quantizer units, in place of the budget's, with no re-coding for room (0 = off): offsets between the pictures of a cycle compared without the controller in the way",
         // 1.15 (owner, 2026-11-22): about the tighter references' worst
         // points (x265 medium 1.16, SVT-AV1 M12 1.17 buffers at 150 f,
         // docs/analysis/frame-allocation-2026-11-21.md section 5);

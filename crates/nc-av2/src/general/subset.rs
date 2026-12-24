@@ -72,6 +72,11 @@ fn check_frame_tools(sequence: &SequenceHeader, header: &FrameHeader) -> Result<
         FrameType::Switch => return unsupported("AV2 switch frames"),
         FrameType::Key | FrameType::Inter => {}
     }
+    // A picture between two references averages them, and a frame of one
+    // path cannot inherit the other's CDFs: the whole sequence is general.
+    if !sequence.variants.monotonic_output {
+        return unsupported("AV2 output order other than coding order");
+    }
     if (header.width, header.height) != (sequence.max_width, sequence.max_height) {
         return unsupported("AV2 frame size other than the sequence maximum");
     }

@@ -174,6 +174,8 @@ impl BlockCoder {
     /// at a position may be coded from other neighbours.
     fn drop_block_caches(&mut self) {
         self.cached_luma = None;
+        self.cached_pair = None;
+        self.pair_prices = None;
         self.final_intra.forget();
         self.ranked_luma.winner = None;
     }

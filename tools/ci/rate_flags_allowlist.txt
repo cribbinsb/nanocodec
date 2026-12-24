@@ -12,6 +12,7 @@ tools/anchors/smoke_test.sh correctness: build smoke of every anchor encoder at 
 tools/bench/curvecheck.py reads the record's argv (RATE_FLAGS, check_conditions verifies own_conditions); writes none
 tools/bench/history_plan.py rewrites the record's argv for past days' builds that lacked its flags (documented per day)
 tools/ci/capi_check.sh correctness: the C ABI's rate modes
+tools/ci/delayed_containers.py correctness: container times and order of delayed streams at one fixed rate
 tools/ci/foreign_encoder_check.py reference encoders' flags: foreign streams for our decoders
 tools/ci/landing_conformance.py correctness: conformance cases per rate mode, decoded bit-exactly
 tools/ci/nanocodec_conformance.sh correctness: conformance streams at fixed QP

@@ -547,6 +547,11 @@ impl<T: Pixel> General<T> {
         Ok(())
     }
 
+    /// Pictures waiting for output.
+    pub fn waiting(&self) -> usize {
+        self.references.as_ref().map_or(0, |r| r.waiting())
+    }
+
     /// Release every picture still waiting for output.
     pub fn flush_output(&mut self) {
         if let Some(references) = &mut self.references {

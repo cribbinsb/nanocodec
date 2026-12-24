@@ -10,7 +10,7 @@
 //! sample (an affine CU records its first control point); merge and
 //! sub-block merge CUs are `Merge` (`Skip` without residual), AMVP and
 //! affine AMVP CUs `Inter`, and `mode` holds the merge index or the
-//! predictor index; intra `mode` is `IntraPredModeY` (0 planar, 1 DC,
+//! predictor index (list 0's of a pair); intra `mode` is `IntraPredModeY` (0 planar, 1 DC,
 //! angular 2..=66).
 
 use nc_common::stream_stats::{
@@ -18,14 +18,15 @@ use nc_common::stream_stats::{
 };
 use nc_encoder::Block;
 
+use crate::contexts::SliceKind;
 use crate::intra::{DC, PLANAR};
 use crate::motion::{Motion, Mv16};
-use crate::syntax::{Coding, InterSyntax};
+use crate::syntax::{Coding, Inter, InterSyntax};
 use crate::transform_tree::CodedUnits;
 
 /// VVC vectors are in 1/16 sample.
 const MV_UNITS_PER_SAMPLE: i64 = 16;
-/// `slice_type` facts: intra and predicted pictures.
+/// `slice_type` facts: intra pictures, and P and B ones alike.
 const KEY: i64 = 2;
 const INTER: i64 = 0;
 
@@ -67,33 +68,46 @@ fn placed(kind: RecordKind, block: &Block, qp: u32) -> BlockRecord {
     }
 }
 
-/// The records of one coding unit of our own streams: `coding` its syntax,
-/// `qp` its `QpY`, `units` its transform units.
+/// The reference index and vector per list of a CU in a `kind` slice; -1 marks an
+/// unused list. In a B slice `Inter::ref_idx` is the list, each of one active entry.
+fn motion_per_list(kind: SliceKind, inter: &Inter) -> ([i8; 2], [[i16; 2]; 2]) {
+    let single = |mv| match (kind, inter.ref_idx) {
+        (SliceKind::Bi, 0) => ([0, -1], [vector(mv), [0, 0]]),
+        (SliceKind::Bi, _) => ([-1, 0], [[0, 0], vector(mv)]),
+        (_, index) => ([index as i8, -1], [vector(mv), [0, 0]]),
+    };
+    match inter.motion {
+        Motion::Vector(mv) => single(mv),
+        Motion::Affine(model) => single(model.cp[0]),
+        Motion::Pair(mvs) => ([0, 0], mvs.map(vector)),
+    }
+}
+
+/// The records of one coding unit of our own streams, in a `kind` slice: `coding`
+/// its syntax, `qp` its `QpY`, `units` its transform units.
 pub(crate) fn coding_unit(
     s: &mut StreamStats,
+    kind: SliceKind,
     block: &Block,
     coding: &Coding,
     qp: u32,
     units: &CodedUnits,
 ) {
     let coded = units.any();
-    let (pred, mode, mv) = match &coding.inter {
-        None => (Pred::Intra, coding.intra_mode, [0, 0]),
+    let (pred, mode, (ref_idx, mv)) = match &coding.inter {
+        None => (Pred::Intra, coding.intra_mode, ([-1; 2], [[0; 2]; 2])),
         Some(inter) => {
-            let mv = match inter.motion {
-                Motion::Vector(mv) => vector(mv),
-                Motion::Affine(model) => vector(model.cp[0]),
-            };
             let (explicit, index) = match inter.syntax {
                 InterSyntax::Merge(index) | InterSyntax::SubblockMerge(index) => (false, index),
                 InterSyntax::AffineAmvp { mvp, .. } | InterSyntax::Amvp { mvp, .. } => (true, mvp),
+                InterSyntax::PairAmvp { mvp, .. } => (true, mvp[0]),
             };
             let pred = match (explicit, coded) {
                 (true, _) => Pred::Inter,
                 (false, true) => Pred::Merge,
                 (false, false) => Pred::Skip,
             };
-            (pred, index as u8, mv)
+            (pred, index as u8, motion_per_list(kind, inter))
         }
     };
     let mut coded_flags = 0;
@@ -119,16 +133,123 @@ pub(crate) fn coding_unit(
         mode,
         mode2: if intra { coding.chroma_mode } else { 0 },
         class: if intra { intra_class(mode) as u8 } else { 0 },
-        ref_idx: [if intra { -1 } else { 0 }, -1],
-        mv: [mv, [0, 0]],
+        flags: if ref_idx.contains(&-1) { 0 } else { flags::BI },
+        ref_idx,
+        mv,
         ..placed(RecordKind::Prediction, block, qp)
     });
-    let kind = if intra { Pred::Intra } else { Pred::Inter };
+    let residual_of = if intra { Pred::Intra } else { Pred::Inter };
     for (unit, planes) in units.as_slice() {
         s.push(BlockRecord {
-            pred: kind,
+            pred: residual_of,
             flags: u8::from(planes[0]) * flags::CODED_Y,
             ..placed(RecordKind::Transform, unit, qp)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shape_tests::{config, shearing};
+    use crate::{Decoder, VvcBackend};
+    use nc_common::RawFrame;
+    use nc_encoder::{EncodedFrame, Encoder, TemporalPattern};
+
+    const FRAMES: usize = 25;
+
+    /// `record` as both paths tell it: the general path resolves no CU's QP
+    /// and no tree depth is known here, and it flags a coded CU, not its planes.
+    fn comparable(record: &BlockRecord) -> BlockRecord {
+        let coded = flags::CODED_Y | flags::CODED_CB | flags::CODED_CR;
+        let any_coded = u8::from(record.flags & coded != 0) * flags::CODED_Y;
+        BlockRecord {
+            depth: 0,
+            qp: 0,
+            qp_delta: 0,
+            flags: record.flags & flags::BI | any_coded,
+            ..*record
+        }
+    }
+
+    fn cu_records(s: &StreamStats) -> Vec<BlockRecord> {
+        let of_cu = |r: &&BlockRecord| r.kind != RecordKind::Transform;
+        s.records().iter().filter(of_cu).map(comparable).collect()
+    }
+
+    /// The records of the picture `encoder` coded last, from its own syntax, checked
+    /// against those of the general path, which decodes `frame`. Returned.
+    fn check(
+        encoder: &Encoder<VvcBackend>,
+        decoder: &mut Decoder,
+        frame: &EncodedFrame,
+    ) -> Vec<BlockRecord> {
+        let (kind, codings) = encoder.backend().coded_units();
+        let mut own = StreamStats::default();
+        picture_facts(&mut own, kind != SliceKind::Intra, 0, 0);
+        for (coding, units) in codings {
+            coding_unit(&mut own, kind, &coding.cu, coding, 0, &units);
+        }
+        for unit in nc_common::decode::annex_b_units(&frame.data).unwrap() {
+            decoder.push_nal(unit).unwrap();
+        }
+        let general = decoder.stats().unwrap();
+        let input = frame.metadata.input;
+        let slice_type = |s: &StreamStats| s.frames.last().unwrap().tallies["slice_type"].clone();
+        own.finish();
+        assert_eq!(slice_type(&own), slice_type(general), "input {input}");
+        let (own, general) = (cu_records(&own), cu_records(general));
+        assert_eq!(own.len(), general.len(), "input {input}");
+        for (ours, theirs) in own.iter().zip(&general) {
+            assert_eq!(ours, theirs, "input {input}");
+        }
+        own
+    }
+
+    /// The records of a stream in pairs, coded with `debug.random_decisions` at
+    /// `random`, each picture checked.
+    fn checked_records(random: f32) -> Vec<BlockRecord> {
+        let params = [
+            ("structure.delay_frames", 1.),
+            (
+                "structure.pattern",
+                f32::from(TemporalPattern::Pairs.code()),
+            ),
+            ("debug.random_decisions", random),
+        ];
+        let mut encoder = Encoder::<VvcBackend>::new_delayed(config(1., &params)).unwrap();
+        let mut decoder = Decoder::new();
+        decoder.collect_stats(StreamStats::default());
+        let mut records = Vec::new();
+        for input in 0..FRAMES {
+            let raw = shearing(input);
+            let first = encoder.encode_delayed(&RawFrame::from_picture(&raw), None);
+            if let Some(frame) = first.unwrap() {
+                records.extend(check(&encoder, &mut decoder, &frame));
+            }
+            if let Some(frame) = encoder.encode_waiting() {
+                records.extend(check(&encoder, &mut decoder, &frame));
+            }
+        }
+        records
+    }
+
+    /// Vectors and reference indices of list 0, list 1 and both, merged and coded,
+    /// are recorded as the general path derives them. Random decisions reach
+    /// the pairs with coded vectors.
+    #[test]
+    fn records_of_b_slices_are_the_general_paths() {
+        let mut records = checked_records(0.);
+        records.extend(checked_records(1.));
+        for lists in [[0, -1], [-1, 0], [0, 0]] {
+            for explicit in [true, false] {
+                let used = |r: &BlockRecord| {
+                    r.kind == RecordKind::Prediction
+                        && r.ref_idx == lists
+                        && (r.pred == Pred::Inter) == explicit
+                };
+                assert!(records.iter().any(used), "{lists:?}, AMVP {explicit}");
+            }
+        }
     }
 }

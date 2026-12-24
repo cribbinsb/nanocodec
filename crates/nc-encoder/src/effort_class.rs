@@ -60,6 +60,7 @@ const ME_8X8_SAMPLES: f32 = 64.0;
 const FRAME_ONLY_PARAMS: &[&str] = &[
     "decision.base_period",
     "decision.base_lambda_scale",
+    "decision.between_lambda_scale",
     "decision.noise_skip",
     "decision.noise_skip_chroma_ratio",
     "decision.subpel_walk_max_noise_sigma",

@@ -417,6 +417,25 @@ impl FrameHold {
         sad
     }
 
+    /// Whether input `next` repeats input `last`, which is not coded yet, at
+    /// the inter level's `step` (sample units): no cell of any plane differs
+    /// by more than the near bound per sample. Once `last` is coded, `next`
+    /// is then within both bounds of the near test, its half-level means and
+    /// its cells' SADs against the reconstruction moving no more than its
+    /// samples do.
+    #[must_use]
+    pub fn source_repeats(&self, dsp: &Dsp, next: RawFrame<'_>, last: &Picture, step: f64) -> bool {
+        let slack = if self.near.step_share > 0. {
+            Slack {
+                luma: self.near_block_sad(step) as f64 / f64::from(LEVEL_SAMPLES),
+                chroma: self.near.chroma,
+            }
+        } else {
+            Slack::NONE
+        };
+        CellSads::of(dsp, next, last).within(slack)
+    }
+
     /// The quantizer steps' test alone: a last frame much coarser than the
     /// current level is refined, never held.
     #[must_use]

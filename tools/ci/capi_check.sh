@@ -7,7 +7,9 @@
 # build and run examples/roundtrip.c (the usage site's encode and decode loop)
 # for every codec the C API has, and tests/panic_boundary.c: a panic inside
 # the library returns NC_ERROR_INTERNAL instead of aborting the caller, and
-# tests/argument_bounds.c: lengths no allocation can hold are rejected. The
+# tests/argument_bounds.c: lengths no allocation can hold are rejected, and
+# tests/delayed.c: streams with a frame of delay, whose pictures the C API's decoder
+# must show in order, one interval after capture, and as ffmpeg decodes them. The
 # library is built as shipped, in the `capi` profile (it unwinds), plus the
 # `panic-probe` feature that exports the deliberate panic.
 #
@@ -24,7 +26,8 @@ trap 'rm -rf "$WORK"' EXIT
 
 cargo build --profile capi --quiet -p nanocodec-capi --features panic-probe
 cargo build --release --quiet -p nanocodec-cli
-for program in examples/encode examples/roundtrip tests/panic_boundary tests/argument_bounds; do
+for program in examples/encode examples/roundtrip tests/panic_boundary tests/argument_bounds \
+  tests/delayed; do
   cc -std=c99 -Wall -Wextra -Werror -I crates/nc-capi/include "crates/nc-capi/$program.c" \
     "$TARGET/capi/libnanocodec.a" -lpthread -ldl -lm -o "$WORK/$(basename "$program")"
 done
@@ -58,14 +61,16 @@ sys.stdout.buffer.write(out)' "$1"
 failures=0
 for codec in h264 hevc av1 vp9; do
   for format in nv12 i420; do
-    for kbps in 0 200; do
+    for setting in "0 0" "200 0" "0 1" "200 1"; do
+      read -r kbps delay <<<"$setting"
       rate=(--qp 32)
       [[ $codec == av1 || $codec == vp9 ]] && rate=(--qp 180)
       [[ $kbps != 0 ]] && rate=(--bitrate "$kbps")
-      "$WORK/encode" "$codec" "$format" "$W" "$H" "$FRAMES" "$kbps" "$WORK/in.$format" "$WORK/capi.out"
+      "$WORK/encode" "$codec" "$format" "$W" "$H" "$FRAMES" "$kbps" "$WORK/in.$format" "$WORK/capi.out" "$delay"
       "$TARGET/release/nanocodec" encode --codec "$codec" --input "$WORK/in.$format" \
         --input-format "$format" --width "$W" --height "$H" --fps 30 --frames "$FRAMES" \
         --intra-period 300 "${rate[@]}" --timestamps "$WORK/ts.txt" --timing nominal \
+        --param "structure.delay_frames=$delay" \
         --output "$WORK/cli.out" >/dev/null
       # Raw VP9 frames have no ffmpeg demuxer: its smoke decode reads the
       # CLI's IVF, byte-identical in payload.
@@ -83,7 +88,7 @@ for codec in h264 hevc av1 vp9; do
       cmp -s "$WORK/capi.out" "$WORK/cli.payload" || status="FAIL(differs from CLI)"
       ffmpeg -v error -xerror "${demux[@]}" -f null - || status="FAIL(ffmpeg)"
       [[ $status == PASS ]] || failures=$((failures + 1))
-      printf '%-5s %-5s %4s kbps  %s\n' "$codec" "$format" "$kbps" "$status"
+      printf '%-5s %-5s %4s kbps  delay %s  %s\n' "$codec" "$format" "$kbps" "$delay" "$status"
     done
   done
 done
@@ -92,6 +97,31 @@ for codec in h264 hevc av1 vp9; do
   printf '%-5s roundtrip  %s  %s\n' "$codec" "$status" "$result"
   if result=$("$WORK/roundtrip" "$codec" rtp); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
   printf '%-5s roundtrip over RTP  %s  %s\n' "$codec" "$status" "$result"
+done
+# The pictures of a stream with a frame of delay, as shown and as ffmpeg decodes them.
+for codec in h264 hevc av1 vp9; do
+  demux=(-f "$codec")
+  [[ $codec == av1 || $codec == vp9 ]] && demux=(-f ivf)
+  for test in plain layers still keys drops resize refresh feedback spatial; do
+    links="direct rtp shuffled loss"
+    # A sweep repairs what a decoder shows wrong; ours freezes instead.
+    [[ $test == refresh ]] && links="direct rtp shuffled"
+    # Without intra refresh, with or without a delay (docs/handoff/vp9-av2.md).
+    [[ $test == refresh && $codec == vp9 ]] && continue
+    [[ $test == feedback ]] && links="direct lost40 lost41 lost42 lost43"
+    [[ $test == spatial && $codec != av1 && $codec != vp9 ]] && continue
+    for link in $links; do
+      status=PASS
+      result=$("$WORK/delayed" "$codec" "$test" "$link" "$WORK/delayed.out" "$WORK/shown.yuv") || status=FAIL
+      # ffmpeg gives the picture of each layer of a VP9 unit.
+      if [[ $link != los* && ! ($test == spatial && $codec == vp9) ]]; then
+        ffmpeg -v error -xerror "${demux[@]}" -i "$WORK/delayed.out" -noautoscale -fps_mode passthrough \
+          -f rawvideo -pix_fmt yuv420p - | cmp -s - "$WORK/shown.yuv" || status="FAIL(differs from ffmpeg)"
+      fi
+      [[ $status == PASS ]] || failures=$((failures + 1))
+      printf '%-5s delayed %-8s %-8s  %s  %s\n' "$codec" "$test" "$link" "$status" "$result"
+    done
+  done
 done
 if result=$("$WORK/panic_boundary"); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
 printf 'panic boundary  %s  %s\n' "$status" "$result"

@@ -34,6 +34,7 @@ fn port() -> DefaultSpatialController {
         steps: (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
         params,
         ladders: vec![crate::LayerParams::default().rate_control_ladder(1, false); 2],
+        reordered: None,
     };
     let stream = RateControlConfig::new(TARGET_BPS);
     let layers = setup
@@ -216,6 +217,7 @@ fn port_at(sizes: [(usize, usize); 2]) -> DefaultSpatialController {
         steps: (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
         params,
         ladders: vec![crate::LayerParams::default().rate_control_ladder(1, false); 2],
+        reordered: None,
     };
     let stream = RateControlConfig::new(TARGET_BPS);
     let layers = setup

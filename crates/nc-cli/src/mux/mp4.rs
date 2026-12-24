@@ -4,7 +4,8 @@
 //! Layout: `ftyp`, one `mdat` (64-bit size, patched at the end) holding the
 //! samples as they come, then `moov` with one video track whose sample
 //! table gives every sample's duration (`stts`: a held frame lengthens the
-//! one before it), key samples (`stss`, for seeking), sizes (`stsz`) and
+//! one before it), composition offset (`ctts`, where samples are not in the
+//! order they are shown: B frames), key samples (`stss`, for seeking), sizes (`stsz`) and
 //! offsets (`co64`, one sample per chunk). The time scale is the stream's:
 //! the nominal frame rate's numerator, or microseconds for timestamped
 //! input. Sample entries: `avc3`, `hev1`, `vvi1` (parameter sets also
@@ -23,6 +24,8 @@ const FIXED_ONE: u32 = 0x0001_0000;
 const IDENTITY_MATRIX: [u32; 9] = [FIXED_ONE, 0, 0, 0, FIXED_ONE, 0, 0, 0, 0x4000_0000];
 /// `tkhd` flags: track enabled, in movie, in preview.
 const TRACK_ENABLED_IN_MOVIE: u32 = 0x7;
+/// `elst` `media_rate` 1.
+const MEDIA_RATE_ONE: u32 = FIXED_ONE;
 /// ISO 639-2 "und" packed in `mdhd`.
 const LANGUAGE_UNDETERMINED: u16 = 0x55C4;
 /// 72 dpi in 16.16 (`VisualSampleEntry` resolution).
@@ -62,6 +65,38 @@ fn full_box(kind: [u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {
     let mut head = (u32::from(version) << 24 | flags).to_be_bytes().to_vec();
     head.extend_from_slice(body);
     boxed(kind, &head)
+}
+
+/// `edts`: the presentation starts `delay` ticks into the media, whose first
+/// sample is shown that late (`ctts`). Nothing without a delay.
+fn edit_list(delay: u64, duration: u64) -> Vec<u8> {
+    if delay == 0 {
+        return Vec::new();
+    }
+    // The movie's time scale is the media's.
+    let entry = Fields::default()
+        .u32(1)
+        .u64(duration)
+        .u64(delay)
+        .u32(MEDIA_RATE_ONE);
+    boxed(*b"edts", &full_box(*b"elst", 1, 0, &entry.0))
+}
+
+/// The entry count and (count, value) entries of `values`.
+fn run_lengths(values: impl Iterator<Item = io::Result<u32>>) -> io::Result<Vec<u8>> {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for value in values {
+        let value = value?;
+        match runs.last_mut() {
+            Some((count, last)) if *last == value => *count += 1,
+            _ => runs.push((1, value)),
+        }
+    }
+    let count = Fields::default().u32(runs.len() as u32);
+    let body = runs
+        .into_iter()
+        .fold(count, |body, (count, value)| body.u32(count).u32(value));
+    Ok(body.0)
 }
 
 /// Big-endian fields appended in order.
@@ -166,6 +201,8 @@ impl<W: Write + Seek> Mp4Writer<W> {
         let base = self.track.time_base;
         let timescale = base.units_per_second;
         let duration = base.ticks(end_pts);
+        let decode = self.decode_times();
+        let delay = self.composition_delay(&decode);
         let mvhd = Fields::default()
             .u64(0)
             .u64(0)
@@ -220,7 +257,8 @@ impl<W: Write + Seek> Mp4Writer<W> {
             *b"stbl",
             &[
                 self.stsd(config),
-                self.stts(end_pts)?,
+                self.stts(&decode, end_pts)?,
+                self.ctts(&decode, delay)?,
                 self.stss(),
                 full_box(
                     *b"stsc",
@@ -235,7 +273,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
         );
         let minf = boxed(*b"minf", &[vmhd, dinf, stbl].concat());
         let mdia = boxed(*b"mdia", &[mdhd, hdlr, minf].concat());
-        let trak = boxed(*b"trak", &[tkhd, mdia].concat());
+        let trak = boxed(*b"trak", &[tkhd, edit_list(delay, duration), mdia].concat());
         Ok(boxed(*b"moov", &[mvhd, trak].concat()))
     }
 
@@ -289,25 +327,49 @@ impl<W: Write + Seek> Mp4Writer<W> {
         )
     }
 
+    /// When each sample is decoded, in time values: the times the samples are
+    /// shown at, in ascending order.
+    fn decode_times(&self) -> Vec<u64> {
+        let mut times: Vec<u64> = self.samples.iter().map(|s| s.pts).collect();
+        times.sort_unstable();
+        times
+    }
+
+    /// The least delay, in ticks, after which every sample is shown no earlier
+    /// than decoded; 0 for samples in the order they are shown.
+    fn composition_delay(&self, decode: &[u64]) -> u64 {
+        let base = self.track.time_base;
+        let late = decode.iter().zip(&self.samples);
+        late.map(|(&at, sample)| base.ticks(at.saturating_sub(sample.pts)))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// `stts`: run-length coded sample durations, the last lasting until
     /// `end_pts`.
-    fn stts(&self, end_pts: u64) -> io::Result<Vec<u8>> {
+    fn stts(&self, decode: &[u64], end_pts: u64) -> io::Result<Vec<u8>> {
         let base = self.track.time_base;
-        let mut runs: Vec<(u32, u32)> = Vec::new();
-        for (index, sample) in self.samples.iter().enumerate() {
-            let next = self.samples.get(index + 1).map_or(end_pts, |s| s.pts);
-            let delta = u32::try_from(base.ticks(next.saturating_sub(sample.pts)))
-                .map_err(|_| invalid("sample duration"))?;
-            match runs.last_mut() {
-                Some((count, d)) if *d == delta => *count += 1,
-                _ => runs.push((1, delta)),
-            }
+        let next = decode.iter().skip(1).chain([&end_pts]);
+        let durations = decode.iter().zip(next).map(|(&at, &next)| {
+            u32::try_from(base.ticks(next.saturating_sub(at)))
+                .map_err(|_| invalid("sample duration"))
+        });
+        Ok(full_box(*b"stts", 0, 0, &run_lengths(durations)?))
+    }
+
+    /// `ctts`: run-length coded times from each sample's decoding to its
+    /// showing, `delay` later than the stream's own time (the edit list takes it
+    /// back). Nothing where the samples are in the order they are shown.
+    fn ctts(&self, decode: &[u64], delay: u64) -> io::Result<Vec<u8>> {
+        if delay == 0 {
+            return Ok(Vec::new());
         }
-        let mut body = Fields::default().u32(runs.len() as u32);
-        for (count, delta) in runs {
-            body = body.u32(count).u32(delta);
-        }
-        Ok(full_box(*b"stts", 0, 0, &body.0))
+        let base = self.track.time_base;
+        let offsets = decode.iter().zip(&self.samples).map(|(&at, sample)| {
+            u32::try_from(base.ticks(sample.pts) + delay - base.ticks(at))
+                .map_err(|_| invalid("composition offset"))
+        });
+        Ok(full_box(*b"ctts", 0, 0, &run_lengths(offsets)?))
     }
 
     /// `stss`: the key samples (1-based).
@@ -378,5 +440,58 @@ mod tests {
         let size = u64::from_be_bytes(bytes[mdat + 8..mdat + 16].try_into().unwrap());
         // The 16-byte header (size 1, type, 64-bit size) and two samples.
         assert_eq!(size, 16 + 4);
+    }
+
+    #[test]
+    fn one_picture_lasts_one_interval() {
+        let rate = FrameRate { num: 30, den: 1 };
+        let track = Track {
+            codec: Codec::Vp9,
+            width: 64,
+            height: 48,
+            frame_rate: rate,
+            colour: ColourInfo::default(),
+            time_base: TimeBase::frames(rate),
+        };
+        let mut writer = Mp4Writer::new(Cursor::new(Vec::new()), track);
+        writer.write_frame(&[0x82, 0x49], 0, true).unwrap();
+        let bytes = writer.finish(1).unwrap().into_inner();
+        let stts = bytes.windows(4).position(|w| w == b"stts").unwrap();
+        // One run: one sample of one tick.
+        assert_eq!(
+            bytes[stts + 8..stts + 20],
+            [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]
+        );
+        // Nothing is out of display order.
+        assert!(!bytes.windows(4).any(|w| w == b"ctts" || w == b"elst"));
+    }
+
+    #[test]
+    fn samples_out_of_display_order_get_composition_offsets_and_an_edit() {
+        let rate = FrameRate { num: 30, den: 1 };
+        let track = Track {
+            codec: Codec::Vp9,
+            width: 64,
+            height: 48,
+            frame_rate: rate,
+            colour: ColourInfo::default(),
+            time_base: TimeBase::frames(rate),
+        };
+        let mut writer = Mp4Writer::new(Cursor::new(Vec::new()), track);
+        // A key, a pair, and one more after a held input.
+        writer.write_frame(&[0x82, 0x49], 0, true).unwrap();
+        for pts in [2, 1, 4] {
+            writer.write_frame(&[0x86, 0x00], pts, false).unwrap();
+        }
+        let bytes = writer.finish(5).unwrap().into_inner();
+        let table = |kind: &[u8; 4], entries: &[u32]| {
+            let at = bytes.windows(4).position(|w| w == kind).unwrap() + 8;
+            let expected: Vec<u8> = entries.iter().flat_map(|v| v.to_be_bytes()).collect();
+            assert_eq!(bytes[at..at + expected.len()], expected);
+        };
+        // Decoded at 0, 1, 2 and 4, shown one later than 0, 2, 1 and 4.
+        table(b"stts", &[3, 2, 1, 1, 2, 1, 1]);
+        table(b"ctts", &[4, 1, 1, 1, 2, 1, 0, 1, 1]);
+        table(b"elst", &[1, 0, 5, 0, 1, FIXED_ONE]);
     }
 }

@@ -5,19 +5,19 @@
 use super::inter::{cheapest_inter_mode, to_vp9_mv};
 use super::intra::RankedLuma;
 use super::mode_info::ModeCosts;
-use super::references::{BackendSpatial, BlockRefs, HeldReference, LayerGrids, ReferenceStore};
+use super::references::{BackendSpatial, HeldReference, LayerGrids, ReferenceStore};
 use super::residual::Vp9Trellis;
-use super::residual_skip::{QUAD_SADS, ResidualDrop, TrialPlanes};
+use super::residual_skip::QUAD_SADS;
 use super::{
-    AC_Q_PER_SAMPLE_STEP, ArmedSkip, BLOCK_QP_LOG2, ContextUse, DEFAULT_PARAMS,
-    KEY_STEP_SCALE_DENOMINATOR, LeafPrediction, MAX_BLOCK_AREA, MAX_BLOCK_SAMPLES, MAX_TX_AREA,
-    MAX_TX_BLOCKS, MV_PER_ENGINE_MV, QINDEX_MAX, QuantizerMode, Scratch,
-    THREE_LAYER_S0_MIN_SEGMENT_OFFSET, VISIBLE_MULTIPLE, Vp9Backend, Vp9LeafChoices, coded_size,
-    final_cost, node_trial, scaled_qindex,
+    AC_Q_PER_SAMPLE_STEP, ArmedSkip, BLOCK_QP_LOG2, DEFAULT_PARAMS, KEY_STEP_SCALE_DENOMINATOR,
+    MAX_BLOCK_AREA, MAX_BLOCK_SAMPLES, MAX_TX_AREA, MAX_TX_BLOCKS, QINDEX_MAX, QuantizerMode,
+    Scratch, THREE_LAYER_S0_MIN_SEGMENT_OFFSET, VISIBLE_MULTIPLE, Vp9Backend, Vp9LeafChoices,
+    coded_size, final_cost, node_trial, scaled_qindex,
 };
 use crate::backend::Vp9Params;
 use crate::bool_coder::BitSink;
 use crate::coeff::{Model, PlaneType};
+use crate::display_order::DecoderState;
 use crate::header::{ALL_SLOTS, ColourSpace, FrameHeader, MAX_DIMENSION};
 use crate::probs::{CoefUpdates, Counts, FrameContext};
 use crate::recorder::TileRecorder;
@@ -26,8 +26,8 @@ use crate::stress::RandomSyntax;
 use crate::tables::AC_QUANT;
 use crate::transform::{Rounding, TxSize};
 use crate::types::{
-    InterMode, IntraMode, MI_LOG2, MI_SIZE, MIN_BLOCK_LOG2, ModeInfo, ModeInfoGrid,
-    SUPERBLOCK_LOG2, max_tx_size, size_group, uv_tx_size,
+    IntraMode, MI_LOG2, MI_SIZE, MIN_BLOCK_LOG2, ModeInfoGrid, SUPERBLOCK_LOG2, max_tx_size,
+    size_group, uv_tx_size,
 };
 use crate::{
     coeff, contexts, inter_pred, loopfilter, recon, recorder, segmentation, tables, transform, tree,
@@ -43,15 +43,40 @@ use nc_encoder::{
 };
 use std::rc::Rc;
 
+/// The coded filter the engine's `filter` stands for, if it is one of VP9's.
+fn coded_filter(filter: nc_dsp::Filter) -> Option<nc_dsp::Vp9Filter> {
+    match filter {
+        nc_dsp::Filter::Vp9 => Some(nc_dsp::Vp9Filter::Regular),
+        nc_dsp::Filter::Vp9Smooth => Some(nc_dsp::Vp9Filter::Smooth),
+        nc_dsp::Filter::Vp9Sharp => Some(nc_dsp::Vp9Filter::Sharp),
+        _ => None,
+    }
+}
+
 impl CodecBackend for Vp9Backend {
+    /// A hidden frame shown by a later `show_existing_frame`
+    /// (`crate::display_order`).
+    const OUTPUT_DELAY: nc_encoder::Support = nc_encoder::Support::Provided;
+    /// VP9 carries no layer id (§6.2), and the packet that shows the picture
+    /// between two anchors carries the second: there is no packet to leave out.
+    const REORDERED_LAYERS: bool = false;
+    /// The packet of a dropped picture between shows its anchor (Annex B).
+    const STAND_IN_REPEATS_ANCHOR: bool = false;
+
+    const SPLIT_PAIR: Option<nc_encoder::PairSplitter> =
+        Some(|pair| crate::shown_packets(pair).collect());
+    const PAIR_SKIP: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the pair is offered as a compound mode and decided with the others",
+    );
     const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "no entropy-context chain: a base-layer frame after a dropped one must be error resilient, which resets every context (VP9 error_resilient_mode, setup_past_independence), so a chain cannot survive a lost upper-layer frame",
     );
     type LeafChoices = Vp9LeafChoices;
 
-    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "not implemented: compound prediction (VP9 §6.4.17 reference_select); codec-hook-inventory-2026-12-04.md tool families",
-    );
+    /// Compound prediction (§6.4.17 `reference_select`) between references on
+    /// opposite sides of the picture: without them the sign biases are equal, which
+    /// rules it out (§6.3.12 `compoundReferenceAllowed`).
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Provided;
     const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "compound prediction pairs the fixed reference with a variable one, never itself (VP9 §6.4.17)",
     );
@@ -267,12 +292,14 @@ impl CodecBackend for Vp9Backend {
             segment_state: SegmentFeatures::default(),
             header: FrameHeader {
                 key: true,
+                hidden: false,
                 error_resilient: false,
                 context_index: 0,
                 refresh_context: true,
                 width: config.width,
                 height: config.height,
                 ref_slots: [0; 3],
+                between: false,
                 size_from_ref: Some(0),
                 refresh: ALL_SLOTS,
                 filter_level: 0,
@@ -292,7 +319,10 @@ impl CodecBackend for Vp9Backend {
             mode_costs: ModeCosts::new(&FrameContext::default()),
             counts: Box::default(),
             writer: TileRecorder::default(),
-            refs: None,
+            refs: [None; 2],
+            order: nc_encoder::delays_output(&config.params).then(DecoderState::default),
+            references: nc_encoder::FrameReferences::FLAT,
+            frame_bytes: 0,
             ranked_luma: None,
             ranked_luma_stats: nc_dsp::Variance::default(),
             planned_luma: None,
@@ -358,6 +388,29 @@ impl CodecBackend for Vp9Backend {
         true
     }
 
+    /// In a picture between its two references alone (`Self::COMPOUND`).
+    fn supports_compound_reference(&self) -> bool {
+        self.header.between
+    }
+
+    fn pair_merge_candidates(&mut self, block: &Block, out: &mut Vec<(EngineMv, ReferenceChoice)>) {
+        self.listed_pairs(block, out);
+    }
+
+    fn compound_mode_bits(
+        &mut self,
+        block: &Block,
+        primary_mv: EngineMv,
+        secondary_mv: EngineMv,
+    ) -> f32 {
+        self.pair_bits(block, [primary_mv, secondary_mv])
+    }
+
+    fn drop_between(&mut self) -> Vec<u8> {
+        let order = self.order.as_mut();
+        order.map_or_else(Vec::new, DecoderState::drop_between)
+    }
+
     fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
         self.active_ref = reference;
     }
@@ -396,6 +449,8 @@ impl CodecBackend for Vp9Backend {
             parked[s] = Some(LayerGrids::new(w, h));
         }
         self.grids = LayerGrids::new(spatial.full_size.0, spatial.full_size.1);
+        // What it tracks is what no layer picture reads (`Self::context_use`).
+        self.order = None;
         self.spatial = Some(Box::new(BackendSpatial {
             num_layers: spatial.layers,
             parked,
@@ -403,6 +458,7 @@ impl CodecBackend for Vp9Backend {
             current_layer: SpatialLayerFrame {
                 spatial_id: top_id,
                 temporal_id: 0,
+                display_index: 0,
                 width: spatial.full_size.0,
                 height: spatial.full_size.1,
                 key_unit: true,
@@ -447,15 +503,22 @@ impl CodecBackend for Vp9Backend {
         let keep = self
             .spatial
             .as_ref()
-            .is_some_and(|sp| spatial_id + 1 < sp.num_layers);
+            .is_some_and(|sp| spatial_id + 1 < sp.num_layers)
+            && self.header.refresh != 0;
         let held =
             keep.then(|| HeldReference::new(Rc::new(recon.clone()), size.0, size.1, spatial_id));
         self.store
             .commit(refresh_all, SlotMask(self.header.refresh), held.as_ref());
     }
 
-    fn finish_spatial_tu(&mut self, data: &mut Vec<u8>, layer_lengths: &[usize]) {
-        crate::superframe::pack_spatial_tu(data, layer_lengths);
+    const SPATIAL_FRAMING: nc_encoder::SpatialFraming = nc_encoder::SpatialFraming {
+        start: &[],
+        finish: crate::superframe::pack_spatial_tu,
+    };
+
+    fn show_hidden_layer(&mut self) -> Vec<u8> {
+        let slot = self.header.refresh.trailing_zeros() as u8;
+        vec![crate::superframe::show_existing_frame(slot)]
     }
 
     fn spatial_unit_overhead_bytes(&self, layer_lengths: &[usize], last_byte: Option<u8>) -> usize {
@@ -509,22 +572,10 @@ impl CodecBackend for Vp9Backend {
         if self.spatial.is_some() || self.random.is_some() {
             return;
         }
-        let filter = match filter {
-            nc_dsp::Filter::Vp9 => nc_dsp::Vp9Filter::Regular,
-            nc_dsp::Filter::Vp9Smooth => nc_dsp::Vp9Filter::Smooth,
-            nc_dsp::Filter::Vp9Sharp => nc_dsp::Vp9Filter::Sharp,
-            _ => return,
+        let Some(filter) = coded_filter(filter) else {
+            return;
         };
-        let (dx, dy) = mv.full_pel();
-        let before = nc_dsp::VP9_TAPS_BEFORE as isize;
-        let width = (block.size() + nc_dsp::VP9_TAPS - 1) as isize;
-        let x = block.x as isize + dx as isize - before;
-        let y = block.y as isize + dy as isize - before;
-        if x < 0
-            || y < 0
-            || x + width > self.grids.width as isize
-            || y + width > self.grids.height as isize
-        {
+        if !self.filter_window_inside(block, mv) {
             return;
         }
         self.ranked_luma = Some(RankedLuma::for_block(
@@ -536,6 +587,32 @@ impl CodecBackend for Vp9Backend {
         self.ranked_luma_samples.clear();
         self.ranked_luma_samples.extend_from_slice(prediction);
         self.ranked_luma_stats = stats;
+    }
+
+    fn cache_pair_luma(
+        &mut self,
+        block: &Block,
+        first_mv: EngineMv,
+        second: ReferenceChoice,
+        prediction: &[u8],
+    ) {
+        let ReferenceChoice::Compound { secondary_mv } = second else {
+            return;
+        };
+        // Random modes may code other vectors; the edge as in `cache_exact_luma`.
+        // Without a filter of ours the ranking averaged AV1's.
+        let mvs = [first_mv, secondary_mv];
+        let filter = self.luma_filter().and_then(coded_filter);
+        let (None, Some(filter)) = (&self.random, filter) else {
+            return;
+        };
+        if !mvs.iter().all(|&mv| self.filter_window_inside(block, mv)) {
+            return;
+        }
+        let position = self.position(block);
+        self.ranked_luma = Some(RankedLuma::for_pair(&position, mvs.map(to_vp9_mv), filter));
+        self.ranked_luma_samples.clear();
+        self.ranked_luma_samples.extend_from_slice(prediction);
     }
 
     const REUSE_PLANNED_LUMA_STATS: bool = true;
@@ -825,6 +902,7 @@ impl CodecBackend for Vp9Backend {
             noise_sigma: _,
             // Intra refresh is not provided (`INTRA_REFRESH` false): always `None`.
             refresh: _,
+            beside_refresh: _,
             chroma_error_ratio,
         } = context;
         self.psy_rd = *psy_rd;
@@ -883,15 +961,10 @@ impl CodecBackend for Vp9Backend {
             PredictionMode::Inter(mv) => {
                 // Mode decision prices every candidate of a block after
                 // `refs_for` cached its vectors and reference bits.
-                let key = self.refs_key(block);
+                let secondary = self.active_ref == ReferenceChoice::Secondary;
                 let cached = self
-                    .refs
-                    .filter(|r| r.key == key)
-                    .unwrap_or_else(|| BlockRefs {
-                        key,
-                        refs: self.find_refs(block),
-                        reference_bits: self.reference_bits(block),
-                    });
+                    .cached_refs(block, secondary)
+                    .unwrap_or_else(|| self.block_refs(block, secondary));
                 let vp9_mv = self.coded_vector(&cached.refs, mv);
                 cached.reference_bits
                     + cheapest_inter_mode(
@@ -907,6 +980,7 @@ impl CodecBackend for Vp9Backend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.lambda_scale = plan.lambda_scale;
+        self.references = plan.references;
         let is_spatial = self.spatial.is_some();
         // On a spatial SVC enhancement (`S1`) frame with `intra_only = true`
         // (`spatial.inter_layer = 0`), VP9 cannot use `KEY_FRAME` (which
@@ -937,45 +1011,14 @@ impl CodecBackend for Vp9Backend {
         } as u8;
         self.lossless = qindex == 0;
         self.coding_q_idx = qindex;
-        let context_use = match &self.spatial {
-            // Every spatial layer frame is shown (`superframe.rs`), so the
-            // frame decoded before it differs by receiver (the lower layer of
-            // the same unit, or the receiver's own layer of the unit before):
-            // `use_prev_frame_mvs` (VP9 §7.2) and the adapted contexts would
-            // too. Error resilience makes every frame decode the same on any
-            // receiver, as libvpx's SVC (`g_error_resilient`, which WebRTC
-            // sets for VP9 SVC) does.
-            Some(_) => ContextUse {
-                error_resilient: true,
-                index: 0,
-                refresh: false,
-            },
-            // A frame that does not predict from the frame coded before it
-            // is error resilient: that frame may be one a receiver dropped
-            // (a higher temporal layer's, or a lost one), and without the
-            // flag this frame would read its vectors (`use_prev_frame_mvs`
-            // is derived, not signalled, VP9 §7.2) and the contexts it
-            // adapted. A frame at distance 1 needs no flag, layered or not:
-            // whoever decodes it decoded its reference, the frame before
-            // it, and the contexts it loads were last reset by an error
-            // resilient frame or written by frames between that one and
-            // this, each the reference of the next. A frame nothing
-            // references is always followed by an error resilient frame
-            // (the next one predicts from an older frame), which resets
-            // whatever it adapted. So a layered stream pays the reset on
-            // its base frames only, and the layers above stay droppable
-            // (landing conformance decodes every operating point).
-            None => ContextUse {
-                error_resilient: !key && plan.references.reference.distance != 1,
-                index: 0,
-                refresh: true,
-            },
-        };
+        let context_use = self.context_use(key, &plan.references);
         let past_independent = key || context_use.error_resilient;
         // A spatial layer's frame sends its segment features whenever it is
         // segmented (`Segmentation::standalone`): the features in force
-        // before it are the other layer's on a receiver of both.
-        let segment_state = if past_independent || is_spatial {
+        // before it are the other layer's on a receiver of both. So does one of a
+        // stream with a frame of delay (`crate::display_order`).
+        let standalone = is_spatial || self.order.is_some();
+        let segment_state = if past_independent || standalone {
             SegmentFeatures::default()
         } else {
             self.grids.committed_segment_features
@@ -1009,7 +1052,7 @@ impl CodecBackend for Vp9Backend {
         }
         self.grids.contexts.reset_frame();
         self.writer.clear();
-        self.refs = None;
+        self.refs = [None; 2];
         // Per-block state of the last frame: a repeat decision belongs to
         // one block of the frame that made it.
         self.final_scratch.begin_frame();
@@ -1028,7 +1071,7 @@ impl CodecBackend for Vp9Backend {
             (self.block_qp_enabled && plan.block_qp).then(|| SegmentQuantizers::new(qindex));
         self.segment_state = segment_state;
         self.header.segmentation = self.plan_segmentation(segment_state);
-        if is_spatial {
+        if standalone {
             self.header.segmentation = self.header.segmentation.standalone();
         }
         if past_independent {
@@ -1100,110 +1143,20 @@ impl CodecBackend for Vp9Backend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
-        self.active_ref = decision.reference;
-        let secondary_ref = self.active_ref == ReferenceChoice::Secondary;
-        let position = self.position(block);
-        let (row, col) = (position.row, position.col);
-        let block_segment = self.block_segment(decision.qp_offset);
-        let tx = self.largest_tx(block, decision);
-        let replayed = self.replay_choices.take();
-        let (forced_inter, forced_modes) = LeafPrediction::forced(replayed);
-        let armed = self.take_armed_skip(block);
-        let inter = match decision.mode {
-            PredictionMode::IntraDc => None,
-            PredictionMode::Inter(mv) => {
-                let engine_ref = reference.expect("inter blocks need a reference");
-                Some(self.predict_inter_block(
-                    block,
-                    &position,
-                    (mv, forced_inter, armed),
-                    source,
-                    engine_ref,
-                    recon,
-                ))
-            }
-        };
-        let intra_modes = inter
-            .is_none()
-            .then(|| forced_modes.unwrap_or_else(|| self.intra_modes(block, tx, source, recon)));
-        let drop_residual = armed.is_some()
-            || self
-                .random
-                .as_mut()
-                .is_some_and(RandomSyntax::drop_residual);
-        // An inter block's prediction is already saved in
-        // `scratch.prediction` (predicted there, then copied into `recon`).
-        let (tx, known_bits) = if let (Some(replayed), false) = (replayed, drop_residual) {
-            self.code_replayed_residuals(block, replayed.tx, intra_modes, source, recon)
-        } else if inter.is_some() && !drop_residual {
-            self.code_inter_residuals(block, tx, source, recon)
-        } else if let (Some(modes), false) = (intra_modes, drop_residual) {
-            (
-                self.code_intra_residuals(block, tx, modes, source, recon),
-                None,
-            )
-        } else {
-            let dropped = if drop_residual {
-                ResidualDrop::All
-            } else {
-                ResidualDrop::None
-            };
-            self.code_residuals(
-                block,
-                (tx, TrialPlanes::All),
-                intra_modes,
-                dropped,
-                source,
-                recon,
-            );
-            (tx, None)
-        };
-        if inter.is_some() && self.params.residual_rd >= 0.5 {
-            self.drop_unprofitable_residual(block, source, recon, known_bits);
-        }
-        let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
-        let (segment_id, segment_predicted) =
-            self.segment_of(row, col, block.log2_size(), block_segment.unwrap_or(0));
-        let info = ModeInfo {
-            size_log2: block.log2_size(),
-            inter: inter.map(|(mode, mv, _, _)| (mode, mv)),
-            secondary_ref: inter.is_some() && secondary_ref,
-            y_mode: intra_modes.map_or(IntraMode::Dc, |(y, _)| y),
-            uv_mode: intra_modes.map_or(IntraMode::Dc, |(_, uv)| uv),
-            skip,
-            // A skipped inter block codes no size: the decoder takes the
-            // largest (its residual is empty either way).
-            tx_size: if skip && inter.is_some() {
-                max_tx_size(block.log2_size())
-            } else {
-                tx
-            },
-            segment_id,
-            segment_predicted,
-            filter: inter.map_or(nc_dsp::Vp9Filter::Regular, |(_, _, _, filter)| filter),
-        };
-        let kept = self.kept_facts(inter.map(|(_, mv, _, _)| mv), secondary_ref);
-        self.kept_leaf = Some(((block.x, block.y), kept));
-        let coded_inter = inter.map(|(_, mv, _, filter)| (mv, filter));
-        self.coded_choices = Some(Vp9LeafChoices::coded(tx, coded_inter, intra_modes));
-        self.write_mode_info(row, col, &info, inter.map(|(_, _, refs, _)| refs));
-        if skip {
-            self.grids
-                .contexts
-                .clear_block(block.x, block.y, block.size());
-        } else {
-            self.write_tokens(info.is_inter());
-        }
-        self.grids.grid.fill(row, col, info);
-        // A skip CU: no residual, predicted from a candidate vector
-        // (`NEARESTMV`, `NEARMV`, `ZEROMV`; VP9 §6.4.16).
-        self.last_block_skipped =
-            skip && info.inter.is_some_and(|(mode, _)| mode != InterMode::New);
-        self.refs = None;
-        self.ranked_luma = None;
-        self.planned_luma = None;
-        self.active_ref = ReferenceChoice::Primary;
-        self.coding_q_idx = self.header.base_q_idx;
+        self.code_leaf(block, decision, source, [reference, None], recon);
+    }
+
+    fn encode_compound_block(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &Source<'_>,
+        primary_reference: &Picture,
+        secondary_reference: &Picture,
+        recon: &mut Picture,
+    ) {
+        let references = [Some(primary_reference), Some(secondary_reference)];
+        self.code_leaf(block, decision, source, references, recon);
     }
 
     fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
@@ -1335,7 +1288,10 @@ impl CodecBackend for Vp9Backend {
         } else {
             CoefUpdates::none(base_context)
         };
-        let mode_updates = is_spatial.then(|| {
+        // Frames that neither start from probabilities adapted to the last frame nor
+        // hand theirs on.
+        let updates_modes = is_spatial || (self.order.is_some() && !self.header.refresh_context);
+        let mode_updates = updates_modes.then(|| {
             let old = recorder::mode_slot_probs(base_context);
             let new = crate::probs::choose_mode_updates(base_context, &self.writer.mode_counts());
             (old, new)
@@ -1359,6 +1315,10 @@ impl CodecBackend for Vp9Backend {
         let mut packet = self.header.write(compressed.len());
         packet.extend(compressed);
         packet.extend(tile);
+        self.frame_bytes = packet.len();
+        if let Some(order) = self.order.as_ref().filter(|_| self.header.between) {
+            order.finish_between(&mut packet);
+        }
         packet
     }
 
@@ -1370,9 +1330,10 @@ impl CodecBackend for Vp9Backend {
         // Backward adaptation starts from the context before the forward
         // updates; error-resilient frames do not adapt and leave the default.
         if let Some(sp) = self.spatial.as_mut() {
-            // Every spatial frame is error resilient: nothing adapts.
+            // Error resilient, or a picture between, which saves no context:
+            // nothing adapts (`Self::context_use`).
             sp.committed(&self.header);
-        } else if !self.header.error_resilient {
+        } else if !self.header.error_resilient && self.header.refresh_context {
             self.context = self.context.adapted(
                 &self.counts,
                 !key,
@@ -1382,8 +1343,11 @@ impl CodecBackend for Vp9Backend {
         }
         self.grids.committed_segment_features = self.header.segmentation.features;
         self.grids.last_key = key;
+        if let Some(order) = &mut self.order {
+            order.commit(&self.references, key, self.frame_bytes);
+        }
         // The finished grid becomes the last frame's by a swap, not a copy
-        // (a 720p grid is 345 KB): the grid then holds an older frame's
+        // (a 720p grid is 317 KB): the grid then holds an older frame's
         // entries, which are stale either way ([`ModeInfoGrid`]: readers
         // only look at blocks already coded in the current frame).
         match &mut self.grids.previous {
@@ -1392,37 +1356,5 @@ impl CodecBackend for Vp9Backend {
             }
             previous => *previous = Some(self.grids.grid.clone()),
         }
-    }
-}
-
-impl Vp9Backend {
-    /// The kept coding's facts (`CodecBackend::kept_leaf`), from the coded
-    /// vector `mv` (after the 1/8 refinement; `None`: intra) and transform
-    /// blocks: the primary reference is `LAST_FRAME` (not `secondary`) at
-    /// this layer's own size (not a held lower layer).
-    fn kept_facts(&self, mv: Option<crate::types::Mv>, secondary: bool) -> nc_encoder::KeptLeaf {
-        let primary = !secondary && self.active_reference().0.is_none();
-        let coded = |luma: bool| {
-            (self.scratch.coded.iter()).any(|c| c.eob_nonzero && (c.plane == PlaneIndex::Y) == luma)
-        };
-        nc_encoder::KeptLeaf {
-            inter: mv.map(|mv| nc_encoder::KeptInter {
-                primary,
-                mv: kept_engine_mv(mv),
-            }),
-            luma_residual: coded(true),
-            chroma_residual: coded(false),
-        }
-    }
-}
-
-/// A coded VP9 vector in engine quarter samples for
-/// [`nc_encoder::KeptInter::mv`]: an odd (1/8) component rounds away from
-/// zero, so a refined vector one eighth off zero is never reported as zero.
-fn kept_engine_mv(mv: crate::types::Mv) -> EngineMv {
-    let quarter = |eighths: i32| ((eighths + eighths.signum()) / MV_PER_ENGINE_MV) as i16;
-    EngineMv {
-        x: quarter(mv.col),
-        y: quarter(mv.row),
     }
 }

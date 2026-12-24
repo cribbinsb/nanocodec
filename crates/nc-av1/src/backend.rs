@@ -20,11 +20,12 @@ use crate::cdef_map::CdefScratch;
 use crate::cdf::CdfContext;
 use crate::coeff::PlaneType;
 use crate::coeff::trellis::TrellisQuantizer;
+use crate::display_order::OrderHints;
 use crate::grain::{GrainParams, GrainState};
 use crate::intra::{LumaIntra, MAX_ANGLE_DELTA};
 use crate::loopfilter::{self, LoopFilterParams};
 use crate::modeinfo::{Av1Mv, MI_LOG2};
-use crate::mvref::MvStack;
+use crate::mvref::{CompoundMvStack, MvStack};
 use crate::obu::{FrameIdLengths, FrameIds, FrameKind};
 use crate::quant::QuantSteps;
 use crate::range_coder::SymbolWriter;
@@ -42,8 +43,11 @@ use nc_dsp::{Av1TxType, CdefSource, Dsp};
 use prediction::CachedLuma;
 use references::{BackendSpatial, LayerGrids};
 use segments::SegmentCoding;
+use std::cell::RefCell;
 use std::rc::Rc;
 use stress::RandomSyntax;
+use temporal_motion::TemporalMotion;
+pub(crate) use temporal_motion::{FrameMotion, NO_MOTION, UnitMotion};
 
 use nc_encoder::{
     Block, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FrameReferences, GateParams,
@@ -51,10 +55,12 @@ use nc_encoder::{
     WorkGate, ZeroLimits,
 };
 
+mod bidirectional;
 mod block_coding;
 mod codec_backend;
 mod delta_q;
 mod final_cost;
+mod frame_end;
 mod interp_filter;
 mod intra_search;
 mod key_chroma;
@@ -71,6 +77,7 @@ mod references;
 mod residual;
 mod segments;
 mod stress;
+mod temporal_motion;
 
 /// How [`Av1Backend::residual_cost`] prices a block's coefficients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +174,6 @@ struct CurrentBlock {
     /// The whole block, not only its corner: a split parent and its first
     /// child share (x, y), and the list depends on the size (§7.10.2).
     block: Block,
-    secondary_ref: bool,
     stack: MvStack,
     /// Candidate-independent inter syntax cost, before any block CDF updates.
     /// Caching saves 0.22% P instructions on two legal TRAIN points, exact streams.
@@ -179,6 +185,28 @@ struct CurrentBlock {
     /// Cached `new_mv(0) + drl(0)` bits for `InterMode::New(0)` (added to
     /// `mv.bits` before adding `inter_base_bits` to preserve exact f32 order).
     new0_mode_bits: f32,
+}
+
+/// The compound list of the block currently being decided and coded.
+#[derive(Debug, Clone, Copy)]
+struct CurrentCompound {
+    block: Block,
+    stack: CompoundMvStack,
+    /// Bits of choosing inter prediction from both references.
+    reference_bits: f32,
+    /// Bits of skip mode, which names the list's first pair, where the frame has
+    /// it.
+    skip_mode_bits: Option<f32>,
+}
+
+/// The vector lists of the block being decided, each built once per block and
+/// kept until it is coded.
+#[derive(Debug, Clone, Copy, Default)]
+struct BlockLists {
+    /// The single-reference lists, for `LAST_FRAME` and `LAST2_FRAME`: a decision
+    /// goes back and forth between the two.
+    single: [Option<CurrentBlock>; 2],
+    compound: Option<CurrentCompound>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +239,16 @@ struct Alternate {
     settings: BlockSettings,
     /// Whether the backend's own settings are the light ones.
     light_in_use: bool,
+}
+
+/// What intra refresh has to do with the frame being coded.
+#[derive(Debug, Clone, Default)]
+struct RefreshPart {
+    /// Its window (`nc_encoder::FrameContext::refresh`): the inter-frame intra
+    /// search keeps DC on its dirty edge.
+    window: Option<RefreshWindow>,
+    /// `nc_encoder::FrameContext::beside_refresh`.
+    beside: bool,
 }
 
 /// The AV1 backend.
@@ -248,6 +286,12 @@ pub struct Av1Backend {
     /// Frame ids of the next frame and of each slot (`obu.rs`), when the
     /// stream codes them.
     frame_ids: Option<FrameIds>,
+    /// Order hints of the picture being coded and of each slot, in a stream
+    /// coded out of display order (`display_order.rs`).
+    order: Option<OrderHints>,
+    /// The vectors later pictures project, in such a stream
+    /// (`backend/temporal_motion.rs`).
+    temporal_motion: Option<TemporalMotion>,
     /// Temporal layers of the stream (1: flat, no OBU extension headers).
     temporal_layers: u8,
     /// Colour and timing signalling written in the sequence header.
@@ -316,7 +360,7 @@ pub struct Av1Backend {
     /// (`FrameContext::chroma_error_ratio`), which the policy reads.
     chroma_error_ratio: Option<f64>,
     kind: FrameKind,
-    current: Option<CurrentBlock>,
+    lists: BlockLists,
     writer: SymbolWriter,
     dsp: Dsp,
     scratch: Scratch,
@@ -336,9 +380,7 @@ pub struct Av1Backend {
     max_bitrate_bps: Option<u64>,
     /// What [`CodecBackend::encode_block`] last coded, by position.
     kept_leaf: Option<KeptCoding>,
-    /// This frame's intra-refresh window (`nc_encoder::FrameContext::refresh`):
-    /// the inter-frame intra search keeps DC on its dirty edge.
-    refresh: Option<RefreshWindow>,
+    refresh: RefreshPart,
     params: Av1Params,
     /// This frame's deblocking levels (`loop_filter_params()`).
     loop_filter: LoopFilterParams,
@@ -714,6 +756,8 @@ nc_encoder::param_group! {
             "multiplier on the frame λ when restoration units weigh their tap bits against squared error: higher restores fewer units",
         restoration_top_layer: 1.0, [0.0, 1.0],
             "0 skips restoration on the top temporal layer of layered streams (frames nothing predicts from), as SVT-AV1 does",
+        temporal_mv: 1.0, [0.0, 1.0],
+            "in a stream with a frame of delay (`structure.delay_frames`), 1 adds the vectors projected from the references' motion to the vector lists (`use_ref_frame_mvs`, AV1 §7.9); inert in any other stream",
         /// Compound dual-reference inter prediction on frames with a secondary reference.
         compound: 1.0, [0.0, 1.0],
             "1 enables compound single/dual-reference prediction (reference_select = 1) on inter frames that carry a secondary reference (AV1 §5.9.23, §5.11.25); 0 restricts blocks to single-reference prediction",
@@ -890,6 +934,7 @@ pub(crate) const FRAME_PARAMS: &[&str] = &[
     "av1.restoration_lambda_scale",
     "av1.restoration_top_layer",
     "av1.compound",
+    "av1.temporal_mv",
     "av1.interp_switchable",
 ];
 
@@ -1156,6 +1201,11 @@ struct Scratch {
     /// Exact filtered prediction, untouched by forward/inverse transforms.
     luma_prediction: Vec<u8>,
     cached_luma: Option<CachedLuma>,
+    /// The block and vectors of the pair whose averaged luma
+    /// `luma_prediction` holds; never beside `cached_luma`.
+    cached_pair: Option<(Block, [Av1Mv; 2])>,
+    /// The two predictions of a compound block's plane.
+    compound: RefCell<[Vec<i16>; 2]>,
     /// Luma predictions of the switchable filter search: the candidate
     /// being tried and the best so far.
     filter_trial: Vec<u8>,
@@ -1256,6 +1306,8 @@ impl Scratch {
             filter_trial: vec![0; MAX_BLOCK_AREA],
             filter_best: vec![0; MAX_BLOCK_AREA],
             cached_luma: None,
+            cached_pair: None,
+            compound: RefCell::new(std::array::from_fn(|_| vec![0; MAX_BLOCK_AREA])),
             planned_luma: None,
             residual: vec![0; MAX_BLOCK_AREA],
             levels: std::array::from_fn(|_| vec![0; MAX_CODED_AREA]),
@@ -1354,9 +1406,10 @@ impl Av1Backend {
     /// sweep frame starting from the defaults the sweep restores the
     /// picture (measured on the 2026-12-11 audit's drop test: aomdec and
     /// ours stopped at the frame after the drop). Costs the sweep frames
-    /// their adapted CDFs.
+    /// their adapted CDFs. With a frame of delay the pictures beside the sweep
+    /// start from the defaults too (`FrameContext::beside_refresh`).
     fn past_independent(&self) -> bool {
-        self.kind == FrameKind::Inter && self.refresh.is_some()
+        self.kind == FrameKind::Inter && (self.refresh.window.is_some() || self.refresh.beside)
     }
 }
 

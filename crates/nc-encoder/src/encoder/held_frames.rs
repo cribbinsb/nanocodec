@@ -102,8 +102,10 @@ impl<B: CodecBackend> Encoder<B> {
                 index: self.next_index,
                 frame_type: FrameType::Inter,
                 temporal_layer: 0,
+                input: time.ordinal,
                 timestamp_us: time.timestamp_us,
                 dropped: false,
+                stands_in: false,
                 held: true,
                 repeat: false,
                 quantizer: 0,
@@ -112,6 +114,7 @@ impl<B: CodecBackend> Encoder<B> {
                 context_saved: false,
             },
             layers: Vec::new(),
+            shows: Vec::new(),
         }
     }
 
@@ -130,8 +133,22 @@ impl<B: CodecBackend> Encoder<B> {
     /// backend state changes. A flat chain's next frame takes the same
     /// index (frame numbers and POCs stay contiguous); in a layered
     /// structure the dropped top-layer frame keeps its place, so the
-    /// pattern continues unchanged.
+    /// pattern continues unchanged. Where a hidden anchor waited for the
+    /// frame, what shows it is returned ([`FrameMetadata::stands_in`]).
     pub(super) fn drop_frame(&mut self, index: u64, time: FrameTime) -> EncodedFrame {
+        let data = if self.structure.next_is_between() {
+            self.backend.drop_between()
+        } else {
+            Vec::new()
+        };
+        let stands_in = !data.is_empty();
+        let references = if stands_in {
+            let anchor = self.structure.peek(index, false).secondary;
+            self.charge_stand_in(data.len());
+            self.feedback.stood_in(index, anchor)
+        } else {
+            ReferencedFrames::NONE
+        };
         // A layered mini-GOP keeps the dropped frame's place; a flat chain
         // gives its index to the next frame.
         let layer = match self.structure.drop_next() {
@@ -142,21 +159,24 @@ impl<B: CodecBackend> Encoder<B> {
             None => 0,
         };
         EncodedFrame {
-            data: Vec::new(),
+            data,
             metadata: FrameMetadata {
                 index,
                 frame_type: FrameType::Inter,
                 temporal_layer: layer,
+                input: time.ordinal,
                 timestamp_us: time.timestamp_us,
-                dropped: true,
+                dropped: !stands_in,
+                stands_in,
                 held: false,
                 repeat: false,
                 quantizer: 0,
-                references: ReferencedFrames::NONE,
+                references,
                 rate_misprediction: None,
                 context_saved: false,
             },
             layers: Vec::new(),
+            shows: Vec::new(),
         }
     }
 

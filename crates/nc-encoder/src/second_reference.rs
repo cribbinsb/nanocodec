@@ -330,7 +330,7 @@ impl SecondReference {
         high_quality: bool,
         references: FrameReferences,
     ) -> FrameReferences {
-        let refresh = if self.refreshes(index, high_quality, references.position.layer) {
+        let refresh = if self.refreshes(index, high_quality, references.layer()) {
             SlotMask(references.refresh.0 | SlotMask::only(self.slot).0)
         } else {
             references.refresh

@@ -21,6 +21,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::rate_control::api::TemporalPattern;
+
 /// One tunable parameter.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParamSpec {
@@ -467,6 +469,12 @@ param_group! {
             "with `structure.depth_max > 1`: camera displacement (luma samples per frame) at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the motion gate)",
         depth_deep_max_noise: 0.375, [0.0, 16.0],
             "with `structure.depth_max > 1`: sensor noise sigma (of a half-level sample: half the luma sigma) at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the noise gate)",
+        // Off everywhere, and experimental: one frame of constant latency (docs/handoff/reordered-pairs.md).
+        delay_frames: 0.0, [0.0, 1.0],
+            "frames of constant delay the encoder may use (`delay.rs`): with 1 every frame leaves one after its own, and the temporal structure also offers patterns that predict from the frame shown next (pairs, layered pairs) and chooses among all of them (docs/handoff/structure-model.md), pairs until its first choice; experimental, for callers of `Encoder::encode_delayed`, in every codec (H.264, HEVC, VVC, AV1, AV2, VP9); streams with spatial layers stay in pairs",
+        // 0: the structure is chosen, or fixed by `layers.*`, as without delay.
+        pattern: 0.0, [0.0, TemporalPattern::ALL.len() as f32],
+            "with `structure.delay_frames`: the one temporal pattern of the whole stream, in place of `layers.adaptive` (0 = none; 1 flat, 2 L1T2, 3 L1T3, 4 pairs, 5 layered pairs): L1T2 and L1T3 need that many layers in the stream (`layers.count`), a B pattern only one, but in HEVC and VVC",
     }
 }
 

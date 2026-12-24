@@ -79,7 +79,8 @@ impl IntraMode {
     }
 }
 
-/// Single-reference inter modes (`INTER_OFFSET(mode)` = mode - `NEARESTMV`).
+/// Inter modes (`INTER_OFFSET(mode)` = mode - `NEARESTMV`); a block that averages two
+/// references has one for both vectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InterMode {
     Nearest = 0,
@@ -113,6 +114,34 @@ impl Mv {
     pub(crate) const ZERO: Mv = Mv { row: 0, col: 0 };
 }
 
+/// An [`Mv`] as the grid keeps it: a coded vector's components lie strictly
+/// inside +-2^14 (`motion::MV_LIMIT`), and so do the reference vectors, which are
+/// coded ones, mirrored, or clamped towards the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoredMv {
+    row: i16,
+    col: i16,
+}
+
+impl From<Mv> for StoredMv {
+    fn from(mv: Mv) -> Self {
+        debug_assert!(mv.row.abs().max(mv.col.abs()) < crate::motion::MV_LIMIT);
+        Self {
+            row: mv.row as i16,
+            col: mv.col as i16,
+        }
+    }
+}
+
+impl From<StoredMv> for Mv {
+    fn from(mv: StoredMv) -> Self {
+        Self {
+            row: mv.row.into(),
+            col: mv.col.into(),
+        }
+    }
+}
+
 /// What one coded block decided, stored at every 8x8 unit it covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ModeInfo {
@@ -120,10 +149,13 @@ pub(crate) struct ModeInfo {
     pub size_log2: u8,
     /// `Some` for an inter block (`LAST_FRAME` unless [`Self::secondary_ref`]
     /// is true, in which case `GOLDEN_FRAME`).
-    pub inter: Option<(InterMode, Mv)>,
+    pub inter: Option<(InterMode, StoredMv)>,
     /// True when an inter block predicts from the secondary reference
-    /// (`GOLDEN_FRAME`); false for `LAST_FRAME` and intra blocks.
+    /// (`GOLDEN_FRAME`); false for `LAST_FRAME`, averaged and intra blocks.
     pub secondary_ref: bool,
+    /// The `GOLDEN_FRAME` vector of a block that averages both references
+    /// (compound prediction), whose `LAST_FRAME` vector is in [`Self::inter`].
+    pub golden_mv: Option<StoredMv>,
     /// Luma intra mode of an intra block.
     pub y_mode: IntraMode,
     /// Chroma intra mode of an intra block.
@@ -142,12 +174,17 @@ pub(crate) struct ModeInfo {
     pub filter: nc_dsp::Vp9Filter,
 }
 
+/// A picture's grid is read and written throughout and swapped with the last
+/// one's: its entries stay small.
+const _: () = assert!(size_of::<ModeInfo>() <= 24);
+
 impl Default for ModeInfo {
     fn default() -> Self {
         Self {
             size_log2: MIN_BLOCK_LOG2,
             inter: None,
             secondary_ref: false,
+            golden_mv: None,
             y_mode: IntraMode::Dc,
             uv_mode: IntraMode::Dc,
             skip: false,
@@ -162,6 +199,26 @@ impl Default for ModeInfo {
 impl ModeInfo {
     pub(crate) fn is_inter(&self) -> bool {
         self.inter.is_some()
+    }
+
+    /// Whether the block averages two references.
+    pub(crate) fn is_compound(&self) -> bool {
+        self.golden_mv.is_some()
+    }
+
+    /// The block's vector into `GOLDEN_FRAME` (`golden`) or `LAST_FRAME`, if it
+    /// predicts from it.
+    #[inline]
+    pub(crate) fn vector_into(&self, golden: bool) -> Option<Mv> {
+        let stored = match (self.golden_mv, golden) {
+            (Some(mv), true) => Some(mv),
+            (Some(_), false) => self.inter.map(|(_, mv)| mv),
+            (None, _) => self
+                .inter
+                .filter(|_| self.secondary_ref == golden)
+                .map(|(_, mv)| mv),
+        };
+        stored.map(Mv::from)
     }
 
     /// `mode_2_counter` of the block.

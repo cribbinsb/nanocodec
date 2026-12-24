@@ -20,11 +20,15 @@ the page:
   that each kept picture it showed is byte for byte the regenerated source
   frame of its tick, and that it shows no bitrate, time or PSNR;
 - decodes the stream (the native one, a pre-encoded file, or a stream embedded
-  in the report) with an independent decoder (ffmpeg; AV2 with nanocodec's
-  own) and scores every reported frame against its source frame: the page's
+  in the report) with an independent decoder (ffmpeg; AV2, and VP9 with
+  spatial layers, with nanocodec's own) and scores every reported frame against its source frame: the page's
   PSNR-YUV and, with analysis on, PSNR-Y/Cb/Cr must agree within PSNR_TOLERANCE_DB,
   and each MS-SSIM the page scored must agree with eval/nceval/msssim.py within
   MS_SSIM_TOLERANCE.
+
+A view with a frame of delay (`config.oneFrameDelay`) sent its pictures in another order than it
+showed them: its frames carry their packet's place in the stream (`order`) and size
+(`unitBytes`) and their picture's place among those shown (`picture`).
 
 It prints one row per checked number and exits non-zero on any mismatch. A
 webcam, local file or test scene cannot be regenerated: their statistics and
@@ -41,6 +45,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -69,6 +74,9 @@ IVF_HEADER, IVF_FRAME_HEADER = 32, 12
 DEFAULT_PRESET = 'medium'
 # A replay longer than this many frames is not attempted (30 minutes at 30 fps).
 MAX_REPLAY_FRAMES = 54000
+# The coded pictures (VCL NAL units) of the Annex-B codecs: the types, and where in the NAL's first bytes the type is.
+VCL_TYPES = {'h264': range(1, 6), 'hevc': range(0, 32), 'vvc': range(0, 12)}
+NAL_TYPE = {'h264': lambda nal: nal[0] & 31, 'hevc': lambda nal: nal[0] >> 1 & 63, 'vvc': lambda nal: nal[1] >> 3}
 
 
 @dataclass
@@ -131,14 +139,32 @@ def ivf_file(codec: str, width: int, height: int, packets: list[bytes]) -> bytes
     return bytes(out)
 
 
-def decode(codec: str, stream: Path, width: int, height: int, nanocodec: Path | None) -> tuple[np.ndarray, str]:
-    """Every frame of `stream` as packed I420 rows, and the decoder used."""
+def annexb_units(codec: str, data: bytes) -> list[bytes]:
+    """An Annex-B stream cut after each coded picture (our streams have one slice a picture)."""
+    starts = [match.start() for match in re.finditer(b'\x00?\x00\x00\x01', data)]
+    units, begin = [], 0
+    for start, end in zip(starts, [*starts[1:], len(data)]):
+        header = data[data.index(b'\x01', start) + 1:end]
+        if NAL_TYPE[codec](header) in VCL_TYPES[codec]:
+            units.append(data[begin:end])
+            begin = end
+    return units
+
+
+def decode(config: dict, stream: Path, nanocodec: Path | None) -> tuple[np.ndarray, str]:
+    """Every frame of `stream`, coded as `config` says, as packed I420 rows, and the decoder used."""
+    codec, width, height = config['codec'], config['width'], config['height']
+    own = None
     if codec == 'av2':
+        own = 'no other AV2 decoder reads raw output here'
+    elif codec == 'vp9' and config.get('spatialLayers', 1) > 1:
+        own = "ffmpeg scales VP9's spatial layers to the base layer's size"
+    if own:
         if not nanocodec:
-            raise SystemExit('AV2 needs --nanocodec to decode')
-        raw = subprocess.run([str(nanocodec), 'decode', '--codec', 'av2', '--input', str(stream), '--output', '-'],
+            raise SystemExit(f'{codec} needs --nanocodec to decode: {own}')
+        raw = subprocess.run([str(nanocodec), 'decode', '--codec', codec, '--input', str(stream), '--output', '-'],
                              capture_output=True, check=True).stdout
-        decoder = 'nanocodec (not independent: no other AV2 decoder reads raw output here)'
+        decoder = f'nanocodec (not independent: {own})'
     else:
         raw = subprocess.run([str(DATA / 'anchors/x86_64/bin/ffmpeg-decode'), '-v', 'error', '-i', str(stream),
                               '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'], capture_output=True, check=True).stdout
@@ -215,6 +241,32 @@ def unit_checks(letter: str, frames: list[dict], units: list[bytes], label: str)
         digest = hashlib.sha256(unit).hexdigest()
         checks.append(Check(letter, f'tick {frame["tick"]} {label} unit', f'{frame["bytes"]} B {frame["sha256"][:12]}',
                             f'{len(unit)} B {digest[:12]}', digest == frame['sha256'] and len(unit) == frame['bytes']))
+    return checks
+
+
+def sent_unit_checks(letter: str, frames: list[dict], units: list[bytes], label: str, first: int = 0) -> list[Check]:
+    """With a frame of delay: each reported coded frame against its place in `units`, the stream from packet `first` on."""
+    checks = []
+    for frame in frames:
+        if frame['repeat'] or frame['order'] < first:
+            continue
+        place = frame['order'] - first
+        unit = units[place] if place < len(units) else b''
+        digest = hashlib.sha256(unit).hexdigest()
+        checks.append(Check(letter, f'tick {frame["tick"]} {label} unit', f'{frame["unitBytes"]} B {frame["sha256"][:12]}',
+                            f'{len(unit)} B {digest[:12]}', digest == frame['sha256'] and len(unit) == frame['unitBytes']))
+    return checks
+
+
+def shown_psnr_checks(letter: str, frames: list[dict], pictures: np.ndarray, source_of, width: int, height: int, decoder: str,
+                      first: int = 0) -> list[Check]:
+    """With a frame of delay: each reported frame's PSNR against the picture it showed, `pictures` being those shown from the `first` on."""
+    checks, place = [], None
+    for frame in frames:
+        place = place if frame['repeat'] else frame['picture'] - first
+        source = source_of(frame['tick'])
+        if source is not None and place is not None and 0 <= place < len(pictures):
+            checks += frame_checks(letter, frame, pictures[place], source, width, height, decoder)
     return checks
 
 
@@ -378,7 +430,7 @@ class Replay:
             packet = packets[(frame['tick'] % loop) // step]
             unit = hashlib.sha256(packet).hexdigest()
             checks.append(Check(letter, f'tick {frame["tick"]} stream unit', frame['sha256'][:12], unit[:12], unit == frame['sha256']))
-        pictures, decoder = decode(config['codec'], path, config['width'], config['height'], self.nanocodec)
+        pictures, decoder = decode(config, path, self.nanocodec)
         source_of = self.source_of(config)
         for frame in view['frames']:
             source = source_of(frame['tick'])
@@ -395,6 +447,9 @@ class Replay:
         count = frames[-1]['tick'] // step + 1
         if count > MAX_REPLAY_FRAMES:
             return [Check(letter, 'native re-encode', '—', '—', True, f'{count} frames since the start: too long to replay')]
+        delayed = config.get('oneFrameDelay', False)
+        # The page's encoder had seen one frame more than it showed.
+        count += delayed
         source = self.source_frames(config)
         loop_frames = self.source['loopLength'] // step
         input_path = self.scratch / f'{letter}-input.yuv'
@@ -416,10 +471,15 @@ class Replay:
         subprocess.run(command, capture_output=True, check=True)
         input_path.unlink()
         data = out_path.read_bytes()
-        units = ivf_packets(data) if config['codec'] in IVF_CODECS else self.split_tail(data, frames)
-        checks = unit_checks(letter, frames, units, 'native')
-        pictures, decoder = decode(config['codec'], out_path, config['width'], config['height'], self.nanocodec)
+        if config['codec'] in IVF_CODECS:
+            units = ivf_packets(data)
+        else:
+            units = annexb_units(config['codec'], data) if delayed else self.split_tail(data, frames)
+        checks = (sent_unit_checks if delayed else unit_checks)(letter, frames, units, 'native')
+        pictures, decoder = decode(config, out_path, self.nanocodec)
         out_path.unlink()
+        if delayed:
+            return checks + shown_psnr_checks(letter, frames, pictures, self.source_of(config), config['width'], config['height'], decoder)
         checks += psnr_checks(letter, frames, list(pictures), self.source_of(config), config['width'], config['height'], decoder)
         return checks
 
@@ -438,11 +498,17 @@ class Replay:
         letter, config, stream = view['letter'], view['config'], view['stream']
         units = [base64.b64decode(u['data']) for u in stream['units']]
         frames = [f for f in view['frames'] if f['tick'] >= stream['firstTick']]
-        checks = unit_checks(letter, frames, units, 'embedded')
+        delayed = config.get('oneFrameDelay', False)
+        # The stream starts at a key frame, the first of these.
+        key = frames[0]
+        checks = (sent_unit_checks(letter, [f for f in frames if not f['repeat'] and f['order'] < key['order'] + len(units)], units,
+                                   'embedded', key['order']) if delayed else unit_checks(letter, frames, units, 'embedded'))
         path = self.scratch / f'{letter}-embedded'
         path.write_bytes(ivf_file(config['codec'], config['width'], config['height'], units) if config['codec'] in IVF_CODECS else b''.join(units))
-        pictures, decoder = decode(config['codec'], path, config['width'], config['height'], self.nanocodec)
+        pictures, decoder = decode(config, path, self.nanocodec)
         path.unlink()
+        if delayed:
+            return checks + shown_psnr_checks(letter, frames, pictures, self.source_of(config), config['width'], config['height'], decoder, key['picture'])
         return checks + psnr_checks(letter, frames, list(pictures), self.source_of(config), config['width'], config['height'], decoder)
 
 

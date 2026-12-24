@@ -10,6 +10,9 @@ pub struct SpatialLayerFrame {
     pub spatial_id: u8,
     /// Temporal layer (`0..=2`; `AV1 §5.3.3`).
     pub temporal_id: u8,
+    /// The unit's place in display order (`FrameMetadata::index`), the same for all
+    /// its layers.
+    pub display_index: u64,
     /// True when this temporal unit starts a random-access GOP (`SequenceHeader`
     /// emitted before `S0`'s frame OBU).
     pub key_unit: bool,

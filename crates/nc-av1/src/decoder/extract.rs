@@ -4,7 +4,8 @@
 //! each temporal unit, keeps only the frames the unit's highest kept frame
 //! reaches through reference slots (`ref_frame_idx` against earlier frames'
 //! `refresh_frame_flags`, §5.9.2, §7.20). In full SVC that is `{S0..=Sk}` on
-//! every unit; in K-SVC (`L2T*_KEY`, `L3T*_KEY`) it is `{S0..=Sk}` on key
+//! every unit (a layer's frames together: with a frame of delay it may have two in a
+//! unit, and a header that shows an earlier one); in K-SVC (`L2T*_KEY`, `L3T*_KEY`) it is `{S0..=Sk}` on key
 //! units and `{Sk}` alone otherwise, which is the stream `nanocodec extract
 //! --operating-point` writes and the conformance check decodes.
 
@@ -284,9 +285,11 @@ impl Av1StreamExtractor {
             return Ok(None);
         }
 
-        if keep_candidate.iter().any(|&kept| !kept) {
-            self.stripped_lower = true;
-        }
+        // Without a header that shows a lower layer, no frame is missing.
+        self.stripped_lower |= candidates
+            .iter()
+            .zip(&keep_candidate)
+            .any(|(cand, &kept)| !kept && cand.header.show_existing.is_none());
 
         let mut keep_obu = vec![false; obus.len()];
         for (idx, unit) in obus.iter().enumerate() {
@@ -322,19 +325,31 @@ impl Av1StreamExtractor {
     }
 }
 
-/// Which of a unit's frames its last (highest) frame reaches through
-/// reference slots refreshed earlier in the unit, and the slots still needed
-/// from before the unit.
+/// Which of a unit's frames a receiver of its top layer needs, and the slots still
+/// needed from before the unit: all of that layer's and, going down, those of each
+/// layer that fills or shows a slot needed so far.
 fn reachable_from_top(candidates: &[ExtractedCandidate]) -> (Vec<bool>, u8) {
-    let top = candidates.len() - 1;
     let mut keep = vec![false; candidates.len()];
-    keep[top] = true;
-    let mut needed = frame_needed_slots(&candidates[top].header);
-    for (i, cand) in candidates[..top].iter().enumerate().rev() {
-        if cand.refreshed & needed != 0 {
-            keep[i] = true;
-            needed = (needed & !cand.refreshed) | frame_needed_slots(&cand.header);
+    let mut needed = 0u8;
+    let mut end = candidates.len();
+    while end > 0 {
+        let layer = candidates[end - 1].spatial_id;
+        let start = candidates[..end]
+            .iter()
+            .rposition(|c| c.spatial_id != layer)
+            .map_or(0, |below| below + 1);
+        let frames = &candidates[start..end];
+        let provides = |c: &ExtractedCandidate| {
+            let shown = c.header.show_existing.map_or(0, |slot| 1u8 << slot);
+            (c.refreshed | shown) & needed != 0
+        };
+        if end == candidates.len() || frames.iter().any(provides) {
+            keep[start..end].fill(true);
+            for frame in frames.iter().rev() {
+                needed = (needed & !frame.refreshed) | frame_needed_slots(&frame.header);
+            }
         }
+        end = start;
     }
     (keep, needed)
 }

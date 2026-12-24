@@ -852,12 +852,14 @@ mod tests {
     fn key_header(width: usize, height: usize) -> Vec<u8> {
         let written = crate::header::FrameHeader {
             key: true,
+            hidden: false,
             error_resilient: false,
             context_index: 0,
             refresh_context: true,
             width,
             height,
             ref_slots: [0; 3],
+            between: false,
             size_from_ref: None,
             refresh: 0xff,
             filter_level: 0,
@@ -903,6 +905,8 @@ mod tests {
             for (width, height) in [(64, 48), (640, 360), (1920, 1080)] {
                 let written = crate::header::FrameHeader {
                     key,
+                    hidden: false,
+                    between: false,
                     error_resilient: !key && !layered,
                     context_index: u8::from(layered),
                     refresh_context: !layered,
@@ -993,12 +997,14 @@ mod tests {
         use crate::recorder::MODE_SLOTS;
         let written = crate::header::FrameHeader {
             key: false,
+            hidden: false,
             error_resilient: true,
             context_index: 0,
             refresh_context: false,
             width: 64,
             height: 48,
             ref_slots: [0; 3],
+            between: false,
             size_from_ref: Some(0),
             refresh: 0b1,
             filter_level: 0,

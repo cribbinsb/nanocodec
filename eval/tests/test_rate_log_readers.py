@@ -47,6 +47,20 @@ def test_adaptive_resolution_sizes_are_read_from_either_log_form():
     assert coded_format(DATA / "trace_av1_half_size.csv", full) == expected
 
 
+def test_coded_sizes_are_in_display_order(tmp_path):
+    # A pair across the switch: picture 2, coded first, has the old size.
+    log = tmp_path / "pairs.csv"
+    log.write_text("type,picture_ids,width,height\n"
+                   "Key,0,256,144\n"
+                   "Inter,2<0,256,144\n"
+                   "Inter,1<0&2,128,72\n"
+                   "Held,,128,72\n"
+                   "Inter,4<2,128,72\n"
+                   "Inter,3<2&4,128,72\n")
+    full, half = YuvFormat(256, 144), YuvFormat(128, 72)
+    assert coded_format(log, full) == SwitchedFormat(full, ((1, half), (2, full), (3, half)))
+
+
 def test_every_trace_line_has_the_header_s_columns():
     # A value with a bare comma would shift every column after it.
     for name in ("trace_h264_loan.csv", "trace_av1_half_size.csv"):

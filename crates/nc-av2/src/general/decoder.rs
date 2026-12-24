@@ -773,6 +773,14 @@ impl<T: Av2Sample> Core<T> {
             });
         }
         let refresh = header.refresh;
+        // The key frame that starts a sequence flushed them already
+        // (`restart_references`).
+        if header.obu_type != obu_type::CLOSED_LOOP_KEY {
+            for slot in (0..MAX_SLOTS).filter(|slot| refresh & (1 << slot) != 0) {
+                let released = self.state.order.overwrite(&self.state.headers, slot);
+                self.queue_released(released, None);
+            }
+        }
         // A key or switch frame refreshing several slots is held in the
         // first only and empties the others (AVM `update_frame_buffers`,
         // `av2_frame_clears_multiple_inserted_in_one`): a later frame that
@@ -1191,17 +1199,23 @@ impl<T: Av2Sample> Core<T> {
             .order
             .show(&self.state.headers, position)
             .ok_or(DecodeError::Malformed("AV2 output order repeats a frame"))?;
+        let current = Output {
+            picture: Rc::clone(picture),
+            size,
+            grain: grain.cloned(),
+        };
+        self.queue_released(released, Some(current));
+        Ok(())
+    }
+
+    /// Queue the pictures `released`, `current` as the one being shown.
+    fn queue_released(&mut self, released: Vec<Release>, mut current: Option<Output<T>>) {
         for release in released {
             match release {
-                Release::Current => self.output.push_back(Output {
-                    picture: Rc::clone(picture),
-                    size,
-                    grain: grain.cloned(),
-                }),
+                Release::Current => self.output.extend(current.take()),
                 Release::Slot(slot) => self.queue_slot(slot),
             }
         }
-        Ok(())
     }
 
     /// Queue the picture of `slot`, with its frame's grain.

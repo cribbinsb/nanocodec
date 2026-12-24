@@ -31,6 +31,8 @@ from nceval.yuv import YuvFormat
 SHAPES = [(352, 288, 23, 11), (200, 120, 13, 6), (128, 96, 45, 300),
           (64, 64, 262, 300)]
 
+EXPLORE_SEED = 1
+
 
 def memory_file() -> int:
     """Linux anonymous source storage, including Python builds lacking os.memfd_create."""
@@ -71,11 +73,17 @@ def check_case(binary: Path, paths, work: Path, layers: int, shape, adaptive: bo
     fd = memory_file()
     try:
         source(fd, fmt, frames, adaptive)
+        # The adaptive cases change pattern at random: what the encoder's own choice does
+        # with a clip this small changes with its training.
+        rate = (["--bitrate", "300", "--param", f"rate.structure_explore_seed={EXPLORE_SEED}"]
+                if adaptive else ["--qp", "30"])
         command = [str(binary), "encode", "--codec", "vvc", "--input",
                    f"/proc/{os.getpid()}/fd/{fd}", "--width", str(w), "--height", str(h),
-                   "--fps", "30", "--qp", "30", "--frames", str(frames),
+                   "--fps", "30", *rate, "--frames", str(frames),
                    "--intra-period", str(period), "--temporal-layers", str(layers),
-                   "--param", f"layers.adaptive={int(adaptive)}", "--output", str(stream)]
+                   "--param", f"layers.adaptive={int(adaptive)}",
+                   # The adaptive source's still half would be held, not coded in layers.
+                   "--param", "hold.enable=0", "--output", str(stream)]
         recon = FrameHashSink()
         with cpu_slots(1):
             count = encode_streamed(lambda output: command + ["--recon", output], fmt, [recon])
@@ -86,6 +94,9 @@ def check_case(binary: Path, paths, work: Path, layers: int, shape, adaptive: bo
                "--input", str(stream)]
     ids = list(map(int, subprocess.check_output(extract + ["--list"], text=True).split()))
     assert len(ids) == frames and min(ids) == 0 and max(ids) == layers - 1, (label, ids)
+    if adaptive:  # flat and layered stretches: two base frames in a row, away from a key
+        assert any(ids[at] == ids[at + 1] == 0 for at in range(1, frames - 1)
+                   if (at + 1) % period), (label, ids)
     results = []
     for maximum in range(layers):
         kept = work / f"{label}-T{maximum}.vvc"

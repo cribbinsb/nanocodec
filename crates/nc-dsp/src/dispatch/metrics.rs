@@ -411,6 +411,69 @@ impl Dsp {
         }
     }
 
+    /// Whether every 4x4 SAD of the 16x16 luma blocks `src` and `rf` is within
+    /// `limit`: [`Dsp::macroblock_sad`]'s luma half.
+    ///
+    /// # Panics
+    ///
+    /// If a view is smaller than 16x16.
+    #[must_use]
+    #[inline]
+    pub fn macroblock_luma_within(
+        &self,
+        src: &PlaneView<'_>,
+        rf: &PlaneView<'_>,
+        limit: u32,
+    ) -> bool {
+        let size = BlockSize::new(16, 16).expect("16x16 is a block size");
+        check_covers(size, src, "source");
+        check_covers(size, rf, "reference");
+        if let Some((luma, _)) = self.pixel.macroblock_within {
+            // SAFETY: the extents were checked and the ISA is supported.
+            return unsafe { luma((src.data(), src.stride(), rf.data(), rf.stride()), limit) };
+        }
+        [0, 8].into_iter().all(|y| {
+            let half = "half of a checked 16x16 block";
+            let (src, rf) = (
+                src.sub_view(0, y, 16, 8).expect(half),
+                rf.sub_view(0, y, 16, 8).expect(half),
+            );
+            let mut quads = [[0u16; 4]; 2];
+            self.sad_quads_8x8_row(&src, &rf, &mut quads);
+            quads
+                .as_flattened()
+                .iter()
+                .all(|&sad| u32::from(sad) <= limit)
+        })
+    }
+
+    /// Whether every 4x4 SAD of the 8x8 blocks `src` and `rf` is within
+    /// `block_limit` and their sum within `cell_limit`:
+    /// [`Dsp::macroblock_sad`]'s chroma half, one plane of it.
+    ///
+    /// # Panics
+    ///
+    /// If a view is smaller than 8x8.
+    #[must_use]
+    #[inline]
+    pub fn macroblock_chroma_within(
+        &self,
+        src: &PlaneView<'_>,
+        rf: &PlaneView<'_>,
+        (block_limit, cell_limit): (u32, u32),
+    ) -> bool {
+        if let Some((_, chroma)) = self.pixel.macroblock_within {
+            check_covers_row(1, src, "source");
+            check_covers_row(1, rf, "reference");
+            let pair = (src.data(), src.stride(), rf.data(), rf.stride());
+            // SAFETY: the extents were checked and the ISA is supported.
+            return unsafe { chroma(pair, block_limit, cell_limit) };
+        }
+        let quads = self.sad_quads_8x8(src, rf);
+        quads.iter().all(|&sad| u32::from(sad) <= block_limit)
+            && quads.iter().map(|&sad| u32::from(sad)).sum::<u32>() <= cell_limit
+    }
+
     /// The four 4x4 SADs of an 8x8 block, `[top-left, top-right,
     /// bottom-left, bottom-right]`.
     ///

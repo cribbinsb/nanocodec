@@ -13,8 +13,10 @@
 mod reference;
 
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
-use nc_dsp::{BlockSize, Dsp, Filter, H264Predictor, copy_square_samples};
+use nc_dsp::{BlockCopy, BlockSize, Dsp, Filter, H264Predictor, copy_square_samples};
 use nc_encoder::Mv;
+
+use crate::macroblock::Prediction;
 
 /// Luma macroblock size.
 const MB: usize = 16;
@@ -114,6 +116,42 @@ impl McKernels {
             out,
         );
     }
+}
+
+/// Average the prediction of an `N`x`N` block (16: luma, 8: chroma) from
+/// `reference` at `mv` into `pred` (§8.4.2.3.1), which holds the other list's.
+/// A whole-sample vector's is averaged where it lies in the reference; any
+/// other is predicted into `scratch` first.
+pub fn average_into<const N: usize>(
+    (mc, kernels): (&McKernels, BlockCopy),
+    reference: &Plane,
+    (x, y): (usize, usize),
+    mv: Mv,
+    (scratch, pred): (&mut Prediction, &mut [u8]),
+) {
+    let bits = if N == MB {
+        LUMA_FRAC_BITS
+    } else {
+        CHROMA_FRAC_BITS
+    };
+    let (mvx, mvy) = (i32::from(mv.x), i32::from(mv.y));
+    let whole = (mvx | mvy) & ((1 << bits) - 1) == 0;
+    let (left, top) = (
+        x as isize + (mvx >> bits) as isize,
+        y as isize + (mvy >> bits) as isize,
+    );
+    if whole && let Some(block) = reference.samples_at(left, top, N, N) {
+        kernels.copy_rect(block, reference.stride(), pred, N, (N, N), true);
+        return;
+    }
+    let other: &[u8] = if N == MB {
+        mc.luma_16x16(reference, x, y, mv, &mut scratch.luma);
+        &scratch.luma
+    } else {
+        mc.chroma_8x8(reference, x, y, mv, &mut scratch.chroma[0]);
+        &scratch.chroma[0]
+    };
+    kernels.copy_rect(other, N, pred, N, (N, N), true);
 }
 
 /// A macroblock's 16x16 luma and two 8x8 chroma blocks as views of a picture.

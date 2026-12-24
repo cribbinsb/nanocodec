@@ -11,6 +11,7 @@ use nc_common::BitWriter;
 use nc_common::colour::write_video_signal_type;
 use nc_encoder::{FrameRate, StreamRate, StreamSignal, TimingSignal};
 
+use crate::cabac::SliceKind;
 use crate::deblock::DeblockControl;
 use crate::references::{
     LONG_TERM_EXTRA_FRAMES, LONG_TERM_FRAME_INDICES, ListModification, Marking, PictureReferences,
@@ -31,14 +32,25 @@ const FRAME_NUM_BITS: u32 = LOG2_MAX_FRAME_NUM_MINUS4 + 4;
 /// `MaxFrameNum` (eq. 7-10): `frame_num` counts modulo this.
 pub const MAX_FRAME_NUM: u32 = 1 << FRAME_NUM_BITS;
 /// `pic_order_cnt_type` 2: output order = decoding order, nothing in the
-/// slice header (valid because frames are never reordered).
-const PIC_ORDER_CNT_TYPE: u32 = 2;
+/// slice header (valid where frames are never reordered).
+const PIC_ORDER_CNT_TYPE_CODING_ORDER: u32 = 2;
+/// `pic_order_cnt_type` 0: every slice header codes the count's low bits
+/// (§8.2.1.1). In streams with a frame of delay.
+const PIC_ORDER_CNT_TYPE_LSB: u32 = 0;
+/// `log2_max_pic_order_cnt_lsb_minus4`: 6 bits. Consecutive reference
+/// pictures' counts are at most 2 apart (`references/reordered.rs`), of the 31 the
+/// field resolves (eq. 8-3), so a receiver that is sent only the base
+/// layer, or loses a few pictures, still derives them.
+const LOG2_MAX_POC_LSB_MINUS4: u32 = 2;
+const POC_LSB_BITS: u32 = LOG2_MAX_POC_LSB_MINUS4 + 4;
 /// `pic_init_qp_minus26`: slice QPs are sent as deltas from 26.
 const PIC_INIT_QP: i32 = 26;
 /// `slice_type` 7: I, and all slices of the picture are I (Table 7-6).
 const SLICE_TYPE_I_ALL: u32 = 7;
 /// `slice_type` 5: P, and all slices of the picture are P (Table 7-6).
 const SLICE_TYPE_P_ALL: u32 = 5;
+/// `slice_type` 6: B, and all slices of the picture are B (Table 7-6).
+const SLICE_TYPE_B_ALL: u32 = 6;
 /// `modification_of_pic_nums_idc` 0: subtract from the predicted picture
 /// number (Table 7-7).
 const MODIFICATION_SUBTRACT: u32 = 0;
@@ -65,6 +77,10 @@ const CROP_UNIT: usize = 2;
 
 /// Stream-level parameters shared by the SPS, PPS and slice headers.
 #[derive(Debug, Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is one flag of the parameter sets, independent of the others"
+)]
 pub struct StreamParams {
     /// Visible picture size.
     pub width: usize,
@@ -76,12 +92,12 @@ pub struct StreamParams {
     pub mb_rows: usize,
     /// Signalled in the VUI timing information.
     pub frame_rate: FrameRate,
-    /// `level_idc` (Table A-1): of the picture size and rate, raised for
-    /// the delivery rate under rate control ([`StreamParams::with_rate`]).
-    pub level_idc: u8,
-    /// The vectors the size level allows: a level raised for the bit rate
-    /// allows at least these, and the coded vectors must not depend on the
-    /// rate.
+    /// The delivery rate the level must hold under rate control
+    /// ([`StreamParams::with_rate`]); `None` with a fixed quantizer.
+    rate: Option<StreamRate>,
+    /// The vectors the level of the picture size and frame rate allows: a
+    /// level raised for the bit rate or the reference count allows at least
+    /// these, and the coded vectors must depend on neither.
     mv_range: MvRange,
     /// `max_num_ref_frames`: the engine's reference slot count (§7.4.2.1.1).
     pub max_num_ref_frames: u32,
@@ -90,6 +106,9 @@ pub struct StreamParams {
     /// long-term reference so that a stream missing lost frames is one
     /// (`references.rs`).
     pub frame_num_gaps: bool,
+    /// Whether pictures may be coded out of display order, by one picture
+    /// (a stream with a frame of delay): picture order counts are coded.
+    pub reordering: bool,
     /// Colour and timing signalling written in the VUI.
     pub signal: StreamSignal,
     /// `fixed_frame_rate_flag`: only for [`TimingSignal::Constant`] (the
@@ -161,17 +180,25 @@ impl StreamParams {
     pub fn new(width: usize, height: usize, frame_rate: FrameRate) -> Self {
         let mb_cols = width.div_ceil(16);
         let mb_rows = height.div_ceil(16);
-        let level_idc = level_for(mb_cols, mb_rows, frame_rate, None);
+        let size_level = LevelNeeds {
+            mb_cols,
+            mb_rows,
+            frame_rate,
+            reference_frames: 1,
+            rate: None,
+        }
+        .level_idc();
         Self {
             width,
             height,
             mb_cols,
             mb_rows,
             frame_rate,
-            level_idc,
-            mv_range: MvRange::of_level(level_idc),
+            rate: None,
+            mv_range: MvRange::of_level(size_level),
             max_num_ref_frames: 1,
             frame_num_gaps: false,
+            reordering: false,
             signal: StreamSignal::default(),
             fixed_frame_rate: true,
             parameter_set_id: 0,
@@ -188,6 +215,13 @@ impl StreamParams {
             frame_num_gaps: temporal_layers > 2,
             ..self
         }
+    }
+
+    /// These parameters for a stream with a frame of delay, whose pictures
+    /// may be `reordering`.
+    #[must_use]
+    pub fn with_reordering(self, reordering: bool) -> Self {
+        Self { reordering, ..self }
     }
 
     /// These parameters with a long-term reference beside the structure's
@@ -215,10 +249,20 @@ impl StreamParams {
     /// a fixed quantizer, the size level).
     #[must_use]
     pub fn with_rate(self, rate: Option<StreamRate>) -> Self {
-        Self {
-            level_idc: level_for(self.mb_cols, self.mb_rows, self.frame_rate, rate),
-            ..self
+        Self { rate, ..self }
+    }
+
+    /// `level_idc` (Table A-1): the lowest level holding the picture size
+    /// and rate, the reference frames and the delivery rate.
+    pub fn level_idc(&self) -> u8 {
+        LevelNeeds {
+            mb_cols: self.mb_cols,
+            mb_rows: self.mb_rows,
+            frame_rate: self.frame_rate,
+            reference_frames: self.max_num_ref_frames,
+            rate: self.rate,
         }
+        .level_idc()
     }
 
     /// Number of macroblocks in a picture.
@@ -227,43 +271,52 @@ impl StreamParams {
     }
 }
 
-/// The lowest level whose frame size and macroblock rate limits hold
-/// (Table A-1), and whose High-profile `MaxBR` and `MaxCPB` hold `rate`
-/// when given (§A.3.1 j, x264 raises its level for the VBV likewise); the
-/// highest level if none does (never refuse a size).
-fn level_for(
+/// What a stream asks of its level (Table A-1).
+struct LevelNeeds {
     mb_cols: usize,
     mb_rows: usize,
     frame_rate: FrameRate,
+    /// `max_num_ref_frames`, and the VUI's `max_dec_frame_buffering`.
+    reference_frames: u32,
     rate: Option<StreamRate>,
-) -> u8 {
-    let frame_mbs = (mb_cols * mb_rows) as u64;
-    let mbs_per_second =
-        (frame_mbs * u64::from(frame_rate.num)).div_ceil(u64::from(frame_rate.den));
-    let longest_side = mb_cols.max(mb_rows) as u64;
-    LEVELS
-        .iter()
-        .find(|l| {
-            let max_fs = u64::from(l.max_frame_mbs);
-            // §A.3.1 h/i: neither dimension may exceed sqrt(8 * MaxFS).
-            frame_mbs <= max_fs
-                && longest_side * longest_side <= 8 * max_fs
-                && mbs_per_second <= u64::from(l.max_mbs_per_second)
-                && rate.is_none_or(|r| {
-                    r.peak_bps <= u64::from(l.max_br) * HIGH_CPB_BR_VCL_FACTOR
-                        && r.buffer_bits <= u64::from(l.max_cpb) * HIGH_CPB_BR_VCL_FACTOR
-                })
-        })
-        .map_or(LEVELS[LEVELS.len() - 1].level_idc, |l| l.level_idc)
+}
+
+impl LevelNeeds {
+    /// The lowest level whose frame size, macroblock rate and decoded
+    /// picture buffer limits hold (Table A-1, §A.3.1 h), and whose
+    /// High-profile `MaxBR` and `MaxCPB` hold the delivery rate when given
+    /// (§A.3.1 j); the highest level if none does (never refuse a size).
+    fn level_idc(&self) -> u8 {
+        let frame_mbs = (self.mb_cols * self.mb_rows) as u64;
+        let mbs_per_second =
+            (frame_mbs * u64::from(self.frame_rate.num)).div_ceil(u64::from(self.frame_rate.den));
+        let longest_side = self.mb_cols.max(self.mb_rows) as u64;
+        LEVELS
+            .iter()
+            .find(|l| {
+                let max_fs = u64::from(l.max_frame_mbs);
+                // §A.3.1: neither dimension may exceed sqrt(8 * MaxFS).
+                frame_mbs <= max_fs
+                    && longest_side * longest_side <= 8 * max_fs
+                    && mbs_per_second <= u64::from(l.max_mbs_per_second)
+                    && frame_mbs * u64::from(self.reference_frames) <= u64::from(l.max_dpb_mbs)
+                    && self.rate.is_none_or(|r| {
+                        r.peak_bps <= u64::from(l.max_br) * HIGH_CPB_BR_VCL_FACTOR
+                            && r.buffer_bits <= u64::from(l.max_cpb) * HIGH_CPB_BR_VCL_FACTOR
+                    })
+            })
+            .map_or(LEVELS[LEVELS.len() - 1].level_idc, |l| l.level_idc)
+    }
 }
 
 /// `seq_parameter_set_rbsp()` (§7.3.2.1.1), with VUI timing and bitstream
-/// restrictions saying no frame is ever reordered.
+/// restrictions saying how far frames are reordered (not at all without a
+/// frame of delay).
 pub fn sequence_parameter_set(p: &StreamParams) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_bits(PROFILE_IDC_HIGH, 8);
     w.put_bits(0, 8); // constraint_set0..5_flag, reserved_zero_2bits
-    w.put_bits(u32::from(p.level_idc), 8);
+    w.put_bits(u32::from(p.level_idc()), 8);
     w.put_ue(p.parameter_set_id); // seq_parameter_set_id
     w.put_ue(CHROMA_FORMAT_IDC_420);
     w.put_ue(0); // bit_depth_luma_minus8
@@ -274,7 +327,12 @@ pub fn sequence_parameter_set(p: &StreamParams) -> Vec<u8> {
         write_psy_scaling_lists(&mut w);
     }
     w.put_ue(LOG2_MAX_FRAME_NUM_MINUS4);
-    w.put_ue(PIC_ORDER_CNT_TYPE);
+    if p.reordering {
+        w.put_ue(PIC_ORDER_CNT_TYPE_LSB);
+        w.put_ue(LOG2_MAX_POC_LSB_MINUS4);
+    } else {
+        w.put_ue(PIC_ORDER_CNT_TYPE_CODING_ORDER);
+    }
     w.put_ue(p.max_num_ref_frames);
     w.put_bit(p.frame_num_gaps); // gaps_in_frame_num_value_allowed_flag
     w.put_ue(p.mb_cols as u32 - 1); // pic_width_in_mbs_minus1
@@ -372,8 +430,13 @@ fn write_vui(w: &mut BitWriter, p: &StreamParams) {
     w.put_ue(0); // max_bits_per_mb_denom: no limit
     w.put_ue(16); // log2_max_mv_length_horizontal
     w.put_ue(16); // log2_max_mv_length_vertical
-    w.put_ue(0); // max_num_reorder_frames: zero-latency output
-    w.put_ue(max_num_ref_frames); // max_dec_frame_buffering
+    // max_num_reorder_frames: zero-latency output, or one picture coded
+    // before the one shown before it.
+    w.put_ue(u32::from(p.reordering));
+    // max_dec_frame_buffering: a picture waiting for its output is one of
+    // the reference pictures, and the one coded meanwhile is a
+    // non-reference picture output at once (§C.4.5.2).
+    w.put_ue(max_num_ref_frames);
 }
 
 /// `pic_parameter_set_rbsp()` (§7.3.2.2): the stream's entropy coder, the
@@ -427,7 +490,7 @@ pub enum Entropy {
 pub fn idr_slice_header(
     parameter_set_id: u32,
     idr_pic_id: u32,
-    marking: &Marking,
+    refs: &PictureReferences,
     slice_qp: u8,
     deblock: DeblockControl,
     entropy: Entropy,
@@ -438,9 +501,10 @@ pub fn idr_slice_header(
     w.put_ue(parameter_set_id); // pic_parameter_set_id
     w.put_bits(0, FRAME_NUM_BITS); // frame_num: 0 for IDR pictures
     w.put_ue(idr_pic_id);
+    write_order_count(&mut w, refs);
     // dec_ref_pic_marking() for IDR (§7.3.3.3).
     w.put_bit(false); // no_output_of_prior_pics_flag
-    w.put_bit(matches!(marking, Marking::LongTerm { .. })); // long_term_reference_flag
+    w.put_bit(matches!(refs.marking, Marking::LongTerm { .. })); // long_term_reference_flag
     w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
     write_deblocking_control(&mut w, deblock);
     if entropy == Entropy::Cabac {
@@ -449,13 +513,47 @@ pub fn idr_slice_header(
     w
 }
 
-/// `slice_header()` of the single P slice of a picture with one active
-/// reference (the PPS default), moved to index 0 by a list modification if
+/// `pic_order_cnt_lsb` (§7.3.3), in streams whose pictures may be reordered.
+fn write_order_count(w: &mut BitWriter, refs: &PictureReferences) {
+    if let Some(order_count) = refs.order_count {
+        w.put_bits(order_count % (1 << POC_LSB_BITS), POC_LSB_BITS);
+    }
+}
+
+/// `ref_pic_list_modification()` of one list (§7.3.3.1): its flag, and the
+/// `commands` if any.
+fn write_list_modification(
+    w: &mut BitWriter,
+    commands: impl IntoIterator<Item = ListModification>,
+) {
+    let mut commands = commands.into_iter().peekable();
+    let modified = commands.peek().is_some();
+    w.put_bit(modified); // ref_pic_list_modification_flag_lX
+    for modification in commands {
+        match modification {
+            ListModification::Subtract(abs_diff_pic_num_minus1) => {
+                w.put_ue(MODIFICATION_SUBTRACT);
+                w.put_ue(abs_diff_pic_num_minus1);
+            }
+            ListModification::LongTerm(long_term_pic_num) => {
+                w.put_ue(MODIFICATION_LONG_TERM);
+                w.put_ue(long_term_pic_num);
+            }
+        }
+    }
+    if modified {
+        w.put_ue(MODIFICATION_END);
+    }
+}
+
+/// `slice_header()` of the single P or B slice (`kind`) of a picture with one
+/// active reference per list (the PPS default), moved to index 0 by a list modification if
 /// needed (see `references.rs`); sliding-window marking for reference
 /// pictures unless they become long-term; the deblocking control, and with
 /// CABAC (`cabac_init_idc` given) the init index and the alignment bits.
-pub fn p_slice_header(
+pub fn inter_slice_header(
     parameter_set_id: u32,
+    kind: SliceKind,
     refs: &PictureReferences,
     slice_qp: u8,
     cabac_init_idc: Option<u8>,
@@ -464,30 +562,32 @@ pub fn p_slice_header(
     debug_assert!(refs.frame_num < MAX_FRAME_NUM);
     let mut w = BitWriter::new();
     w.put_ue(0); // first_mb_in_slice
-    w.put_ue(SLICE_TYPE_P_ALL);
+    let bidirectional = kind == SliceKind::B;
+    w.put_ue(if bidirectional {
+        SLICE_TYPE_B_ALL
+    } else {
+        SLICE_TYPE_P_ALL
+    });
     w.put_ue(parameter_set_id); // pic_parameter_set_id
     w.put_bits(refs.frame_num, FRAME_NUM_BITS);
+    write_order_count(&mut w, refs);
+    if bidirectional {
+        w.put_bit(true); // direct_spatial_mv_pred_flag (`direct.rs`)
+    }
     // num_ref_idx_active_override_flag: the PPS default is one reference.
     w.put_bit(refs.active_references > 1);
     if refs.active_references > 1 {
         w.put_ue(u32::from(refs.active_references) - 1); // num_ref_idx_l0_active_minus1
     }
-    // ref_pic_list_modification() (§7.3.3.1).
-    w.put_bit(refs.list_modification.is_some()); // ref_pic_list_modification_flag_l0
-    if let Some(first) = refs.list_modification {
-        for modification in core::iter::once(first).chain(refs.second_modification) {
-            match modification {
-                ListModification::Subtract(abs_diff_pic_num_minus1) => {
-                    w.put_ue(MODIFICATION_SUBTRACT);
-                    w.put_ue(abs_diff_pic_num_minus1);
-                }
-                ListModification::LongTerm(long_term_pic_num) => {
-                    w.put_ue(MODIFICATION_LONG_TERM);
-                    w.put_ue(long_term_pic_num);
-                }
-            }
-        }
-        w.put_ue(MODIFICATION_END);
+    let first = refs.list_modification;
+    write_list_modification(
+        &mut w,
+        first
+            .into_iter()
+            .chain(refs.second_modification.filter(|_| first.is_some())),
+    );
+    if bidirectional {
+        write_list_modification(&mut w, refs.list1_modification);
     }
     // dec_ref_pic_marking() (§7.3.3.3) is present only for reference pictures.
     if refs.is_reference() {
@@ -505,32 +605,33 @@ pub fn p_slice_header(
 }
 
 /// `dec_ref_pic_marking()` of a non-IDR reference picture (§7.3.3.3): the
-/// sliding window, or memory management operations making the picture
-/// long-term (§8.2.5.4.1, §8.2.5.4.6).
+/// sliding window, or memory management operations releasing pictures
+/// (§8.2.5.4.1, §8.2.5.4.2) and making this one long-term (§8.2.5.4.6).
 fn write_adaptive_marking(w: &mut BitWriter, marking: &Marking) {
-    match marking {
-        Marking::ShortTerm => w.put_bit(false), // adaptive_ref_pic_marking_mode_flag
-        Marking::LongTerm {
-            release,
-            replaced,
-            idx,
-        } => {
-            w.put_bit(true); // adaptive_ref_pic_marking_mode_flag
-            for &difference_of_pic_nums_minus1 in release {
-                w.put_ue(MMCO_RELEASE_SHORT_TERM);
-                w.put_ue(difference_of_pic_nums_minus1);
-            }
-            if let Some(long_term_pic_num) = replaced {
-                w.put_ue(MMCO_RELEASE_LONG_TERM);
-                w.put_ue(*long_term_pic_num);
-            }
-            w.put_ue(MMCO_MAX_LONG_TERM_FRAME_IDX);
-            w.put_ue(LONG_TERM_FRAME_INDICES); // max_long_term_frame_idx_plus1
-            w.put_ue(MMCO_CURRENT_TO_LONG_TERM);
-            w.put_ue(*idx); // long_term_frame_idx
-            w.put_ue(MMCO_END);
+    let (release, long_term_idx) = match marking {
+        Marking::ShortTerm => {
+            w.put_bit(false); // adaptive_ref_pic_marking_mode_flag
+            return;
         }
+        Marking::Release(release) => (release, None),
+        Marking::LongTerm { release, idx } => (release, Some(*idx)),
+    };
+    w.put_bit(true); // adaptive_ref_pic_marking_mode_flag
+    for &difference_of_pic_nums_minus1 in &release.short_term {
+        w.put_ue(MMCO_RELEASE_SHORT_TERM);
+        w.put_ue(difference_of_pic_nums_minus1);
     }
+    for &long_term_pic_num in &release.long_term {
+        w.put_ue(MMCO_RELEASE_LONG_TERM);
+        w.put_ue(long_term_pic_num);
+    }
+    if let Some(idx) = long_term_idx {
+        w.put_ue(MMCO_MAX_LONG_TERM_FRAME_IDX);
+        w.put_ue(LONG_TERM_FRAME_INDICES); // max_long_term_frame_idx_plus1
+        w.put_ue(MMCO_CURRENT_TO_LONG_TERM);
+        w.put_ue(idx); // long_term_frame_idx
+    }
+    w.put_ue(MMCO_END);
 }
 
 /// Deblocking control of the slice header (present because the PPS sets
@@ -566,9 +667,32 @@ mod tests {
 
     #[test]
     fn levels_for_common_sizes() {
-        assert_eq!(StreamParams::new(640, 360, FPS30).level_idc, 30);
-        assert_eq!(StreamParams::new(1280, 720, FPS30).level_idc, 31);
-        assert_eq!(StreamParams::new(1920, 1080, FPS30).level_idc, 40);
+        assert_eq!(StreamParams::new(640, 360, FPS30).level_idc(), 30);
+        assert_eq!(StreamParams::new(1280, 720, FPS30).level_idc(), 31);
+        assert_eq!(StreamParams::new(1920, 1080, FPS30).level_idc(), 40);
+    }
+
+    #[test]
+    fn the_level_holds_the_reference_frames() {
+        // (size, frame rate, references, level by size alone, level): the
+        // largest pictures of a level leave room for two frames at 1.1 and
+        // four at 3.2 to 4.2 (`MaxDpbMbs` over `MaxFS`).
+        let fps = |num| FrameRate { num, den: 1 };
+        for ((width, height), rate, references, size_level, level) in [
+            ((352, 288), 7, 2, 11, 11),
+            ((352, 288), 7, 4, 11, 12),
+            ((1920, 1080), 30, 4, 40, 40),
+            ((1920, 1088), 60, 4, 42, 42),
+            ((2048, 1088), 30, 5, 42, 50),
+            ((3840, 2160), 30, 4, 51, 51),
+            ((4096, 2304), 30, 5, 52, 52),
+        ] {
+            let size = StreamParams::new(width, height, fps(rate));
+            assert_eq!(size.level_idc(), size_level, "{width}x{height}");
+            let stream = size.with_structure(3, references);
+            assert_eq!(stream.level_idc(), level, "{width}x{height} x{references}");
+            assert_eq!(stream.mv_range(), size.mv_range());
+        }
     }
 
     #[test]
@@ -580,11 +704,11 @@ mod tests {
                 buffer_bits,
             })
         };
-        assert_eq!(size.with_rate(rate(600_000, 300_000)).level_idc, 13);
+        assert_eq!(size.with_rate(rate(600_000, 300_000)).level_idc(), 13);
         // 1.3 allows 960 kbit/s at High (768 x 1250 bits); 2 allows 2.5 Mbit/s.
-        assert_eq!(size.with_rate(rate(2_000_000, 1_000_000)).level_idc, 20);
+        assert_eq!(size.with_rate(rate(2_000_000, 1_000_000)).level_idc(), 20);
         let fast = StreamParams::new(1920, 1080, FPS30).with_rate(rate(40_000_000, 20_000_000));
-        assert_eq!(fast.level_idc, 41);
+        assert_eq!(fast.level_idc(), 41);
         assert_eq!(
             fast.mv_range(),
             StreamParams::new(1920, 1080, FPS30).mv_range()

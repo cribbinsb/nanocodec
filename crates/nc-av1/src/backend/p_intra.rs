@@ -90,6 +90,7 @@ impl Av1Backend {
             InterIntraSearch::All => true,
         } && !self
             .refresh
+            .window
             .as_ref()
             .is_some_and(|w| w.reads_dirty_above_right(block));
         if !searched {

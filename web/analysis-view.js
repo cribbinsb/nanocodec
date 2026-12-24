@@ -31,6 +31,7 @@ const psnrText = psnr => (psnr ? [...PLANES, YUV_LABEL].map(name => `${name} ${f
 /** A PSNR map's frame PSNR of each plane and PSNR-YUV, by name. */
 const framePsnr = errors => ({ ...Object.fromEntries(PLANES.map((plane, i) => [plane, errors.frame[i]])), [YUV_LABEL]: yuvPsnr(errors.frame) });
 const UNSUPPORTED = 'Analysis is not available for this codec.';
+const UNSUPPORTED_WITH_DELAY = 'Analysis is not available for this codec with one frame of delay.';
 const ORIGINAL = 'The original is uncompressed: it has no coding tools to show.';
 
 // Four characters for every share (0.0% .. 9.9%, 10% .. 100%), so with tabular
@@ -373,6 +374,11 @@ class AnalysisView {
     Object.assign(this.tip.style, { left: `${Math.max(4, left)}px`, top: `${Math.max(4, top)}px` });
   }
   hideTip() { this.tip.hidden = true; this.hover = null; this.pinned = false; this.requestDraw(); }
+  get unsupportedReason() {
+    const { source, oneFrameDelay } = this.panel.current ?? {};
+    if (source === 'original') return ORIGINAL;
+    return oneFrameDelay ? UNSUPPORTED_WITH_DELAY : UNSUPPORTED;
+  }
   scheduleStats() {
     if (this.statsTimer) return;
     const wait = this.statsShownAt + STATS_INTERVAL_MS - performance.now();
@@ -383,7 +389,7 @@ class AnalysisView {
     this.statsShownAt = performance.now();
     this.controller.showDifference();
     if (!this.enabled) { this.statsMessage(''); return; }
-    if (this.state === 'unsupported') { this.statsMessage(this.panel.current?.source === 'original' ? ORIGINAL : UNSUPPORTED); return; }
+    if (this.state === 'unsupported') { this.statsMessage(this.unsupportedReason); return; }
     const now = this.summary, mean = this.running.mean(), psnrMean = this.psnr.mean();
     if (!now) { this.statsMessage('Analysis: loading the analysis decoder…'); return; }
     const cells = this.statsCells ??= this.buildStatsTable();

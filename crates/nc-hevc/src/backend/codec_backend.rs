@@ -18,8 +18,8 @@ use crate::collocated::MotionStore;
 use crate::contexts::{Contexts, SliceKind};
 use crate::grid::Grid;
 use crate::headers::{
-    CraPoc, LOG2_CTB, LOG2_MIN_CB, NalType, SliceDeblocking, SliceQp, SliceReferenceSet,
-    inter_slice_header, irap_slice_header, nal_header, pps, sps, vps,
+    CraPoc, InterLists, LOG2_CTB, LOG2_MIN_CB, NalType, SliceDeblocking, SliceQp,
+    SliceReferenceSet, inter_slice_header, irap_slice_header, nal_header, pps, sps, vps,
 };
 use crate::mvpred::{Motion, ReferenceDistances};
 use crate::rate::BinCosts;
@@ -32,12 +32,22 @@ use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
     FrameType, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ReferenceChoice,
-    long_term_slot, luma_level, reference_slots,
+    configured_long_term_slot, luma_level, reference_slots,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
 
 impl CodecBackend for HevcBackend {
+    /// A B picture between its two references: list 1 is the following one,
+    /// one picture of output reordering (§8.3.2, §8.3.4, §C.5.2).
+    const OUTPUT_DELAY: nc_encoder::Support = nc_encoder::Support::Provided;
+    const REORDERED_LAYERS: bool = true;
+    const STAND_IN_REPEATS_ANCHOR: bool = false;
+    const SPLIT_PAIR: Option<nc_encoder::PairSplitter> = None;
+    const SPATIAL_FRAMING: nc_encoder::SpatialFraming = nc_encoder::SpatialFraming::NONE;
+    const PAIR_SKIP: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the pair is offered as a merge candidate and decided with the others",
+    );
     const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "no entropy-context chain: CABAC restarts in every slice segment (HEVC §9.3.2.2), so there is no context to carry between pictures",
     );
@@ -110,8 +120,9 @@ impl CodecBackend for HevcBackend {
     /// refreshes its slot only on base-layer and flat mini-GOP pictures, so
     /// it has `TemporalId` 0: every sub-layer may reference it (§8.3.2), and
     /// with `sps_temporal_id_nesting_flag` 1 no picture with a lower
-    /// `TemporalId` can lie between it and a picture using it (§7.4.3.2.1).
-    /// The layered pictures stay `TRAIL_N`/`TRAIL_R` (no TSA/STSA to keep valid).
+    /// `TemporalId` can lie between it and a picture using it (§8.3.2). The
+    /// pictures above the base layer stay valid TSA pictures, whose sets may
+    /// hold lower sub-layers only (`NalType::trailing`).
     const SECOND_REFERENCE_WITH_LAYERS: bool = true;
 
     fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
@@ -294,8 +305,8 @@ impl CodecBackend for HevcBackend {
             motion: MotionStore::new(
                 width,
                 height,
-                if info.kept_slot.is_kept() {
-                    long_term_slot(config.temporal_layers) + 1
+                if info.explicit_reference_sets() {
+                    configured_long_term_slot(config) + 1
                 } else {
                     reference_slots(config.temporal_layers)
                 },
@@ -307,7 +318,7 @@ impl CodecBackend for HevcBackend {
             l1_amvp: None,
             bi_first: Vec::new(),
             slot_poc: [0; MAX_REFERENCE_SLOTS],
-            long_term_slot: long_term_slot(config.temporal_layers),
+            long_term_slot: configured_long_term_slot(config),
             long_term_poc: None,
             next_cu: 0,
             next_tu: 0,
@@ -448,11 +459,12 @@ impl CodecBackend for HevcBackend {
     /// Generalised B slices code bi-prediction from the previous picture at
     /// two vectors (list 0 and list 1 `ref_idx` 0).
     fn supports_primary_pair(&self) -> bool {
-        self.slice == SliceKind::Bi
+        self.inter_lists() == InterLists::Same
     }
 
     /// In a generalised B slice with the second reference, list 0's first
-    /// picture and list 1's second (`ref_idx_l1` 1) average.
+    /// picture and list 1's second (`ref_idx_l1` 1) average; in a B picture
+    /// between its references, the preceding and the following one.
     fn supports_compound_reference(&self) -> bool {
         self.slice == SliceKind::Bi && self.reference_list.count() > 1
     }
@@ -560,6 +572,32 @@ impl CodecBackend for HevcBackend {
             block: *block,
             motion: Motion::uni(mv, self.active_ref),
             filter,
+            frame_index: self.frame_index,
+        });
+    }
+
+    /// Nothing: the anchor's own output order shows it (HEVC §C.5.2).
+    fn drop_between(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn cache_pair_luma(
+        &mut self,
+        block: &Block,
+        first_mv: Mv,
+        second: ReferenceChoice,
+        prediction: &[u8],
+    ) {
+        let second = match second {
+            ReferenceChoice::PrimaryPair { second_mv } => (second_mv, 0),
+            ReferenceChoice::Compound { secondary_mv } => (secondary_mv, 1),
+            ReferenceChoice::Primary | ReferenceChoice::Secondary => return,
+        };
+        self.inter_pred[0][..prediction.len()].copy_from_slice(prediction);
+        self.cached_luma = Some(CachedLuma {
+            block: *block,
+            motion: bi_motion(first_mv, second),
+            filter: nc_dsp::Filter::HevcLuma,
             frame_index: self.frame_index,
         });
     }
@@ -937,6 +975,8 @@ impl CodecBackend for HevcBackend {
             // Not taken: no HEVC decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
             noise_sigma: _,
             refresh,
+            // Nothing to do: a picture parses whatever its references hold.
+            beside_refresh: _,
             chroma_error_ratio,
         } = context;
         self.chroma_error_ratio = *chroma_error_ratio;
@@ -978,7 +1018,11 @@ impl CodecBackend for HevcBackend {
                 self.reference_list = ReferenceDistances::one(1);
             }
             FrameType::Inter => {
-                self.slice = self.b_schedule.slice(self.inter_slice);
+                self.slice = if self.references.secondary_follows() {
+                    SliceKind::Bi
+                } else {
+                    self.b_schedule.slice(self.inter_slice)
+                };
                 self.poc = self.picture_order_count(plan.index);
                 self.reference_list = self.slice_reference_list();
             }
@@ -1147,6 +1191,7 @@ impl CodecBackend for HevcBackend {
                 .then(|| self.chroma.qp_offset - self.info.chroma_qp_offset),
         };
         let mut header = BitWriter::new();
+        let temporal_id = self.references.temporal_id();
         let nal_type = match self.slice {
             SliceKind::Intra => {
                 let cra = (!self.idr).then(|| CraPoc {
@@ -1156,7 +1201,11 @@ impl CodecBackend for HevcBackend {
                     long_term_refs: self.info.kept_slot.long_term_refs(),
                 });
                 irap_slice_header(&mut header, cra, qp, self.slice_sao(), self.deblocking);
-                if self.idr {
+                if self.idr && self.info.output_delay {
+                    // Says that no picture is shown before it, so a decoder
+                    // that reorders shows it at once.
+                    NalType::IdrNLp
+                } else if self.idr {
                     NalType::IdrWRadl
                 } else {
                     NalType::Cra
@@ -1165,14 +1214,11 @@ impl CodecBackend for HevcBackend {
             SliceKind::Predicted | SliceKind::Bi => {
                 let lsb = self.poc & ((1 << self.info.poc_lsb_bits) - 1);
                 let sets = self.info.reference_sets();
-                let (short_term, long_term) = if self.info.kept_slot.is_kept() {
-                    self.long_term_set()
-                } else {
-                    (Vec::new(), Vec::new())
-                };
-                let references = if self.info.kept_slot.is_kept() {
+                let ([before, following], long_term) = self.explicit_reference_set();
+                let references = if self.info.explicit_reference_sets() {
                     SliceReferenceSet::Explicit {
-                        entries: &short_term,
+                        entries: &before,
+                        following: &following,
                         sps_count: sets.len(),
                         long_term: self
                             .info
@@ -1192,18 +1238,15 @@ impl CodecBackend for HevcBackend {
                     references,
                     qp,
                     self.slice_sao(),
-                    (self.temporal_mvp(), self.slice == SliceKind::Bi),
+                    (self.temporal_mvp(), self.inter_lists()),
                     (self.reference_list.count(), self.info.merge_candidates),
                     self.deblocking,
                 );
-                if self.references.position.is_top_layer() {
-                    NalType::TrailN
-                } else {
-                    NalType::TrailR
-                }
+                let non_reference =
+                    self.references.position.is_top_layer() || self.references.secondary_follows();
+                NalType::trailing(temporal_id, non_reference)
             }
         };
-        let temporal_id = self.references.position.layer;
         let mut rbsp = header.into_bytes();
         rbsp.extend_from_slice(&data.into_bytes());
 
@@ -1235,7 +1278,10 @@ impl CodecBackend for HevcBackend {
         if self.slice == SliceKind::Intra && self.idr {
             self.sequence_sets = Some(self.sequence_set_bytes());
         }
-        if self.inter_slice == SliceKind::Bi && self.slice.is_inter() {
+        if self.inter_slice == SliceKind::Bi
+            && self.slice.is_inter()
+            && !self.references.secondary_follows()
+        {
             self.b_schedule.coded(self.slice, self.grid.bi_share());
         }
         // The picture's motion becomes the collocated motion of the slots

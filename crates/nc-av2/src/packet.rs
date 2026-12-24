@@ -78,6 +78,7 @@ pub fn sequence_header(
         chroma_from_luma,
         intra_tools,
         flexible_mv_resolution,
+        reordered_output,
     } = tools;
     let (coded_width, coded_height) = coded_size(width, height);
     sequence::SequenceHeader {
@@ -106,7 +107,10 @@ pub fn sequence_header(
         chroma_from_luma,
         intra_tools,
         flexible_mv_resolution,
-        variants: sequence::Variants::OURS,
+        variants: sequence::Variants {
+            monotonic_output: !reordered_output,
+            ..sequence::Variants::OURS
+        },
     }
 }
 
@@ -126,6 +130,9 @@ pub struct SequenceTools {
     pub intra_tools: sequence::IntraTools,
     /// `enable_flex_mvres`.
     pub flexible_mv_resolution: bool,
+    /// `monotonic_output_order_flag` 0: pictures may be output later than
+    /// ones coded after them.
+    pub reordered_output: bool,
 }
 
 fn base_header(obu_type: u8) -> obu::Header {

@@ -173,7 +173,9 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(analyzer) = self.layer.analyzer.as_mut() {
             if self.repeating {
                 analyzer.repeat_refreshed(refresh, decision.references.reference.slot);
-            } else {
+            } else if !decision.references.secondary_follows() {
+                // (The picture between two anchors refreshes nothing, and the
+                // anchor after it is the one shown last.)
                 analyzer.reconstruction_refreshed(refresh);
             }
         }
@@ -182,9 +184,6 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.layer.references = Some(pool);
         self.layer.padding = padding;
-        if decision.frame_type == FrameType::Inter && !self.repeating {
-            self.adapt_coded_resolution();
-        }
         self.repeating = false;
     }
 
@@ -361,9 +360,11 @@ pub(super) fn coded_frame(
         metadata: FrameMetadata {
             index: plan.index,
             frame_type: plan.frame_type,
-            temporal_layer: decision.references.position.layer,
+            temporal_layer: decision.references.temporal_id(),
+            input: time.ordinal,
             timestamp_us: time.timestamp_us,
             dropped: false,
+            stands_in: false,
             held: false,
             repeat,
             quantizer: plan.quantizer,
@@ -372,6 +373,7 @@ pub(super) fn coded_frame(
             rate_misprediction,
         },
         layers: Vec::new(),
+        shows: Vec::new(),
     }
 }
 

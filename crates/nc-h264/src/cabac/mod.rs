@@ -26,7 +26,7 @@ mod reference;
 mod tests;
 
 /// Number of `cabac_init_idc` values (§7.4.3: 0..=2), each selecting one
-/// of the P-slice context initialisation tables.
+/// of the P- and B-slice context initialisation tables.
 pub const CABAC_INIT_IDC_COUNT: u8 = 3;
 
 /// The slice type, as far as CABAC cares.
@@ -36,16 +36,18 @@ pub enum SliceKind {
     I,
     /// P slice.
     P,
+    /// B slice.
+    B,
 }
 
 impl SliceKind {
     /// Which `(m, n)` column of [`CABAC_INIT_MN`] initialises the contexts
-    /// (H.264 §9.3.1.1): I slices have their own; P slices use the table
+    /// (H.264 §9.3.1.1): I slices have their own; P and B slices use the table
     /// `cabac_init_idc` selects (ignored for I slices, where it is absent).
     pub(crate) const fn init_column(self, cabac_init_idc: u8) -> usize {
         match self {
             Self::I => 0,
-            Self::P => 1 + cabac_init_idc as usize,
+            Self::P | Self::B => 1 + cabac_init_idc as usize,
         }
     }
 }

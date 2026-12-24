@@ -2,19 +2,19 @@
 // reference stream, or the original source uncompressed), its own picture size
 // and frame rate, its encoder settings (the common ones visible, the rest under
 // Advanced), the picture, its statistics, its CLI command and its download.
-import { download, streamBlob, MAX_RECORDING_BYTES } from './streams.js';
+import { download, sentStream, streamBlob, MAX_RECORDING_BYTES } from './streams.js';
 import { CODECS, DEFAULT_PRESET, LAYERED_PRESETS, PRESETS, streamExtension } from './codecs.js';
 import { createRenderer } from './renderer.js';
 import { Advanced } from './advanced.js';
 import { LINK_MODES, LinkControls, LinkMonitor } from './link-panel.js';
-import { cliCommand } from './options.js';
+import { cliCommand, delaysOutput } from './options.js';
 import { FRAME_RATES, SOURCE_FPS, tickAt, tickMs, tickStep } from './timeline.js';
 import { fetchStream, keyCadence, loadManifest, secondsLabel, pickerGroups, referenceStream, streamTitle } from './reference.js';
 import { trace } from './trace.js';
 import { CHART_PRESETS, resultsQuery } from './deep-link.js';
 import { BITRATE_FORMULA, PSNR_FORMULA, shownNumbers } from './debug-report.js';
 import { BUFFER_CHOICES_MS, DEFAULT_FPS, DEFAULT_RESOLUTION, GOP_SECONDS, KEY_AT_CLIP_START, PEAK_TO_TARGET, RATE_LIMITS_KBPS, RESOLUTIONS, clipStartKeys, overSourceShare } from './view-settings.js';
-import { escapeHtml, options } from './html.js';
+import { escapeHtml, inapplicable, options } from './html.js';
 import { comparable, metricDeltas } from './deltas.js';
 
 // Statistics cover this many recent coded frames.
@@ -56,12 +56,6 @@ const BADGE_FIELDS = [[/^(KEY|INTER|REPEAT|FROZEN)$/, 'badge-type'], [/^#\d+$/, 
 // Why a control does not apply (it stays in place, disabled: both views keep one layout).
 const RATE_ONLY_TIP = 'For target bitrate rate control (Advanced, Rate control)';
 const QUANTIZER_ONLY_TIP = 'For fixed quantizer rate control (Advanced, Rate control)';
-/** Disable `controls` inside `box` (kept in place, dimmed, with `why` as its tooltip) or enable them. */
-function inapplicable(box, controls, off, why) {
-  for (const control of controls) control.disabled = off;
-  box.classList.toggle('inapplicable', off);
-  box.title = off ? why : '';
-}
 const rateInput = (name, value) => `<input class="${name}" type="number" required min="${RATE_LIMITS_KBPS.min}" max="${RATE_LIMITS_KBPS.max}" step="${RATE_LIMITS_KBPS.step}" value="${value}">`;
 
 export class Panel {
@@ -111,7 +105,7 @@ export class Panel {
     this.link.modeChanged = () => this.updateLink();
     this.monitor = new LinkMonitor();
     $('.metrics').after(this.monitor.element);
-    for (const control of [this.advanced.layers, this.advanced.secondRef]) control.addEventListener('change', () => this.updateLink());
+    for (const control of [this.advanced.layers, this.advanced.secondRef, this.advanced.oneFrameDelayToggle, this.link.ltr, this.link.refresh]) control.addEventListener('change', () => this.updateLink());
     this.effective = document.createElement('p'); this.effective.className = 'effective';
     this.advanced.element.append(this.effective);
     this.stillCamera = $('.still-camera');
@@ -248,7 +242,8 @@ export class Panel {
       const tune = c.entry.command?.match(/--tune\s+(\S+)/)?.[1];
       return `${c.entry.label}, pre-encoded ${codec} (${size}, ${c.targetKbps} kbps target, ${c.entry.actualKbps} kbps actual${tune ? `, tune ${tune}` : ''})`;
     }
-    const layers = c.spatialLayers > 1 ? ` with ${c.spatialLayers} spatial layers` : '';
+    const extras = [...(c.spatialLayers > 1 ? [`${c.spatialLayers} spatial layers`] : []), ...(c.oneFrameDelay ? ['one frame of delay'] : [])];
+    const layers = extras.length ? ` with ${extras.join(' and ')}` : '';
     return `nanocodec ${codec} ${presetLabel(c.preset)}${layers}, encoding live (${size}, ${c.rateMode === 'cbr' ? `${c.targetKbps} kbps` : `fixed ${CODECS[c.codec].quantizer.name} ${c.qp}`})`;
   }
   /** Switch between live, pre-encoded and original; the stream list loads on first use. */
@@ -381,12 +376,13 @@ export class Panel {
   }
   /**
    * Apply a demo link's settings (deep-link.js `parseDemoQuery`) to this live view:
-   * codec, preset (one spatial layer), size, frame rate and target bitrate, each only where the page offers it.
+   * codec, preset (one spatial layer), the frame of delay (off unless asked for), size, frame rate and target bitrate, each only where the page offers it.
    */
   applyLink(link) {
     this.sourceChoice = SOURCES.live; this.showSource();
     if (link.codec in CODECS && this.codec.value !== link.codec) { this.codec.value = link.codec; this.updateCodec(); }
     this.spatialLayers.value = '1'; this.updateChoices();
+    this.advanced.useOneFrameDelay(Boolean(link.oneFrameDelay)); this.updateChoices();
     const preset = this.preset.querySelector(`option[value="${link.preset}"]`);
     if (preset && !preset.disabled) { this.preset.value = link.preset; this.updateChoices(); }
     this.updateCompareLink();
@@ -458,7 +454,7 @@ export class Panel {
       option.disabled = option.hidden || (count > 1 && !layerable);
     }
     inapplicable(this.element.querySelector('.spatial-layers-control'), [this.spatialLayers], spatialLayers.length === 0,
-      `${CODECS[this.codec.value].label} has no spatial layers here: AV1 and VP9 do`);
+      `${CODECS[this.codec.value].label} has no spatial layers here: AV1 and VP9 do`, '');
     this.updateLayers();
     this.updateLink();
   }
@@ -498,7 +494,7 @@ export class Panel {
     // The link's resilience settings first: the Advanced editor's lines win.
     const overrides = [...linked.overrides, advanced.overrides].filter(Boolean).join('\n');
     return { source: SOURCES.live, codec: this.codec.value, width, height, fps, step: tickStep(fps), qp: +this.qp.value,
-      preset: this.preset.value, spatialLayers: +this.spatialLayers.value, ...advanced, overrides, temporalLayers: this.advanced.temporalLayerCount(),
+      preset: this.preset.value, spatialLayers: +this.spatialLayers.value, ...advanced, overrides, oneFrameDelay: delaysOutput(overrides), temporalLayers: this.advanced.temporalLayerCount(),
       link: linked.link, ...this.keySettings(fps), ...this.rateSettings(), stillCamera: this.stillCamera.checked, psyRd: +this.psyRd.value };
   }
   /**
@@ -529,6 +525,8 @@ export class Panel {
     this.skipped = 0; this.lastTick = null;
     // For the debug report: recent coded frames with their packets, and what changed the live encoder mid-run.
     this.log = []; this.interventions = [];
+    // Coded pictures so far, in the order shown.
+    this.pictures = 0;
     // Ticks of the frames coded as key frames on request, and of the first frames
     // coded at changed rate settings ({ tick, ...settings }), for the whole run (debug report).
     this.requestedKeys = []; this.rateChanges = [];
@@ -574,9 +572,15 @@ export class Panel {
    * decoded at this capture (a frozen picture has no PSNR: the strip counts it).
    */
   receive(result) {
-    for (const coded of result.earlier ?? []) this.record(coded);
+    this.recordSent(result);
     if (!result.repeat) this.received.push({ psnr: result.psnr, decode: result.decodeMs });
     if (this.received.length > HISTORY_FRAMES) this.received.shift();
+  }
+  /** A capture with no picture to show yet: over a link its frames were sent all the same, the first key among them. */
+  heldBack(result) { if (result.link) this.recordSent(result); }
+  /** Over RTP: count and keep the coded frames sent with a capture, and the link's state after it. */
+  recordSent(result) {
+    for (const coded of result.earlier ?? []) this.record(coded);
     this.monitor.update(result.link);
   }
   /**
@@ -643,11 +647,11 @@ export class Panel {
     this.element.querySelector('.metrics').title = this.compareTo && !ok && this.current && other?.current
       ? `No comparison with ${other.letter}: the views differ in size or frame rate, or one shows the original` : '';
   }
-  /** The badge: what is shown, the frame type, its number in this view and its source time. */
+  /** The badge: what is shown, the frame type, its number in this view and its source time (over a link that shows it later, the picture's own). */
   label(result) {
     const sw = result.streamWidth ?? result.width, sh = result.streamHeight ?? result.height;
     const scaled = result.width !== sw || result.height !== sh ? [`${result.width}×${result.height}`] : [];
-    const seconds = `${(tickMs(+this.badge.dataset.tick) / 1000).toFixed(2)} s`;
+    const seconds = `${(tickMs(result.pictureTick ?? +this.badge.dataset.tick) / 1000).toFixed(2)} s`;
     if (this.current.source === SOURCES.original) { this.showBadge(['ORIGINAL · UNCOMPRESSED', `#${this.count}`, seconds]); return; }
     if (result.link) { this.showBadge([...this.linkBadge(result), ...scaled, seconds]); return; }
     const what = this.current.entry ? 'PRE-ENCODED · WASM DECODED' : 'WASM DECODED';
@@ -697,7 +701,7 @@ export class Panel {
       ? ` · over half the clip file's ${c.sourceKbps.toFixed(0)} kbps: its own coding may show` : '';
     if (c.entry) return ` · ${keyCadence(c.entry)} · ${bufferLabel(c.entry.bufferMs)} buffer · still-camera n/a${source}`;
     const rate = c.rateMode === 'cbr' ? ` · peak ${c.peakKbps} kbps, ${bufferLabel(c.bufferMs)} buffer` : '';
-    return ` · ${this.liveKeys()}${rate} · still-camera ${onOff(c.stillCamera)} · psy-rd ${c.psyRd ? c.psyRd : 'off'}${LinkControls.describe(c.link)}${source}`;
+    return ` · ${this.liveKeys()}${rate} · still-camera ${onOff(c.stillCamera)} · psy-rd ${c.psyRd ? c.psyRd : 'off'}${c.oneFrameDelay ? ' · one frame of delay' : ''}${LinkControls.describe(c.link)}${source}`;
   }
   /** When a live view's keys come, as its rate line says. */
   liveKeys() {
@@ -757,9 +761,12 @@ export class Panel {
       initialRate: this.initialRate, interventions: this.interventions, requestedKeys: this.requestedKeys, rateChanges: this.rateChanges, log: this.log,
     };
   }
-  /** The metrics worker scored the frame of `tick` (decode-worker.js): note it in the log and the statistics. */
-  scoredMsSsim({ tick, value }) {
-    const entry = this.log.findLast(frame => frame.tick === tick);
+  /**
+   * The metrics worker scored the picture of `pictureTick`, shown at `tick` (decode-worker.js): note it in the log,
+   * by the frame it was coded from, and in the statistics, by the capture on screen.
+   */
+  scoredMsSsim({ tick, pictureTick, value }) {
+    const entry = this.log.findLast(frame => frame.tick === pictureTick);
     if (entry) entry.msSsim = value;
     this.analysis?.scoredMsSsim(tick, value);
   }
@@ -770,12 +777,13 @@ export class Panel {
     if (this.current.source === SOURCES.original) { this.recordOriginal(coded); return; }
     ++this.count;
     if (coded.keyRequested) this.requestedKeys.push(tickAt(coded.timestamp));
+    const bytes = coded.bytes ?? coded.packet.byteLength;
     if (coded.rateApplied) this.rateChanges.push({ tick: tickAt(coded.timestamp), ...coded.rateApplied });
-    this.log.push({ tick: tickAt(coded.timestamp), key: coded.key, repeat: coded.repeat, quantizer: coded.quantizer, bytes: coded.packet.byteLength,
+    this.log.push({ tick: tickAt(coded.timestamp), key: coded.key, repeat: coded.repeat, quantizer: coded.quantizer, bytes,
       packet: coded.packet, encodeMs: coded.encodeMs, decodeMs: coded.decodeMs, psnr: coded.psnr, planes: coded.errorMap?.frame ?? null,
-      colour: coded.colour ?? null });
+      colour: coded.colour ?? null, ...(this.current.oneFrameDelay ? this.sentPlace(coded) : {}) });
     if (this.log.length > DEBUG_LOG_FRAMES) this.log.shift();
-    this.history.push({ bytes: coded.packet.byteLength, encode: coded.encodeMs, decode: coded.decodeMs, decodeStage: coded.decodeStageMs, psnr: coded.psnr, key: coded.key, timestamp: coded.timestamp });
+    this.history.push({ bytes, encode: coded.encodeMs, decode: coded.decodeMs, decodeStage: coded.decodeStageMs, psnr: coded.psnr, key: coded.key, timestamp: coded.timestamp });
     if (this.history.length > HISTORY_FRAMES) this.history.shift();
     // A pre-encoded view downloads its whole stream file instead.
     if (this.current.entry) { this.downloadButton.disabled = false; return; }
@@ -783,9 +791,16 @@ export class Panel {
     // IVF timestamps (and an Annex-B player's last picture) cover the time.
     if (coded.repeat) return;
     if (!this.full && this.bytes + coded.packet.byteLength <= MAX_RECORDING_BYTES) {
-      this.frames.push({ data: coded.packet, timestamp: coded.timestamp }); this.bytes += coded.packet.byteLength;
+      this.frames.push({ data: coded.packet, timestamp: coded.timestamp, order: coded.order }); this.bytes += coded.packet.byteLength;
       this.downloadButton.disabled = false;
     } else this.full = true;
+  }
+  /**
+   * With a frame of delay pictures are sent in another order than shown: a coded frame's
+   * packet's place in the stream and size, and its picture's place among those shown.
+   */
+  sentPlace(coded) {
+    return coded.repeat ? {} : { order: coded.order, unitBytes: coded.packet.byteLength, picture: this.pictures++ };
   }
   /**
    * One source frame an Original view showed: counted, timed (the worker's
@@ -838,6 +853,6 @@ export class Panel {
     }
     if (!this.frames.length) return;
     const { codec, width, height } = this.current;
-    download(streamBlob(codec, width, height, this.frames), `nanocodec-${this.letter.toLowerCase()}-${codec}.${streamExtension(codec)}`);
+    download(streamBlob(codec, width, height, sentStream(this.frames)), `nanocodec-${this.letter.toLowerCase()}-${codec}.${streamExtension(codec)}`);
   }
 }

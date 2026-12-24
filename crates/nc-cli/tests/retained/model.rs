@@ -206,6 +206,7 @@ fn spatial_pool_slots<B: CodecBackend>(
                 spatial.layers,
                 spatial.temporal_layers,
                 spatial.inter_layer,
+                nc_encoder::delays_output(&config.params),
                 layer,
             )
         })

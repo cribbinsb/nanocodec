@@ -37,6 +37,13 @@ pub(crate) unsafe fn mc_fns() -> McFns {
                 average_w32,
                 average_w64,
             ],
+            hevc_average: [
+                hevc_average_w4,
+                hevc_average_w8,
+                hevc_average_w16,
+                hevc_average_w32,
+                hevc_average_w64,
+            ],
             hevc_prep: [
                 hevc_prep_family::<HevcLumaTaps, 8>(),
                 hevc_prep_family::<HevcChromaTaps, 4>(),

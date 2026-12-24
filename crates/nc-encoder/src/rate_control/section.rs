@@ -26,6 +26,7 @@
 
 use crate::layer::LayerPosition;
 use crate::qp_cadence::CadenceRole;
+use crate::rate_control::api::TemporalPattern;
 
 /// Fewest pictures in a section before an unchanged pattern opens the next
 /// one: a flat stream without a cadence has one-picture cycles, and the
@@ -46,6 +47,8 @@ pub(super) struct Shape {
     pub(super) depth_chosen: bool,
     pub(super) base_cadence: f64,
     pub(super) leaf_penalty: f64,
+    /// The B pattern in force, whose pictures' positions are a flat stream's.
+    pub(super) reordered: Option<TemporalPattern>,
 }
 
 /// The structure a picture is planned in: its temporal pattern and the
@@ -60,6 +63,7 @@ pub(super) struct Shape {
 struct Pattern {
     layers: u8,
     period: u8,
+    reordered: Option<TemporalPattern>,
     depth_chosen: bool,
     shape: [u64; 3],
 }
@@ -91,6 +95,7 @@ impl Pattern {
         Self {
             layers,
             period,
+            reordered: shape.reordered,
             depth_chosen: cadence_acts && shape.depth_chosen,
             shape: [value(depth_scale), value(base_cadence), value(leaf_penalty)],
         }

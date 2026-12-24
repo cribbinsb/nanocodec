@@ -184,6 +184,11 @@ param_group! {
             "every Nth frame is a 'base' frame (SVT flat-IPP pseudo-layers): `base_lambda_scale` applies there",
         base_lambda_scale: 1.0, [0.5, 1.0],
             "decision and planner λ multiple on base frames: lower spends more bits on them (finer references for the next frames)",
+        between_lambda_scale: 0.6, [0.25, 4.0],
+            "with `structure.delay_frames`, decision and planner λ multiple on the picture between two anchors, beside its coarser quantizer: lower keeps more of its residual",
+        /// Fewer trials on the picture between (`between_picture.rs`).
+        between_light: 1.0, [0.0, 1.0],
+            "with `structure.delay_frames`, 1 codes the picture between two anchors with a lighter search (no cheap-vector refinement, winner walk or whole-sample probe, bilinear pruning, a higher sub-sample gate, 8x8 only where the motion splits), 0 with the anchors' own: 1 is faster",
         nonbase_min_quantizer: 0.0, [0.0, 1.0],
             "minimum relative quantizer for nonbase.* cheap settings (0 = always allow): below this (high bitrates), non-base frames use base settings",
         refine_cheap_vector: 1.0, [0.0, 1.0],

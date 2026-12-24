@@ -27,7 +27,7 @@ from . import rate_warnings
 from .codecs import Codec
 from .config import Paths
 from .conformance import GateResult, coded_format_from_layer_md5, gate_stream
-from .framestats import UNCODED_FRAME_TYPES
+from .framestats import UNCODED_FRAME_TYPES, picture_index
 from .framepipe import FrameSink, FrameHashSink, PipeOutput, ProcessFailed, ProcessSet, Sha256Sink
 from .metrics import StreamSpec
 from .slots import cpu_slots
@@ -88,7 +88,7 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
               paths: Paths, own_decoder: Path | None = None,
               env: dict[str, str] | None = None, standard: bool = True,
               serial_gate: bool = False, rate_log: Path | None = None,
-              layer_md5: Path | None = None) -> PointResult:
+              layer_md5: Path | None = None, may_lack: int = 0) -> PointResult:
     """Encode, hashing the reconstruction, then gate the stream: every decoder's frames must
     equal it.
 
@@ -96,15 +96,19 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
     encoder's environment (default: inherited). `standard` False leaves the check to
     `own_decoder`. `rate_log` is the encoder's `--rate-log`, if it writes one: its coded
     sizes tell the gate which frames were coded below the stream size (adaptive
-    resolution); `layer_md5` the same from `--layer-md5`.
+    resolution); `layer_md5` the same from `--layer-md5`. The encoder may leave out up to
+    `may_lack` of the frames (a simulated loss takes those that need the lost one).
     """
     recon_hashes, recon_sha = FrameHashSink(), Sha256Sink()
     with cpu_slots(1):
         frames = encode_streamed(command, spec.fmt, [recon_hashes, recon_sha], env=env)
-    if frames != spec.frames:
+    if not spec.frames - may_lack <= frames <= spec.frames:
         raise ProcessFailed(f"encoder reconstructed {frames} frames, expected {spec.frames}")
-    coded = coded_format(rate_log, spec.fmt) or coded_format_from_layer_md5(layer_md5, spec.fmt)
-    gate = gate_stream(bitstream, codec, spec.fmt, spec.frames, paths,
+    # Spatial layers by unit shown: the rate log has them in coding order, in which a
+    # frame of delay puts a unit's sizes beside another's picture.
+    coded = (coded_format_from_layer_md5(layer_md5, spec.fmt) if layer_md5 is not None
+             else coded_format(rate_log, spec.fmt))
+    gate = gate_stream(bitstream, codec, spec.fmt, frames, paths,
                        expected_hashes=recon_hashes.digests, own_decoder=own_decoder,
                        standard=standard, serial=serial_gate,
                        coded_sizes=coded)
@@ -135,13 +139,17 @@ def coded_format(rate_log: Path | None, fmt: YuvFormat) -> SwitchedFormat | None
     """The coded sizes of a stream that codes frames smaller than `fmt`,
     from its `--rate-log` (`width`, `height` columns of the frames in the
     stream: dropped and held frames leave nothing); `None` when every frame
-    has the stream size or there is no log."""
+    has the stream size or there is no log. In display order, as every decoder and the
+    encoder's reconstruction have the pictures; the log is in coding order, which a frame of
+    delay makes another."""
     if rate_log is None or not rate_log.exists():
         return None
     with rate_log.open(newline="") as log:
         rows = [row for row in csv.DictReader(log) if row["type"] not in UNCODED_FRAME_TYPES]
     if not rows or "width" not in rows[0]:
         return None
+    if "picture_ids" in rows[0]:
+        rows.sort(key=picture_index)
     sizes = [(int(row["width"]), int(row["height"])) for row in rows]
     if all(size == (fmt.width, fmt.height) for size in sizes):
         return None

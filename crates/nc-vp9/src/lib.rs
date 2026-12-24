@@ -5,7 +5,7 @@
 //!
 //! The engine plans partitions (64x64 superblocks down to 8x8) and picks
 //! each block's prediction; this crate writes VP9 syntax: the ten intra
-//! modes, single-reference inter prediction, transforms up to 32x32,
+//! modes, inter prediction from one reference or the average of two, transforms up to 32x32,
 //! coefficient tokens and the deblocking filter. See `backend.rs` for the tool set and
 //! `header.rs` for the emitted subset.
 #![forbid(unsafe_code)]
@@ -14,6 +14,8 @@ mod backend;
 pub use backend::Vp9Backend;
 pub mod bool_coder;
 mod decoder;
+mod display_order;
+pub use display_order::shown_packets;
 mod extract;
 pub mod stream;
 pub mod superframe;
@@ -23,8 +25,9 @@ pub use extract::{
     access_unit_layer,
 };
 pub use superframe::{
-    escape_single_frame, filter_superframe_layers, pack_coded_layers, pack_spatial_tu,
-    pack_superframe, parse_uncompressed_header_info, split_superframe, strip_superframe_to_base,
+    escape_single_frame, filter_superframe_layers, filter_superframe_ranges, pack_coded_layers,
+    pack_spatial_tu, pack_superframe, parse_uncompressed_header_info, split_superframe,
+    strip_superframe_to_base,
 };
 
 mod coeff;

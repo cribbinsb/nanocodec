@@ -315,6 +315,7 @@ fn chosen_ids(log: &Log, layers: u8, pictures: usize) -> Vec<u8> {
             TemporalPattern::Flat => &[0],
             TemporalPattern::TwoLayer => &[0, layers - 1],
             TemporalPattern::ThreeLayer => &L1T3_IDS,
+            _ => unreachable!("{pattern:?}: the stream has no delay"),
         };
         ids.extend((0..next - ids.len()).map(|i| pattern_ids[i % pattern_ids.len()]));
     }
@@ -335,16 +336,13 @@ fn the_encoders_choice_named_or_defaulted_codes_the_same_stream() {
 #[test]
 fn a_forced_structure_is_coded_and_decodes_in_every_codec() {
     let params = params(3, true);
-    for (pattern, expected) in [
-        (TemporalPattern::Flat, [0u8; 4]),
-        (TemporalPattern::ThreeLayer, L1T3_IDS),
-        (TemporalPattern::TwoLayer, [0, 2, 0, 2]),
-    ] {
-        let only: &'static [TemporalPattern] = match pattern {
-            TemporalPattern::Flat => &[TemporalPattern::Flat],
-            TemporalPattern::TwoLayer => &[TemporalPattern::TwoLayer],
-            TemporalPattern::ThreeLayer => &[TemporalPattern::ThreeLayer],
-        };
+    let arms: [(&'static [TemporalPattern], [u8; 4]); 3] = [
+        (&[TemporalPattern::Flat], [0; 4]),
+        (&[TemporalPattern::ThreeLayer], L1T3_IDS),
+        (&[TemporalPattern::TwoLayer], [0, 2, 0, 2]),
+    ];
+    for (only, expected) in arms {
+        let pattern = only[0];
         for run in run_each(&params, Policy::Cycle(only)) {
             let want: Vec<u8> = (0..FRAMES).map(|i| expected[i % 4]).collect();
             assert_eq!(run.temporal_ids, want, "{pattern:?}");
@@ -364,6 +362,7 @@ fn check_rows(pattern: TemporalPattern, rows: &[LayerBudget], target_bps: u64) {
         TemporalPattern::Flat => (&[0], &[30.]),
         TemporalPattern::TwoLayer => (&[0, 2], &[15., 30.]),
         TemporalPattern::ThreeLayer => (&[0, 1, 2], &[7.5, 15., 30.]),
+        _ => unreachable!("{pattern:?}: the stream has no delay"),
     };
     assert_eq!(ids, want_ids, "{pattern:?}");
     assert!(

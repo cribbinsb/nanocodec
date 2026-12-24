@@ -7,9 +7,12 @@
 //! single short-term reference picture set, "the picture with POC − 1".
 //! Hierarchical-P structures (`nc_encoder` `structure.rs`) are temporal
 //! sub-layers: one sub-layer per temporal layer (`TemporalId`), one SPS
-//! reference picture set per mini-GOP position, and `TRAIL_N` top-layer
+//! reference picture set per mini-GOP position, and `TSA_N` top-layer
 //! pictures, so sub-bitstream extraction by `TemporalId` (§10) leaves a
-//! conforming stream.
+//! conforming stream and a receiver may switch up at any picture above the base
+//! layer. A stream with a frame of delay (`nc_encoder::delays_output`) signals
+//! one picture of reordering, and its B pictures, `TRAIL_N` or `TSA_N`, predict
+//! from the pictures before and after them.
 
 use nc_common::colour::write_video_signal_type;
 use nc_common::decode::{DecodeError, annex_b_units};
@@ -23,8 +26,17 @@ pub enum NalType {
     TrailN = 0,
     /// Coded slice segment of a trailing, reference picture.
     TrailR = 1,
-    /// Coded slice segment of an IDR picture without leading pictures.
+    /// Coded slice segment of a temporal sub-layer access picture nothing in
+    /// its sub-layer references.
+    TsaN = 2,
+    /// Coded slice segment of a temporal sub-layer access picture that is a
+    /// reference.
+    TsaR = 3,
+    /// Coded slice segment of an IDR picture that may have leading pictures
+    /// (ours has none).
     IdrWRadl = 19,
+    /// Coded slice segment of an IDR picture without leading pictures.
+    IdrNLp = 20,
     /// Coded slice segment of a clean random access picture: an IRAP
     /// picture that keeps the POC count going (see `irap_slice_header`).
     Cra = 21,
@@ -36,6 +48,28 @@ pub enum NalType {
     Pps = 34,
     /// Prefix SEI message.
     PrefixSei = 39,
+}
+
+impl NalType {
+    /// The type of a trailing picture of sub-layer `temporal_id`, a sub-layer
+    /// non-reference picture if `non_reference`.
+    ///
+    /// Above sub-layer 0 it is a TSA picture, the only trailing type
+    /// `sps_temporal_id_nesting_flag` 1 allows there (§7.4.2.2): its reference
+    /// picture set never has a picture of its own sub-layer or a higher one
+    /// (§8.3.2). L1T2's top pictures and those between two others read T0
+    /// pictures; the last of L1T3 reads T0 and the T1 picture of its mini-GOP,
+    /// which reads T0. Only T0 pictures are kept for later mini-GOPs or
+    /// held in the long-term slot.
+    #[must_use]
+    pub fn trailing(temporal_id: u8, non_reference: bool) -> Self {
+        match (temporal_id, non_reference) {
+            (0, true) => Self::TrailN,
+            (0, false) => Self::TrailR,
+            (_, true) => Self::TsaN,
+            (_, false) => Self::TsaR,
+        }
+    }
 }
 
 /// `nal_unit_header()` (HEVC §7.3.1.2): layer 0, `temporal_id`.
@@ -85,6 +119,8 @@ pub enum SliceReferenceSet<'a> {
     Explicit {
         /// (distance, used) pairs.
         entries: &'a [(u32, bool)],
+        /// The same for the pictures that follow (distances ahead).
+        following: &'a [(u32, bool)],
         /// `num_short_term_ref_pic_sets`.
         sps_count: usize,
         /// The long-term pictures, when the SPS has
@@ -216,6 +252,10 @@ impl KeptSlot {
 }
 
 /// Stream-level properties needed by the parameter sets.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent flags of the parameter sets"
+)]
 #[derive(Debug, Clone, Copy)]
 pub struct StreamInfo {
     /// Coded luma width (a multiple of the minimum CU size).
@@ -264,6 +304,10 @@ pub struct StreamInfo {
     /// keeping one carry their own reference picture sets
     /// ([`SliceReferenceSet::Explicit`]).
     pub kept_slot: KeptSlot,
+    /// Pictures may be coded before the one shown just before them
+    /// (`nc_encoder::delays_output`): slices carry their own reference picture
+    /// sets and output lags coding by one picture.
+    pub output_delay: bool,
     /// CUs carry `cu_qp_delta` (`cu_qp_delta_enabled_flag`), one per
     /// CTB-sized quantization group (`diff_cu_qp_delta_depth` 0).
     pub block_qp: bool,
@@ -297,7 +341,15 @@ impl StreamInfo {
         // A long-term or second reference is kept beside the structure's
         // pictures.
         let kept = largest + u32::from(self.kept_slot.is_kept());
-        kept + 1
+        // A B picture has the anchor after it beside the one before.
+        kept + u32::from(self.output_delay) + 1
+    }
+
+    /// Whether inter slices carry their own reference picture sets
+    /// ([`SliceReferenceSet::Explicit`]).
+    #[must_use]
+    pub fn explicit_reference_sets(&self) -> bool {
+        self.kept_slot.is_kept() || self.output_delay
     }
 }
 
@@ -338,8 +390,6 @@ pub fn vps(info: &StreamInfo) -> Vec<u8> {
     w.put_bits(0, 6); // vps_max_layers_minus1
     let sub_layers_minus1 = u32::from(info.temporal_layers - 1);
     w.put_bits(sub_layers_minus1, 3); // vps_max_sub_layers_minus1
-    // Every picture references only lower or equal sub-layers that no
-    // lower-sub-layer picture has superseded, so nesting holds (§7.4.3.1).
     w.put_bit(true); // vps_temporal_id_nesting_flag
     w.put_bits(0xffff, 16); // vps_reserved_0xffff_16bits
     profile_tier_level(&mut w, info.level_idc, sub_layers_minus1);
@@ -401,7 +451,7 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     let sets = info.reference_sets();
     w.put_ue(sets.len() as u32); // num_short_term_ref_pic_sets
     for (index, set) in sets.iter().enumerate() {
-        write_reference_set(&mut w, index, set);
+        write_reference_set(&mut w, index, set, &[]);
     }
     w.put_bit(info.kept_slot.long_term_refs()); // long_term_ref_pics_present_flag
     if info.kept_slot.long_term_refs() {
@@ -434,7 +484,7 @@ fn write_vui(w: &mut BitWriter, signal: StreamSignal, frame_rate: FrameRate) {
     // One clock tick per nominal picture.
     w.put_bits(frame_rate.den, 32); // vui_num_units_in_tick
     w.put_bits(frame_rate.num, 32); // vui_time_scale
-    // POC counts frames (no reordering), so at a constant rate it is
+    // POC counts frames in display order, so at a constant rate it is
     // proportional to output time, one tick per POC step.
     let proportional = signal.timing == TimingSignal::Constant;
     w.put_bit(proportional); // vui_poc_proportional_to_timing_flag
@@ -558,7 +608,7 @@ pub fn irap_slice_header(
     if let Some(cra) = cra {
         w.put_bits(cra.lsb, cra.lsb_bits); // slice_pic_order_cnt_lsb
         w.put_bit(false); // short_term_ref_pic_set_sps_flag
-        write_reference_set(w, cra.sps_sets, &[]); // st_ref_pic_set(): empty
+        write_reference_set(w, cra.sps_sets, &[], &[]); // st_ref_pic_set(): empty
         if cra.long_term_refs {
             w.put_ue(0); // num_long_term_pics
         }
@@ -629,18 +679,26 @@ impl SliceDeblocking {
     }
 }
 
-/// `st_ref_pic_set(index)` (§7.3.7): negative pictures only, explicit.
-fn write_reference_set(w: &mut BitWriter, index: usize, set: &[(u32, bool)]) {
+/// `st_ref_pic_set(index)` (§7.3.7), explicit: the pictures before the
+/// current one and those `following` it, each nearest first.
+fn write_reference_set(
+    w: &mut BitWriter,
+    index: usize,
+    set: &[(u32, bool)],
+    following: &[(u32, bool)],
+) {
     if index != 0 {
         w.put_bit(false); // inter_ref_pic_set_prediction_flag
     }
     w.put_ue(set.len() as u32); // num_negative_pics
-    w.put_ue(0); // num_positive_pics
-    let mut previous = 0;
-    for &(distance, used) in set {
-        w.put_ue(distance - previous - 1); // delta_poc_s0_minus1
-        w.put_bit(used); // used_by_curr_pic_s0_flag
-        previous = distance;
+    w.put_ue(following.len() as u32); // num_positive_pics
+    for side in [set, following] {
+        let mut previous = 0;
+        for &(distance, used) in side {
+            w.put_ue(distance - previous - 1); // delta_poc_s0_minus1, delta_poc_s1_minus1
+            w.put_bit(used); // used_by_curr_pic_s0_flag, used_by_curr_pic_s1_flag
+            previous = distance;
+        }
     }
 }
 
@@ -650,8 +708,19 @@ pub fn reference_set_index_bits(sets: usize) -> u32 {
     sets.next_power_of_two().trailing_zeros()
 }
 
-/// `slice_segment_header()` of the single P slice, or with `bi` the single
-/// generalised B slice (both lists the same past pictures), of a trailing
+/// An inter slice's type and how its list 1 relates to list 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterLists {
+    /// A P slice.
+    L0,
+    /// A generalised B slice: both lists the same past pictures.
+    Same,
+    /// A B slice between its two references: list 1 the following picture
+    /// alone, which is also the collocated one.
+    Between,
+}
+
+/// `slice_segment_header()` of the single P or B slice (`lists`) of a trailing
 /// picture with POC LSBs `poc_lsb`, predicted through `references`.
 pub fn inter_slice_header(
     w: &mut BitWriter,
@@ -659,10 +728,11 @@ pub fn inter_slice_header(
     references: SliceReferenceSet<'_>,
     qp: SliceQp,
     sao: (bool, bool),
-    (temporal_mvp, bi): (bool, bool),
+    (temporal_mvp, lists): (bool, InterLists),
     (references_active, merge_candidates): (usize, usize),
     deblocking: SliceDeblocking,
 ) {
+    let bi = lists != InterLists::L0;
     w.put_bit(true); // first_slice_segment_in_pic_flag
     w.put_ue(0); // slice_pic_parameter_set_id
     w.put_ue(if bi { SLICE_TYPE_B } else { SLICE_TYPE_P }); // slice_type
@@ -675,12 +745,13 @@ pub fn inter_slice_header(
         }
         SliceReferenceSet::Explicit {
             entries,
+            following,
             sps_count,
             long_term,
         } => {
             w.put_bit(false); // short_term_ref_pic_set_sps_flag
             // st_ref_pic_set(num_short_term_ref_pic_sets) (§7.3.7).
-            write_reference_set(w, sps_count, entries);
+            write_reference_set(w, sps_count, entries, following);
             if let Some(long_term) = long_term {
                 // num_long_term_sps is absent (num_long_term_ref_pics_sps 0).
                 w.put_ue(long_term.len() as u32); // num_long_term_pics
@@ -699,24 +770,26 @@ pub fn inter_slice_header(
     w.put_bit(two_references);
     if two_references {
         w.put_ue(references_active as u32 - 1); // num_ref_idx_l0_active_minus1
-        if bi {
-            // List 1 holds the same pictures (generalised B).
-            w.put_ue(references_active as u32 - 1); // num_ref_idx_l1_active_minus1
+        // num_ref_idx_l1_active_minus1
+        match lists {
+            InterLists::L0 => {}
+            InterLists::Same => w.put_ue(references_active as u32 - 1),
+            InterLists::Between => w.put_ue(0),
         }
     }
     // No ref_pic_lists_modification (`lists_modification_present_flag` 0):
-    // list 1 is initialised as list 0, every reference preceding the
-    // picture (§8.3.4).
+    // list 1 is initialised as list 0 where every reference precedes the
+    // picture, and with the following picture first otherwise (§8.3.4).
     if bi {
         w.put_bit(false); // mvd_l1_zero_flag: list 1's differences are coded
     }
     if temporal_mvp {
         if bi {
-            w.put_bit(true); // collocated_from_l0_flag
+            w.put_bit(lists == InterLists::Same); // collocated_from_l0_flag
         }
-        if two_references {
+        if two_references && lists != InterLists::Between {
             // collocated_ref_idx (from list 0): the first reference. With
-            // one reference it is inferred 0 and not coded.
+            // one reference in the list it is inferred 0 and not coded.
             w.put_ue(0);
         }
     }
@@ -735,12 +808,12 @@ const SLICE_TYPE_P: u32 = 1;
 const SLICE_TYPE_I: u32 = 2;
 
 /// DPB sizing of every sub-layer: the current picture and the largest
-/// reference set (all sub-layers alike: an upper bound for each), no
-/// reordering.
+/// reference set (all sub-layers alike: an upper bound for each), and no
+/// reordering but the B patterns' one picture.
 fn write_dpb_sizes(w: &mut BitWriter, info: &StreamInfo) {
     for _ in 0..info.temporal_layers {
         w.put_ue(info.dpb_pictures() - 1); // max_dec_pic_buffering_minus1
-        w.put_ue(0); // max_num_reorder_pics
+        w.put_ue(u32::from(info.output_delay)); // max_num_reorder_pics
         w.put_ue(0); // max_latency_increase_plus1
     }
 }
@@ -763,7 +836,9 @@ mod tests {
     fn nal_header_bytes() {
         assert_eq!(nal_header(NalType::Vps, 0), [0x40, 0x01]);
         assert_eq!(nal_header(NalType::IdrWRadl, 0), [0x26, 0x01]);
-        assert_eq!(nal_header(NalType::TrailN, 2), [0x00, 0x03]);
+        assert_eq!(nal_header(NalType::trailing(0, false), 0), [0x02, 0x01]);
+        assert_eq!(nal_header(NalType::trailing(1, false), 1), [0x06, 0x02]);
+        assert_eq!(nal_header(NalType::trailing(2, true), 2), [0x04, 0x03]);
     }
 
     #[test]

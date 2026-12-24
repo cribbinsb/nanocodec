@@ -16,6 +16,9 @@
 //!   the acknowledged LTR (if it is older than the loss) and refreshes the
 //!   short-term slot; without one the encoder codes a key frame.
 //!
+//! With a frame of delay (`delay.rs` "Losses") a recovery frame is always coded in
+//! order, and the picture between two anchors is neither marked nor a recovery.
+//!
 //! With temporal layers only base-layer (T0) frames are marked, so every
 //! sub-stream a receiver may keep holds the LTR, and a recovery frame
 //! restarts the layer pattern as a T0 frame refreshing every short-term
@@ -26,14 +29,30 @@
 use nc_analysis::link::{ReferenceLink, SlotMask};
 
 use crate::config::EncoderConfig;
+use crate::delay::delays_output;
 use crate::params::LtrParams;
-use crate::structure::{FrameReferences, longest_reference_distance, reference_slots};
+use crate::rate_control::api::TemporalPattern;
+use crate::structure::{
+    FrameReferences, STRUCTURE_SLOTS, longest_reference_distance, reference_slots,
+};
 
 /// The reference slot holding the long-term reference in a structure of
 /// `temporal_layers` layers: the first one its pattern does not use.
 #[must_use]
 pub fn long_term_slot(temporal_layers: u8) -> usize {
     reference_slots(temporal_layers)
+}
+
+/// [`long_term_slot`] of the stream `config` describes: after both
+/// structure slots in a stream with a frame of delay, whose B patterns use
+/// them (`delay.rs`).
+#[must_use]
+pub fn configured_long_term_slot(config: &EncoderConfig) -> usize {
+    if delays_output(&config.params) {
+        STRUCTURE_SLOTS
+    } else {
+        long_term_slot(config.temporal_layers)
+    }
 }
 
 /// Oldest frame any reference may name, in frames. Codecs size their
@@ -68,7 +87,12 @@ pub fn long_term_requested(config: &EncoderConfig) -> bool {
 /// size that syntax to it (AV1 `delta_frame_id_length`, nc-av1 `obu.rs`).
 #[must_use]
 pub fn reference_reach(config: &EncoderConfig) -> u64 {
-    let short_term = longest_reference_distance(config.temporal_layers);
+    let in_order = longest_reference_distance(config.temporal_layers);
+    let short_term = if delays_output(&config.params) {
+        in_order.max(u64::from(TemporalPattern::LayeredPairs.period()))
+    } else {
+        in_order
+    };
     if long_term_requested(config) {
         short_term.max(long_term_age_limit(config.intra_period) - 1)
     } else {
@@ -107,6 +131,9 @@ pub(crate) struct LongTermReference {
     last_mark: u64,
     /// The earliest lost frame reported and not yet recovered.
     lost: Option<u64>,
+    /// Frames ahead that a mark must look so that no frame before the next one that
+    /// can be marked finds the LTR too old.
+    base_step: u64,
 }
 
 impl LongTermReference {
@@ -121,6 +148,16 @@ impl LongTermReference {
             acknowledged: false,
             last_mark: 0,
             lost: None,
+            base_step: 1,
+        }
+    }
+
+    /// With a frame of delay: base-layer frames are up to `step` apart, and
+    /// those between them name the LTR too.
+    pub fn with_base_step(self, step: u32) -> Self {
+        Self {
+            base_step: u64::from(step),
+            ..self
         }
     }
 
@@ -146,9 +183,11 @@ impl LongTermReference {
     /// (only those are marked); `Mark` and `Recover` must be followed by
     /// [`LongTermReference::coded`] once the frame is coded.
     pub fn action(&self, index: u64, base: bool) -> LtrAction {
+        // With a frame of delay the picture held may be shown after this one.
+        let age = |held: u64| index.saturating_sub(held);
         match (self.lost, self.held) {
             (Some(lost), Some(held))
-                if self.acknowledged && held < lost && index - held < self.age_limit =>
+                if self.acknowledged && held < lost && age(held) < self.age_limit =>
             {
                 LtrAction::Recover
             }
@@ -160,7 +199,7 @@ impl LongTermReference {
                 // old is replaced, acknowledged or not.
                 let too_old = self
                     .held
-                    .is_some_and(|held| index - held + 1 >= self.age_limit);
+                    .is_some_and(|held| age(held) + self.base_step >= self.age_limit);
                 if (due && (self.held.is_none() || self.acknowledged)) || too_old {
                     LtrAction::Mark
                 } else {

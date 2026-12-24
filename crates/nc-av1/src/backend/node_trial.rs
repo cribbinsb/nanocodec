@@ -53,7 +53,7 @@ use nc_encoder::{Block, CodecBackend, NodeTrialSummary};
 
 use super::Av1Backend;
 use super::delta_q::DeltaQ;
-use super::{CurrentBlock, MI_LOG2};
+use super::{BlockLists, MI_LOG2};
 use crate::cdf::CdfState;
 use crate::modeinfo::SavedCells;
 use crate::range_coder::SymbolTail;
@@ -75,7 +75,7 @@ struct Snapshot {
     mark: usize,
     /// The symbols the trial logged (a snapshot taken after it only).
     symbols: SymbolTail,
-    current: Option<CurrentBlock>,
+    lists: BlockLists,
     kept_leaf: Option<super::KeptCoding>,
     /// The block `last_block_skipped` reads.
     last_coded: Option<(usize, usize)>,
@@ -185,7 +185,7 @@ impl Av1Backend {
         snapshot.cdef_slot = self.grids.cdef_slots[self.cdef_slot_index(block)];
         self.segments.save_rect(block, &mut snapshot.segment_ids);
         snapshot.delta_q.clone_from(&self.delta_q);
-        snapshot.current = self.current;
+        snapshot.lists = self.lists;
         snapshot.kept_leaf = self.kept_leaf;
         snapshot.last_coded = self.last_coded;
         snapshot.block = Some(*block);
@@ -221,7 +221,7 @@ impl Av1Backend {
         self.segments.restore_rect(&block, &snapshot.segment_ids);
         self.delta_q.clone_from(&snapshot.delta_q);
         self.writer.restore_after(snapshot.mark, &snapshot.symbols);
-        self.current = snapshot.current;
+        self.lists = snapshot.lists;
         self.kept_leaf = snapshot.kept_leaf;
         self.last_coded = snapshot.last_coded;
         self.drop_block_caches();
@@ -234,6 +234,7 @@ impl Av1Backend {
     /// fixed reference, whatever was coded around it.)
     fn drop_block_caches(&mut self) {
         self.scratch.cached_luma = None;
+        self.scratch.cached_pair = None;
         self.scratch.cached_intra = None;
         self.scratch.tree_trial = None;
         self.scratch.key_tx_ranking = None;

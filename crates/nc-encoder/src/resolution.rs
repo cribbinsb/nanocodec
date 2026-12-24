@@ -158,9 +158,8 @@ impl ResolutionPolicy {
     }
 
     /// After an inter frame whose rate-control level plans a quantizer step
-    /// `step_ratio` times the codec's largest: the size the next frame
-    /// should be coded at, when it changes.
-    pub(crate) fn observe(&mut self, step_ratio: f64) -> Option<CodedScale> {
+    /// `step_ratio` times the codec's largest.
+    pub(crate) fn observe(&mut self, step_ratio: f64) {
         let sample = step_ratio.max(f64::MIN_POSITIVE).det_log2();
         let average = self
             .average
@@ -173,6 +172,12 @@ impl ResolutionPolicy {
             self.evidence = None;
             self.samples = 0;
         }
+    }
+
+    /// The size the next frame should be coded at, when it changes: asked
+    /// where the size can change, which it then has to.
+    pub(crate) fn switch(&mut self) -> Option<CodedScale> {
+        let average = self.average?;
         if self.frames < self.hold_frames {
             return None;
         }
@@ -256,14 +261,15 @@ mod tests {
         if p.wants_evidence() {
             p.add_evidence(evidence);
         }
-        p.observe(step_ratio)
+        p.observe(step_ratio);
+        p.switch()
     }
 
     #[test]
     fn switches_down_past_the_ceiling_after_the_dwell_and_back_up() {
         let mut p = policy(1.0);
         // Below the ceiling: never switches, and measures nothing.
-        assert!((0..100).all(|_| !p.wants_evidence() && p.observe(0.8).is_none()));
+        assert!((0..100).all(|_| !p.wants_evidence() && frame(&mut p, 0.8, HALF_WINS).is_none()));
         // Far past it, on content the half size wins: switches once the
         // average crosses and the evidence has settled, not on one frame.
         assert_eq!(frame(&mut p, 4.0, HALF_WINS), None);
@@ -272,6 +278,20 @@ mod tests {
         // At half size the level falls; it must stay for the dwell time.
         let up = (0..200).position(|_| frame(&mut p, 0.2, HALF_WINS) == Some(CodedScale::Full));
         assert!(up.is_some_and(|frames| frames + 1 >= 30));
+    }
+
+    #[test]
+    fn keeps_its_size_until_it_is_asked_to_switch() {
+        let mut p = policy(1.0);
+        for _ in 0..100 {
+            if p.wants_evidence() {
+                p.add_evidence(HALF_WINS);
+            }
+            p.observe(4.0);
+            assert_eq!(p.scale, CodedScale::Full);
+        }
+        assert_eq!(p.switch(), Some(CodedScale::Half));
+        assert_eq!(p.switch(), None);
     }
 
     #[test]

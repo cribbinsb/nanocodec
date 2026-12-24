@@ -6,18 +6,18 @@ use super::delta_q::DeltaQ;
 use super::leaf_choices::{Av1LeafChoices, LeafChoiceSlots};
 use super::loop_filters::{CdefFrameChoice, CdefMemory, RestorationState, cdef_slots};
 use super::mode_syntax::{
-    InterMode, PartitionSymbol, SINGLE_REF_SYMBOLS_FOR_LAST, comp_ref_bits,
-    compound_inter_mode_bits, inter_mode_bits, inter_mode_for, intra_inter_context,
-    shape_partition, size_group, uv_mode_alphabet,
+    InterMode, PartitionSymbol, SINGLE_REF_SYMBOLS_FOR_LAST, inter_mode_bits, inter_mode_for,
+    intra_inter_context, shape_partition, size_group, uv_mode_alphabet,
 };
-use super::prediction::{CachedLuma, CodedPrediction, CompoundPrediction, WarpedPrediction};
+use super::prediction::{CodedPrediction, CompoundPrediction, WarpedPrediction};
 use super::quantizer::{frame_qm_levels, policy_chroma_delta};
 use super::references::{BackendSpatial, LayerGrids};
 use super::residual::CoeffContexts;
 use super::segments::SegmentCoding;
 use super::stress::RandomSyntax;
+use super::temporal_motion::TemporalMotion;
 use super::{
-    AC_Q_PER_SAMPLE_STEP, AV1_LOOP_FILTER_REACH, Alternate, Av1Backend, BlockSettings,
+    AC_Q_PER_SAMPLE_STEP, AV1_LOOP_FILTER_REACH, Alternate, Av1Backend, BlockLists, BlockSettings,
     DEFAULT_PARAMS, FRAME_PARAMS, FULL_SPECTRUM_LOG2, MAX_NEAR_INDEX, MIN_BLOCK_LOG2,
     MIN_RECT_NODE_LOG2, MV_EIGHTHS_LOG2, QINDEX_MAX, QuantizerMode, SEGMENT_QP_LOG2,
     SUPERBLOCK_LOG2, SUPERBLOCK_PARAMS, Scratch, TxMode, check_one_tile, check_stream,
@@ -27,27 +27,23 @@ use super::{
 use crate::backend::Av1Params;
 use crate::cdef::CdefStrengthSets;
 use crate::cdef_map::CdefScratch;
-use crate::cdf::{CdfContext, ResetCounters};
+use crate::cdf::CdfContext;
+use crate::display_order::OrderHints;
 use crate::grain::{GrainParams, GrainState};
 use crate::intra::filter_intra_size_context;
 use crate::loopfilter::LoopFilterParams;
 use crate::modeinfo::{MI_LOG2, MV_UPP, ModeInfoGrid};
-use crate::mvref::find_compound_mv_stack;
-use crate::obu::{
-    FrameHeader, FrameIds, FrameKind, IntraRefresh, LevelBasis, ObuType, RestorationTool,
-    SequenceTools, SlotUse, encoder_info_metadata, sequence_header, write_obu,
-};
+use crate::obu::{FrameKind, encoder_info_metadata};
 use crate::predict::IntraMode;
 use crate::quant::QuantSteps;
 use crate::range_coder::SymbolWriter;
 use crate::reference_store::{HeldReference, ReferenceStore, hold_engine_pictures};
-use crate::restoration::FrameRestoration;
 use crate::segment_id::MAX_SEGMENTS;
 use crate::superres::{Superres, downscaled_width};
 use crate::tables::{AC_QLOOKUP, DC_PRED, Partition, UV_DC_PRED, coeff_cdf_q_ctx};
 use crate::tx_partition::TxfmContexts;
 use crate::{loopfilter, mvcoding};
-use nc_common::{BitWriter, Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Av1TxType, CdefSource, Dsp};
 use nc_encoder::on_in_any_frame;
 use nc_encoder::symbol_cost::symbol_bits;
@@ -273,6 +269,16 @@ impl CodecBackend for Av1Backend {
     /// frame references a higher layer.
     const SECOND_REFERENCE_WITH_LAYERS: bool = true;
 
+    /// The anchor is hidden, then shown by a frame header alone (`display_order.rs`).
+    const OUTPUT_DELAY: nc_encoder::Support = nc_encoder::Support::Provided;
+    /// A temporal unit holds one temporal id (§7.5), and the hidden anchor
+    /// shares the unit of the picture between that predicts from it.
+    const REORDERED_LAYERS: bool = false;
+    const STAND_IN_REPEATS_ANCHOR: bool = false;
+
+    const SPLIT_PAIR: Option<nc_encoder::PairSplitter> =
+        Some(|pair| crate::temporal_units(pair).collect());
+    const PAIR_SKIP: nc_encoder::Support = nc_encoder::Support::Unsupported("not implemented");
     /// Inter frames load the CDFs of the slot `primary_ref_frame` names
     /// (§5.9.2, `load_cdfs`) and every refreshed slot saves the frame's
     /// (§7.20): the chain's slot is one more `ref_frame_idx` entry
@@ -344,6 +350,8 @@ impl CodecBackend for Av1Backend {
             slot_cdfs: std::array::from_fn(|_| None),
             references: FrameReferences::FLAT,
             frame_ids: configured_frame_ids(&params, config),
+            order: nc_encoder::delays_output(&config.params).then(OrderHints::default),
+            temporal_motion: TemporalMotion::for_stream(config),
             temporal_layers: config.temporal_layers,
             signal: config.signal,
             frame_rate: config.frame_rate,
@@ -375,7 +383,7 @@ impl CodecBackend for Av1Backend {
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
             chroma_error_ratio: None,
             kind: FrameKind::Key,
-            current: None,
+            lists: BlockLists::default(),
             writer: SymbolWriter::new(),
             dsp,
             scratch: Scratch::new(),
@@ -384,7 +392,7 @@ impl CodecBackend for Av1Backend {
             encoder_info: None,
             max_bitrate_bps: None,
             kept_leaf: None,
-            refresh: None,
+            refresh: super::RefreshPart::default(),
             shave_min_zero_run: params.shave_min_zero_run.round() as usize,
             chroma_skip_sad_num: params.chroma_skip_sad_num.round() as u32,
             params,
@@ -576,6 +584,7 @@ impl CodecBackend for Av1Backend {
             current_layer: SpatialLayerFrame {
                 spatial_id: top_id,
                 temporal_id: 0,
+                display_index: 0,
                 width: spatial.full_size.0,
                 height: spatial.full_size.1,
                 key_unit: true,
@@ -646,16 +655,19 @@ impl CodecBackend for Av1Backend {
         prediction: &[u8],
         stats: nc_dsp::Variance,
     ) {
-        let area = block.size() * block.size();
-        let secondary_ref = self.is_secondary();
-        self.scratch.luma_prediction[..area].copy_from_slice(prediction);
-        self.scratch.cached_luma = Some(CachedLuma {
-            block: *block,
-            mv: to_av1_mv(mv),
-            filter,
-            secondary_ref,
-            stats,
-        });
+        self.keep_exact_luma(block, mv, filter, (prediction, stats));
+    }
+
+    fn cache_pair_luma(
+        &mut self,
+        block: &Block,
+        first_mv: Mv,
+        second: ReferenceChoice,
+        prediction: &[u8],
+    ) {
+        if let ReferenceChoice::Compound { secondary_mv } = second {
+            self.keep_pair_luma(block, (first_mv, secondary_mv), prediction);
+        }
     }
 
     const REUSE_PLANNED_LUMA_STATS: bool = true;
@@ -901,14 +913,11 @@ impl CodecBackend for Av1Backend {
                     return f32::INFINITY;
                 };
                 let secondary_ref = self.is_secondary();
+                let list = &self.lists.single[usize::from(secondary_ref)];
                 // Mode decision prices every candidate vector of the block
                 // [`Self::stack_for`] cached: read the cache in place (a
                 // copy of it cost more than the pricing).
-                if let Some(c) = self
-                    .current
-                    .as_ref()
-                    .filter(|c| c.block == *block && c.secondary_ref == secondary_ref)
-                {
+                if let Some(c) = list.as_ref().filter(|c| c.block == *block) {
                     return match inter_mode_for(&c.stack, mv) {
                         InterMode::Nearest => c.nearest_total,
                         InterMode::Global => c.global_total,
@@ -933,18 +942,11 @@ impl CodecBackend for Av1Backend {
     }
 
     fn compound_mode_bits(&mut self, block: &Block, primary_mv: Mv, secondary_mv: Mv) -> f32 {
-        let (above, left) = self.neighbours(block);
-        let stack =
-            find_compound_mv_stack(&self.grids.mode_info, block.x, block.y, block.log2_size());
-        let (Some(primary), Some(secondary)) =
-            (valid_av1_mv(primary_mv), valid_av1_mv(secondary_mv))
-        else {
-            return f32::INFINITY;
-        };
-        let mvs = [primary, secondary];
-        self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
-            + comp_ref_bits(&self.cdfs, above, left)
-            + compound_inter_mode_bits(&self.cdfs, &stack, mvs)
+        self.pair_bits(block, (primary_mv, secondary_mv))
+    }
+
+    fn pair_merge_candidates(&mut self, block: &Block, out: &mut Vec<(Mv, ReferenceChoice)>) {
+        self.listed_pairs(block, out);
     }
 
     fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
@@ -956,13 +958,15 @@ impl CodecBackend for Av1Backend {
             first_key_refine,
             noise_sigma,
             refresh,
+            beside_refresh,
             chroma_error_ratio,
         } = context;
         self.psy_rd = *psy_rd;
         self.filter_effort = *filter_effort;
         self.first_key_refine = *first_key_refine;
         self.noise_sigma = *noise_sigma;
-        self.refresh.clone_from(refresh);
+        self.refresh.window.clone_from(refresh);
+        self.refresh.beside = *beside_refresh;
         self.chroma_error_ratio = *chroma_error_ratio;
     }
 
@@ -1049,6 +1053,7 @@ impl CodecBackend for Av1Backend {
         self.lambda_scale = plan.lambda_scale;
         self.active_ref = ReferenceChoice::Primary;
         // The engine uses one immutable reference throughout this frame.
+        self.scratch.cached_pair = None;
         self.scratch.cached_luma = None;
         self.scratch.planned_luma = None;
         self.scratch.key_tx_ranking = None;
@@ -1067,6 +1072,7 @@ impl CodecBackend for Av1Backend {
         let fixed_key = self.kind == FrameKind::Key && self.quantizer_mode == QuantizerMode::Fixed;
         self.frame_q_idx = self.frame_qindex(fixed_key);
         self.references = plan.references;
+        self.start_order(plan.index);
         // Either reference may be held: after a size switch the primary is
         // the new size while the second reference (`LAST2_FRAME`, the
         // long-term slot) can still be a picture coded before it, which
@@ -1104,13 +1110,10 @@ impl CodecBackend for Av1Backend {
                 nc_dsp::Av1DenseLevels::for_dsp(&self.dsp),
             );
         } else {
-            // `load_cdfs(ref_frame_idx[primary_ref_frame])` (§5.9.2): the
-            // context chain's slot, else the primary reference's.
-            let slot = plan
-                .references
-                .context
-                .load
-                .map_or(plan.references.reference.slot, |link| link.slot);
+            // `load_cdfs(ref_frame_idx[primary_ref_frame])` (§5.9.2).
+            let slot = self
+                .context_slot()
+                .unwrap_or(plan.references.reference.slot);
             let saved = self.slot_cdfs[slot]
                 .as_deref()
                 .expect("inter frames follow a key frame");
@@ -1126,7 +1129,7 @@ impl CodecBackend for Av1Backend {
         self.grids
             .cdef_map
             .start_frame(self.grids.mode_info.mi_cols, self.grids.mode_info.mi_rows);
-        self.current = None;
+        self.lists = BlockLists::default();
         for above in &mut self.grids.contexts.above {
             above.fill(0);
         }
@@ -1155,6 +1158,7 @@ impl CodecBackend for Av1Backend {
                 left.fill(0);
             }
             self.grids.txfm.start_sb_row();
+            self.project_superblock_row(mi_row);
         }
     }
 
@@ -1325,166 +1329,24 @@ impl CodecBackend for Av1Backend {
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
-        let refs = self.references;
-        let intra_refresh = if self
-            .spatial
-            .as_ref()
-            .is_some_and(|sp| sp.current_layer.intra_only)
-        {
-            IntraRefresh::SelectedSlots
-        } else {
-            IntraRefresh::AllSlots
-        };
-        let tile = self.writer.finish_frame();
-        let mut frame = BitWriter::new();
-        FrameHeader {
-            kind: self.kind,
-            intra_refresh,
-            width: self.grids.width,
-            height: self.grids.height,
-            base_q_idx: self.frame_q_idx,
-            chroma_delta_q: self.chroma_delta_q(),
-            qm: self.frame_qm,
-            delta_q_present: self.delta_q.present(),
-            delta_q_res: self.delta_q.res(),
-            segmentation: self.segments.header(),
-            loop_filter: self.loop_filter,
-            tx_mode_select: self.tx_mode == TxMode::Select,
-            disable_cdf_update: !self.adapts_cdfs(),
-            past_independent: self.past_independent(),
-            warped_motion: self.local_warp.sequence.then_some(self.local_warp.frame),
-            reference_select: self.frame_reference_select(),
-            filter_switchable: self.switchable_filters.is_some(),
-            cdef: self.cdef,
-            restoration: self.restoration.sequence.then(|| {
-                self.restoration
-                    .chosen
-                    .as_ref()
-                    .map(FrameRestoration::params)
-                    .unwrap_or_default()
-            }),
-            references: SlotUse {
-                reference: refs.reference.slot as u8,
-                secondary: refs.secondary.map(|s| s.slot as u8),
-                // The context chain's save slot is refreshed too: §7.20
-                // stores the CDFs with the frame (`coded_refresh`).
-                refresh: refs.coded_refresh().0,
-                context: refs.context.load.map(|link| link.slot as u8),
-            },
-            film_grain: self.grain.as_ref().map(GrainState::syntax),
-            superres_denom: self.superres.as_ref().map(Superres::denom),
-            size: self.frame_size_syntax(),
-            frame_id: self.frame_ids.as_ref().map(|ids| {
-                ids.syntax(
-                    self.kind,
-                    refs.reference.slot,
-                    refs.secondary.map(|s| s.slot),
-                    refs.context.load.map(|link| link.slot),
-                )
-            }),
-        }
-        .write(&mut frame);
-        // tile_group_obu() with one tile: no tile_start_and_end_present_flag,
-        // and the last tile carries no size field (AV1 §5.11.1).
-        frame.put_bytes(&tile);
-        let frame_bytes = frame.into_bytes();
-        if self.spatial.is_some() {
-            return self.write_spatial_unit(&frame_bytes);
-        }
+        self.finish_picture()
+    }
 
-        let mut unit = Vec::with_capacity(tile.len() + 64);
-        write_obu(&mut unit, ObuType::TemporalDelimiter, None, &[]);
-        if self.kind == FrameKind::Key {
-            write_obu(
-                &mut unit,
-                ObuType::SequenceHeader,
-                None,
-                &sequence_header(
-                    self.stream_size,
-                    self.temporal_layers,
-                    self.signal,
-                    self.frame_rate,
-                    SequenceTools {
-                        filter_intra: self.filter_intra_enabled(),
-                        film_grain: self.grain.is_some(),
-                        superres: self.superres.is_some(),
-                        restoration: if self.restoration.sequence {
-                            RestorationTool::Enabled
-                        } else {
-                            RestorationTool::Disabled
-                        },
-                        frame_ids: self.frame_ids.as_ref().map(FrameIds::lengths),
-                        warped_motion: self.local_warp.sequence,
-                    },
-                    LevelBasis {
-                        fixed_base_q_idx: (self.quantizer_mode == QuantizerMode::Fixed)
-                            .then_some(self.base_q_idx),
-                        random_decisions: self.random.is_some(),
-                        max_bitrate_bps: self.max_bitrate_bps,
-                    },
-                ),
-            );
-            self.write_encoder_info(&mut unit);
-        }
-        let temporal_id = (self.temporal_layers > 1).then_some(refs.position.layer);
-        write_obu(&mut unit, ObuType::Frame, temporal_id, &frame_bytes);
-        unit
+    /// The temporal delimiter (AV1 §5.6): an OBU header with a size field, 0.
+    const SPATIAL_FRAMING: nc_encoder::SpatialFraming = nc_encoder::SpatialFraming {
+        start: &[0x12, 0],
+        ..nc_encoder::SpatialFraming::NONE
+    };
+
+    fn show_hidden_layer(&mut self) -> Vec<u8> {
+        self.show_anchor()
+    }
+
+    fn drop_between(&mut self) -> Vec<u8> {
+        self.show_anchor()
     }
 
     fn commit_frame(&mut self) {
-        self.cdef_outcome.commit();
-        // A key unit carried the message (`write_encoder_info`): a re-coded
-        // key writes it again, only a committed one counts.
-        if self.kind == FrameKind::Key {
-            self.encoder_info = None;
-        }
-        let intra_only = self
-            .spatial
-            .as_ref()
-            .is_some_and(|sp| sp.current_layer.intra_only);
-        let refresh_all = self.kind == FrameKind::Key && !intra_only;
-        // The refreshed slots now hold this frame's final CDFs (AV1 §7.20);
-        // key frames refresh every slot, whereas intra-only frames refresh
-        // only their explicit mask.
-        // A frame nothing refreshes from (an unreferenced upper-layer frame)
-        // saves none: the copy of the 35 KiB set was made and dropped (0.18 %
-        // of AV1 veryfast's P-frame instructions with its three layers, x86
-        // callgrind 2026-11-25; streams identical).
-        let refreshed = self.references.coded_refresh();
-        if refresh_all || !refreshed.is_empty() {
-            let saved = Rc::new(self.cdfs.saved());
-            for (slot, cdfs) in self.slot_cdfs.iter_mut().enumerate() {
-                if refresh_all || refreshed.contains(slot) {
-                    *cdfs = Some(Rc::clone(&saved));
-                }
-            }
-        }
-        std::mem::swap(
-            &mut self.grids.cdef_memory,
-            &mut self.grids.committed_cdef_memory,
-        );
-        if let Some(sp) = &mut self.spatial {
-            let size = (self.grids.width, self.grids.height);
-            let layer_id = sp.current_layer.spatial_id;
-            for slot in 0..MAX_REFERENCE_SLOTS {
-                if refresh_all || self.references.refresh.contains(slot) {
-                    sp.slot_size[slot] = Some((size, size));
-                    sp.slot_layer[slot] = Some(layer_id);
-                }
-            }
-            self.grids.committed_kind = self.kind;
-            return;
-        }
-        if let Some(grain) = &mut self.grain {
-            let (key, refresh) = (self.kind == FrameKind::Key, refreshed);
-            grain.commit(|slot| key || refresh.contains(slot));
-        }
-        let upscaled = self.superres.as_mut().map(Superres::commit);
-        self.store
-            .commit(self.kind == FrameKind::Key, refreshed, upscaled.as_ref());
-        if let Some(ids) = &mut self.frame_ids {
-            ids.commit(self.kind == FrameKind::Key, refreshed);
-        }
-        self.grids.committed_kind = self.kind;
+        self.keep_picture();
     }
 }

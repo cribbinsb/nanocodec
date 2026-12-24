@@ -15,7 +15,9 @@
 //! - `backend`: block and frame syntax, reconstruction — [`Av1Backend`];
 //! - `obu`: OBU framing (temporal-layer extensions), sequence header
 //!   (operating points) and frame headers (reference slots);
+//! - `display_order`: order hints, hidden pictures and the units that show them;
 //! - `modeinfo`: per-4x4 state of coded blocks (contexts, neighbours);
+//! - `motion_field`: temporal vectors, kept and projected (both sides);
 //! - `mvref`: the reference motion-vector list (`find_mv_stack`);
 //! - `mvcoding`: motion-vector difference coding and its bit cost;
 //! - `inter`: motion-compensated prediction;
@@ -40,12 +42,14 @@ mod cdf;
 mod cfl;
 mod coeff;
 mod decoder_range;
+mod display_order;
 mod grain;
 mod inter;
 mod intra;
 mod loopfilter;
 mod mds3;
 mod modeinfo;
+mod motion_field;
 mod mvcoding;
 mod mvref;
 mod obu;
@@ -71,5 +75,6 @@ pub use backend::decoder::{
     temporal_unit_layers,
 };
 pub use backend::{Av1Backend, FRAME_IDS_PARAM};
+pub use display_order::temporal_units;
 pub use grain::enable_film_grain;
 pub use scan_positions::scan_positions;

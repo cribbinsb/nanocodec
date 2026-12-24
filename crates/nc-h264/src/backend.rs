@@ -1,6 +1,6 @@
-//! The H.264 [`CodecBackend`]: IDR pictures of intra macroblocks and P
-//! pictures of partitioned `P_L0` macroblocks, `P_Skip` and intra ones,
-//! each picture one slice (CABAC or CAVLC) with the deblocking filter
+//! The H.264 [`CodecBackend`]: IDR pictures of intra macroblocks, P
+//! pictures of partitioned `P_L0` macroblocks, `P_Skip` and intra ones, and
+//! with a frame of delay B pictures (`bidirectional`), each picture one slice (CABAC or CAVLC) with the deblocking filter
 //! controlled per frame.
 //!
 //! Per frame one access unit: SPS + PPS + IDR slice for key frames (NAL
@@ -18,7 +18,7 @@ use crate::intra8x8::Intra8x8Result;
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mbqp::QpTracker;
 use crate::mc::McKernels;
-use crate::references::ReferenceTracker;
+use crate::references::StreamReferences;
 use crate::syntax::{CodedMb, write_macroblock};
 use core::cell::Cell;
 use nc_common::detmath::DetMath;
@@ -37,6 +37,7 @@ use crate::params::{
     Entropy, MAX_FRAME_NUM, StreamParams, picture_parameter_set, sequence_parameter_set,
 };
 
+mod bidirectional;
 mod codec_backend;
 mod final_cost;
 mod inter;
@@ -340,10 +341,10 @@ pub struct H264Backend {
     slice: SliceKind,
     /// `frame_num` and reference slot bookkeeping (`references.rs`) as
     /// committed by the previous picture.
-    references: ReferenceTracker,
+    references: StreamReferences,
     /// The bookkeeping after the current picture, committed by
     /// `commit_frame` (the recode contract: `begin_frame` may run again).
-    next_references: Option<ReferenceTracker>,
+    next_references: Option<StreamReferences>,
     /// `nal_ref_idc` of the current picture.
     nal_ref_idc: u8,
     /// `num_ref_idx_l0_active_minus1 + 1` of the current slice: 2 when the
@@ -351,7 +352,8 @@ pub struct H264Backend {
     /// picture; `references.rs`).
     active_references: u8,
     /// `ref_idx_l0` of the reference the engine selected for the
-    /// macroblock being decided or coded (`CodecBackend::select_reference`).
+    /// macroblock being decided or coded (`CodecBackend::select_reference`);
+    /// in a B slice the list, whose one picture it is.
     selected_ref: u8,
     /// `idr_pic_id`, alternating so consecutive IDR pictures differ (§7.4.3).
     idr_pic_id: u32,
@@ -374,6 +376,8 @@ pub struct H264Backend {
     /// Predicted vectors of the macroblock being decided; cleared when a
     /// macroblock is coded (its neighbours' state changes).
     predicted: Cell<Option<PredictionCache>>,
+    /// What only B slices use (`bidirectional.rs`).
+    b_slice: bidirectional::BSliceState,
     /// The levels of the macroblock being coded, reused across macroblocks
     /// (see [`Residual::reset`]).
     residual: Box<Residual>,
@@ -447,13 +451,23 @@ struct PredictionCache {
 }
 
 /// An exact 6-tap luma prediction the engine already computed while ranking:
-/// the macroblock at `origin` predicted at `mv` from reference `ref_idx`.
+/// the macroblock at `origin` predicted at `mv` from reference `ref_idx`, or
+/// the average of that with list 1's picture at `following`.
 #[derive(Debug, Clone, Copy)]
 struct ExactLuma {
     origin: (usize, usize),
     mv: Mv,
     ref_idx: u8,
+    following: Option<Mv>,
     pixels: [u8; MB_SIZE * MB_SIZE],
+}
+
+impl ExactLuma {
+    /// Whether it is the macroblock at `origin` predicted at `mv` from
+    /// reference `ref_idx` alone.
+    fn is_single(&self, origin: (usize, usize), mv: Mv, ref_idx: u8) -> bool {
+        (self.origin, self.mv, self.ref_idx, self.following) == (origin, mv, ref_idx, None)
+    }
 }
 
 /// The vectors a macroblock can signal most cheaply.
@@ -490,10 +504,34 @@ enum MbChoice {
         /// Boxed as `Intra4x4`'s.
         i8: Box<Intra8x8Result>,
     },
-    Inter {
-        partition: MbPartition,
-        mvs: [Mv; 4],
-    },
+    Inter(InterMotion),
+}
+
+/// The motion of an inter macroblock.
+#[derive(Debug, Clone, Copy)]
+struct InterMotion {
+    partition: MbPartition,
+    /// The vector of each 8x8 quadrant into the selected reference.
+    mvs: [Mv; 4],
+    /// In a B slice, those into the following picture where the macroblock
+    /// averages both; `mvs` are then into the preceding one.
+    following: Option<[Mv; 4]>,
+}
+
+impl InterMotion {
+    /// `mvs` into the selected reference alone.
+    fn single(partition: MbPartition, mvs: [Mv; 4]) -> Self {
+        Self {
+            partition,
+            mvs,
+            following: None,
+        }
+    }
+
+    /// One vector for the whole macroblock.
+    fn unsplit(mv: Mv) -> Self {
+        Self::single(MbPartition::P16x16, [mv; 4])
+    }
 }
 
 impl H264Backend {
@@ -567,6 +605,21 @@ impl H264Backend {
             self.mb_qp,
         );
         counter.bits()
+    }
+
+    /// Load what macroblock `decision` is coded at (its `mb_qp_delta`).
+    #[inline]
+    fn begin_macroblock_qp(&mut self, decision: &BlockDecision) {
+        let mb_qp = (i32::from(self.qp) + i32::from(decision.qp_offset)).clamp(0, QP_MAX as i32);
+        self.use_qp(mb_qp as u8);
+    }
+
+    /// Back to the picture's state once macroblock `block` is coded.
+    #[inline]
+    fn end_macroblock(&mut self, block: &Block) {
+        self.last_coded = Some(Self::mb_index(block));
+        self.selected_ref = 0;
+        self.use_qp(self.qp);
     }
 
     /// Load the weights and quantisers of `qp` (no-op when already loaded).
@@ -803,7 +856,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("decision.refined_skip", 1.0),
     // The flat-default scaling lists (replayed 2026-11-29 through the timed front gate on the
     // 11-23 baseline d59c940fb, docs/analysis/remediation-2026-11-28.md "H.264 replay chain"),
-    // score c8i / c8g at medium -1.51 / -1.83; slower and veryfast pin them off. The first
+    // score c8i / c8g at medium -1.51 / -1.83; veryfast pins them off. The first
     // key's setup (cap, refinement) is the engine's uniform one (docs/handoff/key-frame-size.md).
     ("h264.scaling_list", 1.0),
     // The residual DC error in the inter vector ranking. Codec reason:
@@ -850,7 +903,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // is unexpectedly bad. c8i screen 2026-12-03 (63 clips, draw
     // 2026-12-03): score -0.23 [-0.43, -0.02], dJ -0.00 %, CPU -1.04 %;
     // whole pool (pool_ab, 171 clips) dJ -0.14 % [-0.48, +0.21], bodycam
-    // -2.62 %; instructions -2.23 % (fast loop). slow and slower pin its
+    // -2.62 %; instructions -2.23 % (fast loop). slow pins its
     // always-walk form, the faster rungs pin 0 until screened
     // (docs/handoff/fast-analysis.md "Predictive search").
     ("analysis.predict", 1.0),
@@ -928,7 +981,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // H.264 Fast, Faster and Veryfast pin the old values.
     ("h264.intra8x8_gate_satd", 9.6),
     // The shared λ-scaled I_NxN gate (`nc_encoder::IntraGate`) in place of the fixed SATD
-    // gates above, from faster to slower (veryfast keeps the fixed form and no P-frame
+    // gates above, from faster to slow (veryfast keeps the fixed form and no P-frame
     // Intra_8x8): 0.651 is 9.6 SATD/sample over the SATD-domain λ at QP 36, the fixed gate
     // where it was tuned. nceval.quick --unify (draw 2026-11-30, 62 clips, c8i and c8g
     // timed): faster with P-frame Intra_8x8 -1.13 (upper -0.80), medium -0.46 (-0.20), slow
@@ -1002,9 +1055,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // far below 1024 (veryfast, vc1k fast-motion clip: 0.23 % of disposable
     // macroblocks intra at 1024, 10.85 % at 16; their source variance median
     // 10 per sample). Fast loop, forced layers: reverting the half-sample cut
-    // changed nothing (identical streams) and the zero bound lost (+1.05). Slow and Slower did not improve
-    // with the cuts (16 clips: Slow score +0.11, Slower +0.23): they pin the
-    // base values.
+    // changed nothing (identical streams) and the zero bound lost (+1.05). Slow did not improve
+    // with the cuts (16 clips: score +0.11): it pins the base values.
     ("nonbase.h264.inter_zero_luma_scale", 3.0),
     // The target as a ceiling over every key period (`rate.period_ceiling`,
     // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still
@@ -1061,7 +1113,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("decision.subpel_seed_shift_nonbase", 0.134_65),
     ("decision.subpel_seed_shift_size", -0.014_316_6),
     ("decision.subpel_seed_shift_zero_mv", 0.170_256),
-    // The key frames' own intra coding, medium to slower (cheaper-keys study,
+    // The key frames' own intra coding, medium and slow (cheaper-keys study,
     // docs/analysis/cheaper-keys-2026-12-01.md §4): x264 medium coded a key with 7.9 %
     // fewer bits at equal J at 0.6x the CPU. Re-spent its way: block modes ranked by SATD
     // over all nine (RD stays at the macroblock type), the `I_NxN` gate at 0.3 λ on keys

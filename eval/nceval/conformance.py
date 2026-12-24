@@ -109,6 +109,11 @@ class _Decoder:
     def command(self, bitstream: Path, out_yuv: Path, codec: Codec, paths: Paths) -> list[str]:
         raise NotImplementedError
 
+    def command_for(self, bitstream: Path, out_yuv: Path, codec: Codec, paths: Paths,
+                    fmt: YuvFormat | SwitchedFormat) -> list[str]:
+        """The command for a stream whose decoded frames have the sizes `fmt`."""
+        return self.command(bitstream, out_yuv, codec, paths)
+
 
 @dataclass(frozen=True)
 class _Ffmpeg(_Decoder):
@@ -126,7 +131,8 @@ class _Ffmpeg(_Decoder):
     def command(self, bitstream, out_yuv, codec, paths):
         demuxer = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.VVC: "vvc", Codec.AV1: "ivf", Codec.VP9: "ivf"}[codec]
         # libdav1d applies film grain unless it is exported as side data.
-        decoder = ({Codec.AV1: ["-export_side_data", "film_grain", "-c:v", "libdav1d"],
+        decoder = ({Codec.AV1: ["-export_side_data", "film_grain", *FFMPEG_DAV1D_UNIT_BY_UNIT,
+                                 "-c:v", "libdav1d"],
                     Codec.VVC: ["-c:v", "vvc"],
                     Codec.VP9: ["-c:v", "vp9"]}.get(codec, []))
         return [str(self.binary(paths)), "-nostdin", "-v", "error", "-xerror",
@@ -204,6 +210,14 @@ class _Dav2d(_Decoder):
             return [sys.executable, "-I", dav2d_crop.__file__, str(self.binary(paths)),
                     str(bitstream), str(out_yuv)]
         return dav2d_crop.dav2d_command(str(self.binary(paths)), str(bitstream), str(out_yuv))
+
+    def command_for(self, bitstream, out_yuv, codec, paths, fmt):
+        if not isinstance(fmt, SwitchedFormat):
+            return self.command(bitstream, out_yuv, codec, paths)
+        sizes = [(0, fmt.first), *fmt.switches]
+        return [sys.executable, "-I", dav2d_crop.__file__, str(self.binary(paths)),
+                str(bitstream), str(out_yuv),
+                *(f"{start}:{size.width}x{size.height}" for start, size in sizes)]
 
 
 DECODERS: dict[Codec, tuple[_Decoder, _Decoder]] = {
@@ -428,7 +442,7 @@ def _run_decoders(bitstream: Path, codec: Codec, fmt: YuvFormat, paths: Paths,
         for name, decoder, sinks in decoders:
             output = PipeOutput(fmt, sinks)
             out_path = Path(output.path)
-            cmd = (decoder.command(bitstream, out_path, codec, paths)
+            cmd = (decoder.command_for(bitstream, out_path, codec, paths, fmt)
                    if isinstance(decoder, _Decoder) else
                    own_decode_command(decoder, bitstream, out_path, codec))
             try:
@@ -647,6 +661,19 @@ def _pipe_i420_md5s(cmd: list[str], expected_dims: list[tuple[int, int]]) -> tup
     return "", digests
 
 
+#: No layer of a unit is larger that only shows a picture coded before
+#: (`show_existing_frame`: a byte in VP9, a header OBU of 4 to 6 in AV1), and none that
+#: codes one is as small. Without that header an extracted stream lacks no reference.
+SHOWING_HEADER_BYTES = 8
+#: dav1d gives each unit's picture before it reads the next, as browsers decode a call.
+#: Ahead, dav1d 1.5 leaves out the picture of a unit without the top spatial layer when
+#: the next unit starts with a hidden frame, which takes its mark of a new unit
+#: (`PICTURE_FLAG_NEW_TEMPORAL_UNIT`, picture.c): streams with a frame of delay.
+DAV1D_UNIT_BY_UNIT = ("--framedelay", "1")
+#: The same of FFmpeg's libdav1d.
+FFMPEG_DAV1D_UNIT_BY_UNIT = ("-flags", "low_delay")
+
+
 def gate_av1_operating_points(bitstream: Path, layer_md5: Path,
                               operating_points: list[tuple[int, int]] | None, paths: Paths,
                               own_decoder: Path | None = None,
@@ -668,7 +695,7 @@ def gate_av1_operating_points(bitstream: Path, layer_md5: Path,
             f"sequence header operating points {stream_ops} != expected {operating_points}",
         )
 
-    tus: dict[int, list[tuple[int, int, int, int, str, int, str]]] = {}
+    tus: dict[int, list[tuple[int, int, int, int, str, int, str, int]]] = {}
     with layer_md5.open(newline="") as handle:
         for row in csv.DictReader(handle):
             sid = int(row["spatial_id"])
@@ -678,7 +705,7 @@ def gate_av1_operating_points(bitstream: Path, layer_md5: Path,
             tus.setdefault(int(row["tu"]), []).append((
                 sid, int(row["temporal_layer"]),
                 int(row["width"]), int(row["height"]),
-                row["md5"].strip().lower(), il_ref, ftype))
+                row["md5"].strip().lower(), il_ref, ftype, int(row["bytes"])))
     ordered_tus = [tus[tu] for tu in sorted(tus)]
     max_stream_t = max((t for _, t in stream_ops), default=0)
     dav1d = find_anchor_tool("dav1d", paths)
@@ -720,7 +747,8 @@ def gate_av1_operating_points(bitstream: Path, layer_md5: Path,
                     chain.reverse()
                     if len(chain) < len(kept):
                         has_stripped_lower = True
-                        stripped_lower_since_key = True
+                        stripped_lower_since_key |= any(
+                            e[7] > SHOWING_HEADER_BYTES for e in kept if e not in chain)
                     extracted_shown.append((kept[-1][2], kept[-1][3], kept[-1][4]))
                     extracted_layers.extend((e[2], e[3], e[4]) for e in chain)
             shown_dims = [(w, h) for w, h, _ in shown]
@@ -732,7 +760,7 @@ def gate_av1_operating_points(bitstream: Path, layer_md5: Path,
                 for label, cmd in (
                     (f"dav1d op={op_idx} alllayers=0",
                      [str(dav1d), "-q", "--filmgrain", "0", "--oppoint", str(op_idx),
-                      "--alllayers", "0", "--muxer", "yuv", "-i", str(bitstream), "-o", "-"]),
+                      "--alllayers", "0", *DAV1D_UNIT_BY_UNIT, "--muxer", "yuv", "-i", str(bitstream), "-o", "-"]),
                     (f"aomdec op={op_idx}",
                      [str(aomdec), "--rawvideo", "--i420", "--skip-film-grain",
                       f"--oppoint={op_idx}", "-o", "-", str(bitstream)]),
@@ -795,7 +823,7 @@ def gate_av1_operating_points(bitstream: Path, layer_md5: Path,
                     for label, cmd in (
                         (f"dav1d extracted op={op_idx}",
                          [str(dav1d), "-q", "--filmgrain", "0",
-                          "--alllayers", "0", "--muxer", "yuv", "-i", str(op_ivf), "-o", "-"]),
+                          "--alllayers", "0", *DAV1D_UNIT_BY_UNIT, "--muxer", "yuv", "-i", str(op_ivf), "-o", "-"]),
                         (f"aomdec extracted op={op_idx}",
                          [str(aomdec), "--rawvideo", "--i420", "--skip-film-grain",
                           "-o", "-", str(op_ivf)]),
@@ -912,8 +940,8 @@ def gate_av1_operating_points(bitstream: Path, layer_md5: Path,
 
 
 #: A VP9 layer table row: (spatial_id, temporal_layer, width, height, md5,
-#: op_mask, inter_layer_ref, frame_type), as `gate_vp9_operating_points` reads it.
-Vp9LayerRow = tuple[int, int, int, int, str, int, int, str]
+#: op_mask, inter_layer_ref, frame_type, bytes), as `gate_vp9_operating_points` reads it.
+Vp9LayerRow = tuple[int, int, int, int, str, int, int, str, int]
 
 
 def vp9_forwarded_layers(sel: Vp9LayerRow, below_kept: list[Vp9LayerRow],
@@ -964,7 +992,7 @@ def gate_vp9_operating_points(bitstream: Path, layer_md5: Path, paths: Paths,
                 int(row["width"]), int(row["height"]),
                 row["md5"].strip().lower(), op_mask,
                 int(row.get("inter_layer_ref") or 0),
-                row["frame_type"].strip()))
+                row["frame_type"].strip(), int(row["bytes"])))
     ordered_tus = [tus[tu] for tu in sorted(tus)]
     num_ops = max((entry[5].bit_length() for layers in ordered_tus for entry in layers), default=1)
     num_spatial = max((entry[0] for layers in ordered_tus for entry in layers), default=0) + 1
@@ -1021,8 +1049,8 @@ def gate_vp9_operating_points(bitstream: Path, layer_md5: Path, paths: Paths,
             if (sel[0] + 1 < num_spatial) or top_is_hidden or top_is_resilient:
                 key_unit = layers[0][0] == 0 and layers[0][7] == "Key"
                 chain = vp9_forwarded_layers(sel, below_kept, key_unit)
-                if len(chain) < len(below_kept):
-                    stripped_lower_since_key = True
+                stripped_lower_since_key |= any(
+                    e[8] > SHOWING_HEADER_BYTES for e in below_kept if e not in chain)
                 ext_frames = chain
             ext_shown.append((sel[2], sel[3], sel[4]))
             ext_all.extend((e[2], e[3], e[4]) for e in (ext_frames if every_layer_shown else [sel]))

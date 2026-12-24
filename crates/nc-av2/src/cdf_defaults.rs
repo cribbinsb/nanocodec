@@ -9454,6 +9454,60 @@ pub(super) const INTER_MODE: [Initial<3>; 5] = [
         rates: [2, 3, 4],
     },
 ];
+pub(super) const COMPOUND: [Initial<2>; 5] = [
+    Initial {
+        inverse: [5844, 0],
+        rates: [2, 4, 4],
+    },
+    Initial {
+        inverse: [7768, 0],
+        rates: [2, 3, 3],
+    },
+    Initial {
+        inverse: [14819, 0],
+        rates: [2, 3, 3],
+    },
+    Initial {
+        inverse: [19187, 0],
+        rates: [2, 2, 3],
+    },
+    Initial {
+        inverse: [25734, 0],
+        rates: [2, 3, 4],
+    },
+];
+pub(super) const COMPOUND_JOINT: [Initial<2>; 2] = [
+    Initial {
+        inverse: [8048, 0],
+        rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [4, 0],
+        rates: [2, 3, 4],
+    },
+];
+pub(super) const COMPOUND_MODE: [Initial<5>; 5] = [
+    Initial {
+        inverse: [20591, 12767, 9575, 8320, 0],
+        rates: [2, 4, 4],
+    },
+    Initial {
+        inverse: [11576, 7651, 4962, 4820, 0],
+        rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [5989, 4044, 2576, 2519, 0],
+        rates: [2, 4, 5],
+    },
+    Initial {
+        inverse: [20262, 14897, 11473, 11379, 0],
+        rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [15820, 12433, 10186, 10151, 0],
+        rates: [2, 3, 4],
+    },
+];
 pub(super) const DRL: [[Initial<2>; 5]; 3] = [
     [
         Initial {
@@ -9768,7 +9822,7 @@ pub(super) const DELTA_Q: Initial<8> = Initial {
     inverse: [16174, 9443, 6344, 4543, 3410, 2669, 2155, 0],
     rates: [1, 3, 4],
 };
-pub(super) const SWITCHABLE_INTERP: [Initial<3>; 4] = [
+pub(super) const SWITCHABLE_INTERP: [Initial<3>; 8] = [
     Initial {
         inverse: [2793, 20, 0],
         rates: [1, 3, 4],
@@ -9783,6 +9837,22 @@ pub(super) const SWITCHABLE_INTERP: [Initial<3>; 4] = [
     },
     Initial {
         inverse: [15454, 5353, 0],
+        rates: [1, 2, 3],
+    },
+    Initial {
+        inverse: [1482, 774, 0],
+        rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [23187, 160, 0],
+        rates: [1, 2, 3],
+    },
+    Initial {
+        inverse: [32233, 31732, 0],
+        rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [7949, 5046, 0],
         rates: [1, 2, 3],
     },
 ];
@@ -14152,8 +14222,8 @@ pub(super) const BASE_LF_TCQ: [[[Initial<6>; 33]; 5]; 4] = [
 ];
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    3_709_552_299_391_606_082,
-    11_523_050_707_060_920_908,
-    10_839_147_269_658_430_220,
-    1_052_736_026_906_687_173,
+    5_675_273_944_752_434_472,
+    6_324_781_402_393_882_706,
+    10_652_925_339_496_144_602,
+    2_680_936_698_784_191_227,
 ];

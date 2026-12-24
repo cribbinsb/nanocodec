@@ -53,6 +53,8 @@ mod slice;
 #[cfg(feature = "analysis")]
 mod stats;
 #[cfg(test)]
+mod temporal_nesting;
+#[cfg(test)]
 mod tests;
 mod vui;
 
@@ -283,8 +285,16 @@ impl Decoder {
         Ok(())
     }
 
-    /// Signal the end of the stream: the last picture is finished and every
-    /// picture still waiting is queued for output.
+    /// Pictures decoded but not output yet: they wait for one that is shown
+    /// before them ([`Self::flush`] makes them due).
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        with_core!(&self.instance, core => core.waiting())
+    }
+
+    /// Finish the last picture and queue every picture still waiting for
+    /// output: at the end of the stream, or when their time has come by the
+    /// caller's clock and the one before them is missing.
     /// # Errors
     /// As [`Decoder::push_nal`] for the last picture.
     pub fn flush(&mut self) -> Result<(), DecodeError> {

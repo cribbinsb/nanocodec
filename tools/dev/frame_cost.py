@@ -21,7 +21,8 @@ What it measures (every figure is labelled with it):
     (crates/nc-cli/src/frame_boundary.rs) and callgrind dumps there (`--dump-after`), so dump k
     is exactly input frame k's work; frame 0's dump also holds start-up and is reported as the
     key. The frame's type and temporal layer come from the encoder's own `--rate-log`.
-  - **Classes**: `key`, `T0`, `T1`, ... (inter frames by temporal layer), `held`, `dropped`;
+  - **Classes**: `key`, `T0`, `T1`, ... (inter frames by temporal layer), `T-between` (a B
+    pattern's picture between two anchors, whatever its layer), `held`, `dropped`;
     per class the mean per frame, and with `--skip N` the first N inter frames left out
     (warm-up).
   - **Decode** (`--decode`): our own decoder (`nanocodec decode`) on each arm's stream, under
@@ -89,6 +90,7 @@ sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "bench"))
 from nceval import fairness, rate_ladder  # noqa: E402
 from nceval.devclips import DIAGNOSTIC_BANNER  # noqa: E402
+from nceval.framestats import picture_index, picture_references  # noqa: E402
 from plan import KEY_INTERVAL  # noqa: E402  (the benchmark's: one key in 150 frames)
 
 #: The dump boundary (crates/nc-cli/src/frame_boundary.rs).
@@ -725,7 +727,15 @@ def frame_class(row: dict) -> str:
         return kind.lower()
     if kind == "Key":
         return "key"
-    return f"T{row['temporal_layer']}"
+    return "T-between" if reads_ahead(row) else f"T{row['temporal_layer']}"
+
+
+def reads_ahead(row: dict) -> bool:
+    """Whether the picture predicts from one shown after it (`picture_ids`: "17<16&18"), the
+    disposable picture between two anchors of a stream with a frame of delay."""
+    if not row.get("picture_ids"):
+        return False
+    return any(r > picture_index(row) for r in picture_references(row))
 
 
 def summarise(arm: Arm, rows: list[dict], profiles: list[Profile]) -> dict:

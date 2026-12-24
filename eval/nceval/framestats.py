@@ -81,6 +81,17 @@ HELD_FRAME_TYPE = "held"
 UNCODED_FRAME_TYPES = ("Dropped", "Held")
 
 
+def picture_index(row: dict[str, str]) -> int:
+    """The display index of a coded picture's `--rate-log` row: its `picture_ids` ("33<32&34")
+    name the picture, then its references."""
+    return int(row["picture_ids"].partition("<")[0])
+
+
+def picture_references(row: dict[str, str]) -> list[int]:
+    """The display indices of the pictures a `--rate-log` row's picture predicts from."""
+    return [int(r) for r in row["picture_ids"].partition("<")[2].split("&") if r]
+
+
 def coded_frames(rate_log: Path) -> list[bool]:
     """Per input frame, whether a frame was coded (nanocodec --rate-log; one row per input frame)."""
     with rate_log.open(newline="") as log:

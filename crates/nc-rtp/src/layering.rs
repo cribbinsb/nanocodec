@@ -104,6 +104,10 @@ impl LayerStructure {
 
 /// One coded layer picture of a temporal unit, as the encoder describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about a frame, each a bit of a descriptor"
+)]
 pub struct LayerFrame {
     /// Spatial layer (0 = base).
     pub spatial_id: u8,
@@ -123,6 +127,10 @@ pub struct LayerFrame {
     /// encoder's upper-layer context chain): not discardable, although no
     /// picture predicts from it.
     pub context_saved: bool,
+    /// No later frame needs it, whatever its temporal layer: a picture shown
+    /// between two coded before it, or a header that only shows a picture
+    /// (`show_existing_frame`).
+    pub disposable: bool,
     /// Byte range of this picture in the unit, for formats that send layer
     /// frames separately (VP9); `None` for the whole unit.
     pub range: Option<std::ops::Range<usize>>,
@@ -163,7 +171,9 @@ fn frame_dtis(structure: &LayerStructure, unit: &[LayerFrame], frame: &LayerFram
                 Dti::NotPresent
             } else if frame.key {
                 Dti::Switch
-            } else if top_temporal && frame.spatial_id == s && !frame.context_saved {
+            } else if frame.disposable
+                || (top_temporal && frame.spatial_id == s && !frame.context_saved)
+            {
                 // Our encoder never predicts from top-temporal-layer frames;
                 // only a context chain's later frames depend on one.
                 Dti::Discardable
@@ -197,6 +207,7 @@ fn template_structure(structure: &LayerStructure, offset: u8) -> TemplateStructu
                 inter_layer: s > 0 && structure.inter_layer == InterLayer::Full,
                 range: None,
                 context_saved: false,
+                disposable: false,
             };
             let unit: Vec<LayerFrame> = (s..spatial as u8)
                 .map(|layer| LayerFrame {
@@ -366,6 +377,7 @@ impl DescriptorWriter {
                 .unwrap_or(0);
             diffs.push(diff as u8);
             let in_chain = frame.temporal_id == 0
+                && !frame.disposable
                 && usize::from(frame.spatial_id) <= chain
                 && needed_by_layer(layers, unit, frame, chain as u8);
             if in_chain {
@@ -391,6 +403,7 @@ mod tests {
             inter_layer: inter,
             range: None,
             context_saved: false,
+            disposable: false,
         }
     }
 

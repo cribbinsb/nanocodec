@@ -186,21 +186,78 @@ pub(crate) fn intra_inter(grid: &ModeInfoGrid, row: usize, col: usize) -> usize 
     }
 }
 
-/// Context of the first single-reference bit
-/// (`vp9_get_pred_context_single_ref_p1`, `VP9 §6.4.18`): `0` codes
-/// `LAST_FRAME`, `1` codes `GOLDEN_FRAME` or `ALTREF_FRAME`.
-pub(crate) fn single_ref_p1(grid: &ModeInfoGrid, row: usize, col: usize) -> usize {
-    let last = |m: &ModeInfo| usize::from(m.is_inter() && !m.secondary_ref);
+/// Context of `comp_inter`, whether a block averages two references
+/// (`vp9_get_reference_mode_context`), where `GOLDEN_FRAME` is the fixed
+/// compound reference (`setup_compound_reference_mode`, VP9 §6.3.18).
+pub(crate) fn comp_inter(grid: &ModeInfoGrid, row: usize, col: usize) -> usize {
+    let fixed = |m: &ModeInfo| m.is_inter() && m.secondary_ref;
+    match grid.neighbours(row, col) {
+        (Some(a), Some(l)) => match (a.is_compound(), l.is_compound()) {
+            (false, false) => usize::from(fixed(a) ^ fixed(l)),
+            (false, true) => 2 + usize::from(fixed(a) || !a.is_inter()),
+            (true, false) => 2 + usize::from(fixed(l) || !l.is_inter()),
+            (true, true) => 4,
+        },
+        (Some(edge), None) | (None, Some(edge)) => {
+            if edge.is_compound() {
+                3
+            } else {
+                usize::from(fixed(edge))
+            }
+        }
+        (None, None) => 1,
+    }
+}
+
+/// Context of `comp_ref`, which variable reference an averaged block takes
+/// (`vp9_get_pred_context_comp_ref_p`): `0` codes `LAST_FRAME`, the only one our
+/// blocks read; the `ALTREF_FRAME` cases of the general rule do not occur.
+pub(crate) fn comp_ref(grid: &ModeInfoGrid, row: usize, col: usize) -> usize {
     match grid.neighbours(row, col) {
         (Some(a), Some(l)) => match (a.is_inter(), l.is_inter()) {
             (false, false) => 2,
-            (true, false) => 4 * last(a),
-            (false, true) => 4 * last(l),
-            (true, true) => 2 * last(a) + 2 * last(l),
+            (true, false) | (false, true) => 3,
+            (true, true) => {
+                let alike =
+                    !a.is_compound() && !l.is_compound() && a.secondary_ref == l.secondary_ref;
+                if alike { 3 } else { 4 }
+            }
         },
         (Some(edge), None) | (None, Some(edge)) => {
-            if edge.is_inter() {
-                4 * last(edge)
+            if !edge.is_inter() {
+                2
+            } else if edge.is_compound() {
+                4
+            } else {
+                3
+            }
+        }
+        (None, None) => 2,
+    }
+}
+
+/// Context of the first single-reference bit
+/// (`vp9_get_pred_context_single_ref_p1`, `VP9 §6.4.18`): `0` codes
+/// `LAST_FRAME`, `1` codes `GOLDEN_FRAME` or `ALTREF_FRAME`. An averaged
+/// neighbour reads both `LAST_FRAME` and `GOLDEN_FRAME`.
+pub(crate) fn single_ref_p1(grid: &ModeInfoGrid, row: usize, col: usize) -> usize {
+    let last = |m: &ModeInfo| usize::from(m.is_inter() && !m.secondary_ref);
+    let edge = |m: &ModeInfo| if m.is_compound() { 2 } else { 4 * last(m) };
+    match grid.neighbours(row, col) {
+        (Some(a), Some(l)) => match (a.is_inter(), l.is_inter()) {
+            (false, false) => 2,
+            (true, false) => edge(a),
+            (false, true) => edge(l),
+            (true, true) => match (a.is_compound(), l.is_compound()) {
+                (false, false) => 2 * last(a) + 2 * last(l),
+                (true, true) => 2,
+                (true, false) => 1 + 3 * last(l),
+                (false, true) => 1 + 3 * last(a),
+            },
+        },
+        (Some(e), None) | (None, Some(e)) => {
+            if e.is_inter() {
+                edge(e)
             } else {
                 2
             }
@@ -212,16 +269,17 @@ pub(crate) fn single_ref_p1(grid: &ModeInfoGrid, row: usize, col: usize) -> usiz
 /// Context of the second single-reference bit
 /// (`vp9_get_pred_context_single_ref_p2`, `VP9 §6.4.18`) when
 /// `single_ref_p1` is `1`: `0` codes `GOLDEN_FRAME`, `1` codes
-/// `ALTREF_FRAME`. In our subset every non-`LAST` inter block uses
-/// `GOLDEN_FRAME` (`secondary_ref == true`).
+/// `ALTREF_FRAME`. In our subset every block that predicts from one reference other than
+/// `LAST_FRAME` uses `GOLDEN_FRAME` (`secondary_ref == true`).
 pub(crate) fn single_ref_p2(grid: &ModeInfoGrid, row: usize, col: usize) -> usize {
-    let is_last = |m: &ModeInfo| m.is_inter() && !m.secondary_ref;
-    let is_golden = |m: &ModeInfo| m.is_inter() && m.secondary_ref;
-    let edge = |e: &ModeInfo| {
-        if is_last(e) {
-            3
+    /// The cases of an inter neighbour beside an intra one.
+    const LAST_OR_BOTH: usize = 3;
+    const GOLDEN: usize = 4;
+    let edge = |m: &ModeInfo| {
+        if m.secondary_ref {
+            GOLDEN
         } else {
-            4 * usize::from(is_golden(e))
+            LAST_OR_BOTH
         }
     };
     match grid.neighbours(row, col) {
@@ -229,23 +287,16 @@ pub(crate) fn single_ref_p2(grid: &ModeInfoGrid, row: usize, col: usize) -> usiz
             (false, false) => 2,
             (true, false) => edge(a),
             (false, true) => edge(l),
-            (true, true) => {
-                if is_last(a) && is_last(l) {
-                    3
-                } else if is_last(a) {
-                    4 * usize::from(is_golden(l))
-                } else if is_last(l) {
-                    4 * usize::from(is_golden(a))
-                } else {
-                    2 * usize::from(is_golden(a)) + 2 * usize::from(is_golden(l))
-                }
-            }
+            // One golden block of the two, or both, beside any other: 4.
+            (true, true) => edge(a).max(edge(l)),
         },
         (Some(e), None) | (None, Some(e)) => {
-            if !e.is_inter() || is_last(e) {
-                2
+            if e.is_compound() {
+                LAST_OR_BOTH
+            } else if e.is_inter() && e.secondary_ref {
+                GOLDEN
             } else {
-                4 * usize::from(is_golden(e))
+                2
             }
         }
         (None, None) => 2,

@@ -22,6 +22,15 @@ const GEOMETRY: headers::Geometry = headers::Geometry {
     partitioning: headers::Partitioning::QUADTREE,
 };
 
+/// The slice of a key picture without optional tools.
+fn intra_slice() -> syntax::Slice {
+    syntax::Slice {
+        kind: crate::contexts::SliceKind::Intra,
+        references: 1,
+        tools: headers::Tools::default(),
+    }
+}
+
 struct ForcedFrame {
     dsp: Dsp,
     source: Picture,
@@ -170,7 +179,7 @@ impl ForcedFrame {
             &mut self.writer,
             &mut self.contexts,
             &self.dsp,
-            (false, 1, crate::headers::Tools::default()),
+            intra_slice(),
             &self.grid.predictors(&block, 0).contexts(),
             &syntax::Coding {
                 inter: None,

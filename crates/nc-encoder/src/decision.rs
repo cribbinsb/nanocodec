@@ -29,6 +29,7 @@ use crate::threshold_control::{FrameEvidence, Tool};
 use finalists::{MAX_EXACT_FINALISTS, refine_subpel_finalists, rerank_exact_finalists};
 use intra_choice::{
     InterChoice, Psy, dc_error, final_intra_gate, intra_or_inter, ranking_distortion,
+    uncounted_dc_error,
 };
 use measurer::FORBIDDEN_STATS;
 use nc_analysis::preanalysis::PreAnalysis;
@@ -363,9 +364,11 @@ pub(crate) struct DecisionScratch {
     /// Refinement-only seeds ([`CodecBackend::mv_seeds`]).
     seeds: Vec<Mv>,
     measure: MeasureScratch,
-    /// Compound `InterRound1 = 7` `i16` prediction buffers reused across blocks.
-    compound_a: Vec<i16>,
-    compound_b: Vec<i16>,
+    /// The two predictions of a two-hypothesis trial.
+    compound_a: compound::Half,
+    compound_b: compound::Half,
+    /// The averaged samples of the best two-hypothesis merge candidate so far.
+    pair_luma: Vec<u8>,
     /// Two-hypothesis merge candidates (`CodecBackend::pair_merge_candidates`).
     pairs: Vec<(Mv, crate::backend::ReferenceChoice)>,
     /// Bilinear distortions already known for ranking candidates (NEW, the
@@ -412,6 +415,12 @@ impl DecisionScratch {
     #[inline]
     pub(crate) fn search_positions(&self) -> u64 {
         self.measure.positions.get()
+    }
+
+    /// The samples of the last merge pair chosen for `block`
+    /// ([`choose_pair_merge`]), tightly packed.
+    pub(crate) fn pair_luma(&self, block: &Block) -> &[u8] {
+        &self.pair_luma[..block.area()]
     }
 
     /// Price every intra trial from now on, gated or not (the label dump).
@@ -1167,7 +1176,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
         }
     }
     if include_dc && cost.is_finite() {
-        cost += dc_error::<B>(params, winner_stats, block);
+        cost += uncounted_dc_error::<B>(params, winner_stats, block);
     }
     cost.is_finite().then_some(Choice {
         mode: DecidedMode::inter(mv),

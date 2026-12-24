@@ -1,0 +1,726 @@
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed1-q20-layers3-fixed-cbr-high-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.43.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed1-q20-layers3-fixed-cbr-high-cavlc.264: 1 frames, worst x4.43
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed2-q22-refresh4-cbr-low.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.61.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed2-q22-refresh4-cbr-low.264: 1 frames, worst x4.61
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed3-q24-layers2-fixed-cbr-step-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.26.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed3-q24-layers2-fixed-cbr-step-cavlc.264: 1 frames, worst x4.26
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed4-q26-layers3-fixed-ltr-loss-cbr-high.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.83.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed4-q26-layers3-fixed-ltr-loss-cbr-high.264: 1 frames, worst x4.83
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed6-q30-ltr-loss-cbr-step.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.49.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed6-q30-ltr-loss-cbr-step.264: 1 frames, worst x4.49
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed7-q32-resize-cbr-low-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 5 mispredicted frames, worst x9.73.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed7-q32-resize-cbr-low-cavlc.264: 5 frames, worst x9.73
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed10-q38-layers2-fixed-cbr-low.264: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x5.60.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed10-q38-layers2-fixed-cbr-low.264: 2 frames, worst x5.60
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed11-q40-layers2-fixed-ltr-loss-cbr-step-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.10.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed11-q40-layers2-fixed-ltr-loss-cbr-step-cavlc.264: 1 frames, worst x4.10
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed15-q19-layers3-cbr-low-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 4 mispredicted frames, worst x7.83.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-128x96-seed15-q19-layers3-cbr-low-cavlc.264: 4 frames, worst x7.83
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed1-q20-layers3-fixed-cbr-high-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.55.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed1-q20-layers3-fixed-cbr-high-cavlc.264: 1 frames, worst x3.55
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed2-q22-refresh4-cbr-low.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.88.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed2-q22-refresh4-cbr-low.264: 1 frames, worst x4.88
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed3-q24-layers2-fixed-cbr-step-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.27.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed3-q24-layers2-fixed-cbr-step-cavlc.264: 1 frames, worst x4.27
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed4-q26-layers3-fixed-ltr-loss-cbr-high.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.12.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed4-q26-layers3-fixed-ltr-loss-cbr-high.264: 1 frames, worst x3.12
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed6-q30-ltr-loss-cbr-step.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.09.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed6-q30-ltr-loss-cbr-step.264: 1 frames, worst x4.09
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed7-q32-resize-cbr-low-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 7 mispredicted frames, worst x13.54.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed7-q32-resize-cbr-low-cavlc.264: 7 frames, worst x13.54
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed10-q38-layers2-fixed-cbr-low.264: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x7.24.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed10-q38-layers2-fixed-cbr-low.264: 2 frames, worst x7.24
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed11-q40-layers2-fixed-ltr-loss-cbr-step-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.63.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed11-q40-layers2-fixed-ltr-loss-cbr-step-cavlc.264: 1 frames, worst x4.63
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed15-q19-layers3-cbr-low-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x7.70.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-136x104-seed15-q19-layers3-cbr-low-cavlc.264: 3 frames, worst x7.70
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed1-q20-layers3-fixed-cbr-high-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.57.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed1-q20-layers3-fixed-cbr-high-cavlc.264: 1 frames, worst x3.57
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed2-q22-refresh4-cbr-low.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x6.10.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed2-q22-refresh4-cbr-low.264: 1 frames, worst x6.10
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed3-q24-layers2-fixed-cbr-step-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.96.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed3-q24-layers2-fixed-cbr-step-cavlc.264: 1 frames, worst x3.96
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed4-q26-layers3-fixed-ltr-loss-cbr-high.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.17.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed4-q26-layers3-fixed-ltr-loss-cbr-high.264: 1 frames, worst x3.17
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed6-q30-ltr-loss-cbr-step.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.13.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed6-q30-ltr-loss-cbr-step.264: 1 frames, worst x4.13
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed7-q32-resize-cbr-low-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 6 mispredicted frames, worst x10.05.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed7-q32-resize-cbr-low-cavlc.264: 6 frames, worst x10.05
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed10-q38-layers2-fixed-cbr-low.264: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x8.52.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed10-q38-layers2-fixed-cbr-low.264: 3 frames, worst x8.52
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed11-q40-layers2-fixed-ltr-loss-cbr-step-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.13.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed11-q40-layers2-fixed-ltr-loss-cbr-step-cavlc.264: 1 frames, worst x4.13
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed14-q46-refresh4-cbr-step.264: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x3.19.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed14-q46-refresh4-cbr-step.264: 2 frames, worst x3.19
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed15-q19-layers3-cbr-low-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x8.11.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-200x120-seed15-q19-layers3-cbr-low-cavlc.264: 2 frames, worst x8.11
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed1-q20-layers3-fixed-cbr-high-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x8.31.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed1-q20-layers3-fixed-cbr-high-cavlc.264: 1 frames, worst x8.31
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed2-q22-refresh4-cbr-low.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x7.06.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed2-q22-refresh4-cbr-low.264: 1 frames, worst x7.06
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed3-q24-layers2-fixed-cbr-step-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x3.83.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed3-q24-layers2-fixed-cbr-step-cavlc.264: 2 frames, worst x3.83
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed6-q30-ltr-loss-cbr-step.264: RATE CONTROL WARNINGS in 1 encode(s): 0 mispredicted frames, worst x1.00.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed6-q30-ltr-loss-cbr-step.264: 0 frames, worst x1.00
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed7-q32-resize-cbr-low-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 4 mispredicted frames, worst x20.98.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed7-q32-resize-cbr-low-cavlc.264: 4 frames, worst x20.98
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed9-q36-refresh7-cbr-high-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.32.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed9-q36-refresh7-cbr-high-cavlc.264: 1 frames, worst x4.32
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed10-q38-layers2-fixed-cbr-low.264: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x10.69.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed10-q38-layers2-fixed-cbr-low.264: 2 frames, worst x10.69
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed11-q40-layers2-fixed-ltr-loss-cbr-step-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x4.01.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed11-q40-layers2-fixed-ltr-loss-cbr-step-cavlc.264: 2 frames, worst x4.01
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed12-q42-flat-cbr-high.264: RATE CONTROL WARNINGS in 1 encode(s): 0 mispredicted frames, worst x1.00.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed12-q42-flat-cbr-high.264: 0 frames, worst x1.00
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed14-q46-refresh4-cbr-step.264: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x6.00.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed14-q46-refresh4-cbr-step.264: 2 frames, worst x6.00
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed15-q19-layers3-cbr-low-cavlc.264: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x14.50.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/h264-1884x64-seed15-q19-layers3-cbr-low-cavlc.264: 2 frames, worst x14.50
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed1-q20-refresh4-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x3.64.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed1-q20-refresh4-cbr-low.hevc: 2 frames, worst x3.64
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed2-q22-layers3-fixed-ltr-loss-cbr-high.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x5.12.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed2-q22-layers3-fixed-ltr-loss-cbr-high.hevc: 1 frames, worst x5.12
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed5-q28-layers2-fixed-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x4.39.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed5-q28-layers2-fixed-cbr-low.hevc: 2 frames, worst x4.39
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed7-q32-refresh4-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x5.08.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed7-q32-refresh4-cbr-step.hevc: 2 frames, worst x5.08
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed9-q36-layers2-fixed-ltr-loss-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.86.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed9-q36-layers2-fixed-ltr-loss-cbr-low.hevc: 1 frames, worst x3.86
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed11-q40-layers2-fixed-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 0 mispredicted frames, worst x1.00.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed11-q40-layers2-fixed-cbr-step.hevc: 0 frames, worst x1.00
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed13-q44-resize-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 4 mispredicted frames, worst x5.94.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed13-q44-resize-cbr-low.hevc: 4 frames, worst x5.94
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed15-q19-layers2-fixed-ltr-loss-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x7.84.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-128x96-seed15-q19-layers2-fixed-ltr-loss-cbr-step.hevc: 1 frames, worst x7.84
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed1-q20-refresh4-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.42.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed1-q20-refresh4-cbr-low.hevc: 1 frames, worst x3.42
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed2-q22-layers3-fixed-ltr-loss-cbr-high.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x10.08.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed2-q22-layers3-fixed-ltr-loss-cbr-high.hevc: 1 frames, worst x10.08
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed3-q24-ltr-loss-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x3.80.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed3-q24-ltr-loss-cbr-step.hevc: 2 frames, worst x3.80
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed5-q28-layers2-fixed-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x5.05.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed5-q28-layers2-fixed-cbr-low.hevc: 3 frames, worst x5.05
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed7-q32-refresh4-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x6.41.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed7-q32-refresh4-cbr-step.hevc: 2 frames, worst x6.41
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed9-q36-layers2-fixed-ltr-loss-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x5.65.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed9-q36-layers2-fixed-ltr-loss-cbr-low.hevc: 2 frames, worst x5.65
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed10-q38-layers3-fixed-cbr-high.hevc: RATE CONTROL WARNINGS in 1 encode(s): 0 mispredicted frames, worst x1.00.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed10-q38-layers3-fixed-cbr-high.hevc: 0 frames, worst x1.00
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed11-q40-layers2-fixed-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x5.33.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed11-q40-layers2-fixed-cbr-step.hevc: 1 frames, worst x5.33
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed13-q44-resize-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 4 mispredicted frames, worst x7.59.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed13-q44-resize-cbr-low.hevc: 4 frames, worst x7.59
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed15-q19-layers2-fixed-ltr-loss-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.52.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-136x104-seed15-q19-layers2-fixed-ltr-loss-cbr-step.hevc: 1 frames, worst x3.52
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed1-q20-refresh4-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.26.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed1-q20-refresh4-cbr-low.hevc: 1 frames, worst x3.26
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed2-q22-layers3-fixed-ltr-loss-cbr-high.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x5.45.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed2-q22-layers3-fixed-ltr-loss-cbr-high.hevc: 1 frames, worst x5.45
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed3-q24-ltr-loss-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.12.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed3-q24-ltr-loss-cbr-step.hevc: 1 frames, worst x3.12
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed5-q28-layers2-fixed-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x7.48.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed5-q28-layers2-fixed-cbr-low.hevc: 2 frames, worst x7.48
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed7-q32-refresh4-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x9.47.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed7-q32-refresh4-cbr-step.hevc: 3 frames, worst x9.47
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed9-q36-layers2-fixed-ltr-loss-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x4.50.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed9-q36-layers2-fixed-ltr-loss-cbr-low.hevc: 2 frames, worst x4.50
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed10-q38-layers3-fixed-cbr-high.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.05.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed10-q38-layers3-fixed-cbr-high.hevc: 1 frames, worst x4.05
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed13-q44-resize-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x8.85.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed13-q44-resize-cbr-low.hevc: 3 frames, worst x8.85
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed15-q19-layers2-fixed-ltr-loss-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x3.56.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-200x120-seed15-q19-layers2-fixed-ltr-loss-cbr-step.hevc: 3 frames, worst x3.56
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed1-q20-refresh4-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.40.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed1-q20-refresh4-cbr-low.hevc: 1 frames, worst x4.40
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed2-q22-layers3-fixed-ltr-loss-cbr-high.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.96.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed2-q22-layers3-fixed-ltr-loss-cbr-high.hevc: 1 frames, worst x3.96
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed5-q28-layers2-fixed-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x6.66.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed5-q28-layers2-fixed-cbr-low.hevc: 1 frames, worst x6.66
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed7-q32-refresh4-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x6.70.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed7-q32-refresh4-cbr-step.hevc: 2 frames, worst x6.70
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed10-q38-layers3-fixed-cbr-high.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.37.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed10-q38-layers3-fixed-cbr-high.hevc: 1 frames, worst x4.37
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed13-q44-resize-cbr-low.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x5.74.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed13-q44-resize-cbr-low.hevc: 1 frames, worst x5.74
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed11-q40-layers2-fixed-cbr-step.hevc: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.00.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/hevc-1884x64-seed11-q40-layers2-fixed-cbr-step.hevc: 1 frames, worst x4.00
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed1-q128-layers2-fixed-cbr-low-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 5 mispredicted frames, worst x8.59.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed1-q128-layers2-fixed-cbr-low-fi.ivf: 5 frames, worst x8.59
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed2-q216-layers3-fixed-cbr-high-lf.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x7.82.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed2-q216-layers3-fixed-cbr-high-lf.ivf: 1 frames, worst x7.82
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed4-q201-refresh4-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x3.58.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed4-q201-refresh4-cbr-low.ivf: 2 frames, worst x3.58
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed3-q113-layers2-fixed-ltr-loss-cbr-step-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x6.68.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed3-q113-layers2-fixed-ltr-loss-cbr-step-lf-fi.ivf: 2 frames, worst x6.68
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed5-q98-spatial-l2t1-cbr-high-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 0 mispredicted frames, worst x1.00.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed5-q98-spatial-l2t1-cbr-high-fi.ivf: 0 frames, worst x1.00
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed6-q186-spatial-l2t2-cbr-step-lf.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x4.08.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed6-q186-spatial-l2t2-cbr-step-lf.ivf: 2 frames, worst x4.08
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed8-q171-spatial-l2t3-key-cbr-high.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x7.41.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed8-q171-spatial-l2t3-key-cbr-high.ivf: 1 frames, worst x7.41
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed9-q68-spatial-l3t1-indep-cbr-step-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 0 mispredicted frames, worst x1.00.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed9-q68-spatial-l3t1-indep-cbr-step-fi.ivf: 0 frames, worst x1.00
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed11-q53-spatial-l3t3-key-cbr-low-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x7.78.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed11-q53-spatial-l3t3-key-cbr-low-lf-fi.ivf: 2 frames, worst x7.78
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed14-q126-ltr-loss-cbr-low-lf.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x4.66.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed14-q126-ltr-loss-cbr-low-lf.ivf: 2 frames, worst x4.66
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed15-q214-layers3-fixed-ltr-loss-cbr-high-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x8.67.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-128x96-seed15-q214-layers3-fixed-ltr-loss-cbr-high-lf-fi.ivf: 1 frames, worst x8.67
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed1-q128-layers2-fixed-cbr-low-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 4 mispredicted frames, worst x8.52.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed1-q128-layers2-fixed-cbr-low-fi.ivf: 4 frames, worst x8.52
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed3-q113-layers2-fixed-ltr-loss-cbr-step-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x6.76.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed3-q113-layers2-fixed-ltr-loss-cbr-step-lf-fi.ivf: 3 frames, worst x6.76
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed4-q201-refresh4-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 4 mispredicted frames, worst x4.05.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed4-q201-refresh4-cbr-low.ivf: 4 frames, worst x4.05
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed2-q216-layers3-fixed-cbr-high-lf.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x5.98.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed2-q216-layers3-fixed-cbr-high-lf.ivf: 1 frames, worst x5.98
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed6-q186-spatial-l2t2-cbr-step-lf.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.32.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed6-q186-spatial-l2t2-cbr-step-lf.ivf: 1 frames, worst x3.32
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed8-q171-spatial-l2t3-key-cbr-high.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x7.70.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed8-q171-spatial-l2t3-key-cbr-high.ivf: 1 frames, worst x7.70
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed9-q68-spatial-l3t1-indep-cbr-step-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.32.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed9-q68-spatial-l3t1-indep-cbr-step-fi.ivf: 1 frames, worst x3.32
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed11-q53-spatial-l3t3-key-cbr-low-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x11.35.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed11-q53-spatial-l3t3-key-cbr-low-lf-fi.ivf: 2 frames, worst x11.35
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed12-q141-flat-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x3.78.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed12-q141-flat-cbr-step.ivf: 2 frames, worst x3.78
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed14-q126-ltr-loss-cbr-low-lf.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x10.10.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed14-q126-ltr-loss-cbr-low-lf.ivf: 1 frames, worst x10.10
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed15-q214-layers3-fixed-ltr-loss-cbr-high-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x8.30.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-136x104-seed15-q214-layers3-fixed-ltr-loss-cbr-high-lf-fi.ivf: 1 frames, worst x8.30
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed1-q128-layers2-fixed-cbr-low-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x6.51.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed1-q128-layers2-fixed-cbr-low-fi.ivf: 2 frames, worst x6.51
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed3-q113-layers2-fixed-ltr-loss-cbr-step-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x4.51.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed3-q113-layers2-fixed-ltr-loss-cbr-step-lf-fi.ivf: 2 frames, worst x4.51
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed2-q216-layers3-fixed-cbr-high-lf.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x5.30.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed2-q216-layers3-fixed-cbr-high-lf.ivf: 1 frames, worst x5.30
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed4-q201-refresh4-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x4.15.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed4-q201-refresh4-cbr-low.ivf: 2 frames, worst x4.15
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed8-q171-spatial-l2t3-key-cbr-high.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.93.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed8-q171-spatial-l2t3-key-cbr-high.ivf: 1 frames, worst x3.93
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed9-q68-spatial-l3t1-indep-cbr-step-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.20.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed9-q68-spatial-l3t1-indep-cbr-step-fi.ivf: 1 frames, worst x3.20
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed11-q53-spatial-l3t3-key-cbr-low-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x9.01.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed11-q53-spatial-l3t3-key-cbr-low-lf-fi.ivf: 3 frames, worst x9.01
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed12-q141-flat-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x5.38.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed12-q141-flat-cbr-step.ivf: 2 frames, worst x5.38
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed14-q126-ltr-loss-cbr-low-lf.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x5.37.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed14-q126-ltr-loss-cbr-low-lf.ivf: 1 frames, worst x5.37
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed15-q214-layers3-fixed-ltr-loss-cbr-high-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.66.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-200x120-seed15-q214-layers3-fixed-ltr-loss-cbr-high-lf-fi.ivf: 1 frames, worst x4.66
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed1-q128-layers2-fixed-cbr-low-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x6.25.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed1-q128-layers2-fixed-cbr-low-fi.ivf: 2 frames, worst x6.25
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed3-q113-layers2-fixed-ltr-loss-cbr-step-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.69.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed3-q113-layers2-fixed-ltr-loss-cbr-step-lf-fi.ivf: 1 frames, worst x3.69
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed2-q216-layers3-fixed-cbr-high-lf.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x6.69.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed2-q216-layers3-fixed-cbr-high-lf.ivf: 1 frames, worst x6.69
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed6-q186-spatial-l2t2-cbr-step-lf.ivf: RATE CONTROL WARNINGS in 1 encode(s): 4 mispredicted frames, worst x5.75.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed6-q186-spatial-l2t2-cbr-step-lf.ivf: 4 frames, worst x5.75
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed8-q171-spatial-l2t3-key-cbr-high.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.29.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed8-q171-spatial-l2t3-key-cbr-high.ivf: 1 frames, worst x4.29
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed9-q68-spatial-l3t1-indep-cbr-step-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.35.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed9-q68-spatial-l3t1-indep-cbr-step-fi.ivf: 1 frames, worst x3.35
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed11-q53-spatial-l3t3-key-cbr-low-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x10.94.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed11-q53-spatial-l3t3-key-cbr-low-lf-fi.ivf: 2 frames, worst x10.94
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed12-q141-flat-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.93.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed12-q141-flat-cbr-step.ivf: 1 frames, worst x4.93
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed15-q214-layers3-fixed-ltr-loss-cbr-high-lf-fi.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.49.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/av1-1884x64-seed15-q214-layers3-fixed-ltr-loss-cbr-high-lf-fi.ivf: 1 frames, worst x4.49
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed1-q239-spatial-l2t1-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x7.96.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed1-q239-spatial-l2t1-cbr-low.ivf: 2 frames, worst x7.96
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed3-q205-layers2-fixed-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.04.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed3-q205-layers2-fixed-cbr-step.ivf: 1 frames, worst x3.04
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed5-q171-spatial-l3t1-key-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x10.47.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed5-q171-spatial-l3t1-key-cbr-low.ivf: 3 frames, worst x10.47
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed6-q154-ltr-loss-cbr-high.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.65.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed6-q154-ltr-loss-cbr-high.ivf: 1 frames, worst x4.65
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed7-q137-spatial-l2t1-key-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.42.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed7-q137-spatial-l2t1-key-cbr-step.ivf: 1 frames, worst x3.42
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed9-q103-resize-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 5 mispredicted frames, worst x8.20.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed9-q103-resize-cbr-low.ivf: 5 frames, worst x8.20
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed13-q35-spatial-l3t3-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x9.07.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-128x96-seed13-q35-spatial-l3t3-cbr-low.ivf: 3 frames, worst x9.07
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed1-q239-spatial-l2t1-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 4 mispredicted frames, worst x11.96.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed1-q239-spatial-l2t1-cbr-low.ivf: 4 frames, worst x11.96
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed5-q171-spatial-l3t1-key-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x14.61.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed5-q171-spatial-l3t1-key-cbr-low.ivf: 3 frames, worst x14.61
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed7-q137-spatial-l2t1-key-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x3.43.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed7-q137-spatial-l2t1-key-cbr-step.ivf: 2 frames, worst x3.43
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed9-q103-resize-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 5 mispredicted frames, worst x12.03.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed9-q103-resize-cbr-low.ivf: 5 frames, worst x12.03
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed11-q69-layers2-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.39.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed11-q69-layers2-cbr-step.ivf: 1 frames, worst x3.39
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed13-q35-spatial-l3t3-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 6 mispredicted frames, worst x22.74.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed13-q35-spatial-l3t3-cbr-low.ivf: 6 frames, worst x22.74
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed14-q18-layers3-fixed-cbr-high.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.37.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-136x104-seed14-q18-layers3-fixed-cbr-high.ivf: 1 frames, worst x4.37
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed1-q239-spatial-l2t1-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x7.15.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed1-q239-spatial-l2t1-cbr-low.ivf: 1 frames, worst x7.15
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed3-q205-layers2-fixed-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.55.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed3-q205-layers2-fixed-cbr-step.ivf: 1 frames, worst x3.55
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed5-q171-spatial-l3t1-key-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x8.87.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed5-q171-spatial-l3t1-key-cbr-low.ivf: 1 frames, worst x8.87
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed7-q137-spatial-l2t1-key-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x3.34.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed7-q137-spatial-l2t1-key-cbr-step.ivf: 2 frames, worst x3.34
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed9-q103-resize-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x9.57.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed9-q103-resize-cbr-low.ivf: 3 frames, worst x9.57
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed11-q69-layers2-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x3.73.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed11-q69-layers2-cbr-step.ivf: 1 frames, worst x3.73
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed13-q35-spatial-l3t3-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 3 mispredicted frames, worst x12.44.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed13-q35-spatial-l3t3-cbr-low.ivf: 3 frames, worst x12.44
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed14-q18-layers3-fixed-cbr-high.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.27.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed14-q18-layers3-fixed-cbr-high.ivf: 1 frames, worst x4.27
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed15-q1-spatial-sparse-cbr-step-t2-s0.67-i4-il0.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.37.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-200x120-seed15-q1-spatial-sparse-cbr-step-t2-s0.67-i4-il0.ivf: 1 frames, worst x4.37
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed1-q239-spatial-l2t1-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x4.62.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed1-q239-spatial-l2t1-cbr-low.ivf: 1 frames, worst x4.62
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed3-q205-layers2-fixed-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x4.14.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed3-q205-layers2-fixed-cbr-step.ivf: 2 frames, worst x4.14
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed5-q171-spatial-l3t1-key-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x7.05.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed5-q171-spatial-l3t1-key-cbr-low.ivf: 2 frames, worst x7.05
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed7-q137-spatial-l2t1-key-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x4.15.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed7-q137-spatial-l2t1-key-cbr-step.ivf: 2 frames, worst x4.15
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed11-q69-layers2-cbr-step.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x5.98.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed11-q69-layers2-cbr-step.ivf: 1 frames, worst x5.98
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed13-q35-spatial-l3t3-cbr-low.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x11.04.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed13-q35-spatial-l3t3-cbr-low.ivf: 1 frames, worst x11.04
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed14-q18-layers3-fixed-cbr-high.ivf: RATE CONTROL WARNINGS in 1 encode(s): 1 mispredicted frames, worst x6.82.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed14-q18-layers3-fixed-cbr-high.ivf: 1 frames, worst x6.82
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed15-q1-spatial-sparse-cbr-step-t2-s0.67-i4-il0.ivf: RATE CONTROL WARNINGS in 1 encode(s): 2 mispredicted frames, worst x6.14.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/syntax-stress/nanocodec-run-b4q20sj4/vp9-1884x64-seed15-q1-spatial-sparse-cbr-step-t2-s0.67-i4-il0.ivf: 2 frames, worst x6.14
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+syntax stress: 256/256 streams match every decoder (/home/ubuntu/ncbox/jobs/rel15-enc/src/target/release/nanocodec)

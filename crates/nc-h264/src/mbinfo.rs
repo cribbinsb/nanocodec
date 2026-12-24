@@ -16,10 +16,76 @@ pub enum MbKind {
     Intra8x8,
     /// `P_L0_16x16`, `P_L0_L0_16x8`, `P_L0_L0_8x16` or `P_8x8` (all
     /// `P_L0_8x8` sub-macroblocks), every partition with the reference
-    /// index [`MbInfo::ref_idx`].
+    /// index [`ListMotion::ref_idx`]; in a B slice the `B_*` type of that
+    /// shape whose partitions all predict from the same list or lists.
     Inter,
-    /// `P_Skip`: predicted vector, no residual.
+    /// `B_Direct_16x16`: derived motion ([`crate::direct`]), coded residual.
+    Direct,
+    /// `P_Skip` or `B_Skip`: derived motion, no residual.
     Skip,
+}
+
+/// Reference lists a macroblock can predict from (list 1 in B slices only).
+pub const LISTS: usize = 2;
+
+/// A macroblock's motion in one reference list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListMotion {
+    /// `ref_idx_lX` of every partition: one per macroblock, as the engine
+    /// chooses one reference per macroblock; [`Self::NO_REFERENCE`] where the
+    /// macroblock does not predict from the list (intra macroblocks: neither).
+    pub ref_idx: i8,
+    /// The motion vector of each 8x8 quadrant, raster (zero if unused).
+    pub mvs: [Mv; 4],
+    /// `|mvd|` per component of each 8x8 quadrant, for the mvd context of
+    /// later blocks (zero where no `mvd` was coded, §9.3.3.1.1.7).
+    pub abs_mvd: [[u16; 2]; 4],
+}
+
+impl ListMotion {
+    /// `refIdxLX` of a list that is not used (§8.4.1.3.2).
+    pub const NO_REFERENCE: i8 = -1;
+
+    /// The motion of a list the macroblock does not predict from.
+    pub const UNUSED: Self = Self {
+        ref_idx: Self::NO_REFERENCE,
+        mvs: [Mv::ZERO; 4],
+        abs_mvd: [[0; 2]; 4],
+    };
+
+    /// Vectors `mvs` into reference `ref_idx`, no `mvd` coded.
+    pub const fn new(ref_idx: i8, mvs: [Mv; 4]) -> Self {
+        Self {
+            ref_idx,
+            mvs,
+            ..Self::UNUSED
+        }
+    }
+
+    /// Whether the macroblock predicts from the list.
+    pub const fn is_used(&self) -> bool {
+        self.ref_idx >= 0
+    }
+
+    /// Whether all four quadrants have one vector.
+    pub fn is_uniform(&self) -> bool {
+        self.mvs.iter().all(|&mv| mv == self.mvs[0])
+    }
+}
+
+/// The vectors of a macroblock in a B slice: per list, those of the four 8x8
+/// quadrants, or `None` where it does not predict from the list. Each list
+/// has one picture, so there is no reference index.
+pub type BVectors = [Option<[Mv; 4]>; LISTS];
+
+/// [`BVectors`] as a macroblock's record, with the `|mvd|`s coded for them.
+pub fn b_motion(vectors: &BVectors, abs_mvd: [[[u16; 2]; 4]; LISTS]) -> [ListMotion; LISTS] {
+    core::array::from_fn(|list| {
+        vectors[list].map_or(ListMotion::UNUSED, |mvs| ListMotion {
+            abs_mvd: abs_mvd[list],
+            ..ListMotion::new(0, mvs)
+        })
+    })
 }
 
 /// How an inter macroblock is partitioned for motion (`mb_type`, Table 7-13;
@@ -75,11 +141,8 @@ pub struct MbInfo {
     pub chroma_dc_coded: [bool; 2],
     /// `coded_block_flag` of each chroma AC 4x4 block, bit `by * 2 + bx`.
     pub chroma_ac_coded: [u8; 2],
-    /// The motion vector of each 8x8 quadrant, raster (zero for intra).
-    pub mvs: [Mv; 4],
-    /// `|mvd|` per component of each 8x8 quadrant, for the mvd context of
-    /// later blocks (zero for skipped and intra macroblocks, §9.3.3.1.1.7).
-    pub abs_mvd: [[u16; 2]; 4],
+    /// The motion in each reference list.
+    pub motion: [ListMotion; LISTS],
     /// `transform_size_8x8_flag` (0 where it is not coded).
     pub transform_8x8: bool,
     /// `intra_chroma_pred_mode` (DC for inter and skipped macroblocks).
@@ -90,10 +153,6 @@ pub struct MbInfo {
     /// `QP_Y` (§7.4.5): the predicted QP when no `mb_qp_delta` was coded.
     /// Deblocking averages it across each edge (§8.7.2.2).
     pub qp: u8,
-    /// `ref_idx_l0` of every partition (0 for skipped and intra
-    /// macroblocks): one per macroblock, as the engine chooses one
-    /// reference per macroblock.
-    pub ref_idx: u8,
 }
 
 impl MbInfo {
@@ -124,7 +183,7 @@ impl MbInfo {
         self.cbp_luma != 0 || self.luma_dc_coded
     }
 
-    /// True for `P_Skip`.
+    /// True for `P_Skip` and `B_Skip`.
     pub fn is_skip(&self) -> bool {
         self.kind == MbKind::Skip
     }

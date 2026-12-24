@@ -1,5 +1,109 @@
 # Changelog
 
+## 0.15.0 (2026-12-24)
+
+Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached
+to the GitHub release (x86_64 and aarch64) are PGO builds.
+
+### Encoders
+
+- **Fixed: HEVC streams with temporal layers broke a rule of the standard.** They set the temporal
+  nesting flags in the VPS and SPS (and so in MP4 and MKV headers), which require the pictures above the
+  base layer to be marked as temporal sub-layer access pictures (NAL types TSA_N and TSA_R, H.265
+  §7.4.2.2); they were marked as ordinary trailing pictures (TRAIL_N, TRAIL_R). Affected: every HEVC
+  stream coded with two or three temporal layers (`--temporal-layers`, `--scalability L1T2` or `L1T3`,
+  `layers.count`, fixed or adaptive) by every release from 0.1.0 to 0.14.0. No HEVC preset turns layers
+  on by itself. They decode correctly in the decoders we test with, but a strict stream checker may
+  reject the streams, and a server could not see from the NAL types where a receiver may switch up a
+  layer. Only the NAL unit type of those pictures changes; HEVC streams without layers are unchanged.
+  `nanocodec extract` and `packetize` of 0.14.0 and earlier refuse the new types.
+
+- **Fixed: the H.264 level left out the decoded picture buffer.** `level_idc` was chosen from the picture size,
+  the frame rate and the bitrate, not from the reference frames the stream keeps (`MaxDpbMbs`, H.264
+  Table A-1). With the default four, small pictures at low frame rates were labelled level 1.1 and need
+  1.2: more than 225 macroblocks (320x180 to 352x288) at up to 10 frames per second (7.5 at 352x288), at a fixed
+  quantizer or a bitrate under about 240 kbit/s. Only that one byte of the sequence parameter set changes; at
+  larger sizes or higher rates nothing does.
+
+- **First-key refinement runs again wherever it is set.** Shortly after the first key frame, the encoder
+  re-spends bits on well-predicted blocks. Switching the reuse term off (0.14.0) had also switched this
+  off in many presets. CBR streams change at HEVC faster, fast, medium and slower; H.264 and VP9 faster and
+  up; AV2 faster and fast; VVC faster, fast, slower and veryslow. On 16 development clips with one key frame in
+  150: J -0.6 to -1.4 % at the six presets checked, from about three of the clips. It acts once per
+  stream, so long streams gain less.
+
+- **Fixed: `--frame-drop` in a stream whose temporal pattern changes.** An input dropped just where frames
+  without layers follow a layered section moved the old section's place on, so the next frames were coded in
+  the old pattern instead of the one chosen. In H.264 the encoder can then stop with an error, as a frame
+  refers to a picture the decoder no longer holds. Affected: 0.13.0 to 0.14.0, streams with adaptive
+  temporal layers, a bitrate and `--frame-drop` (or the libraries' `frame_drop`). The presets with such
+  layers are H.264 veryfast, faster and fast, AV1 veryfast and faster, and AV2 faster and fast; in other
+  presets and codecs, `layers.count` 2 or 3. It is rare: of 182 streams at those presets and very low rates
+  one changed (H.264 faster), and none stopped. Streams without frame dropping are unchanged.
+
+- **Fixed: `--simulate-loss` left out two frames** where it named one that `--frame-drop` had dropped in a layered
+  AV1 or VP9 stream without delay.
+
+- **New, off by default: one frame of delay, with B frames, in H.264, HEVC, AV1, AV2, VP9 and VVC**
+  (`structure.delay_frames=1`). Frames can be coded in pairs, the second first, so that the first can predict from
+  both sides; the encoder chooses by section between pairs, layered pairs, plain order and temporal layers. Every frame leaves exactly one frame interval later than without it. Streams that leave it off are unchanged.
+  - **Gain** against no delay at medium, CBR, first second included, on 33 held-out clips (J, 95 % range, negative is better):
+    AV1 -7.1 % (-9.7 to -4.6), HEVC -6.8 % (-10.8 to -3.2), H.264 -6.4 % (-8.9 to -4.2), AV2 -4.7 % (-6.6 to -2.8),
+    VP9 -4.7 % (-7.0 to -2.5), VVC -4.2 % (-7.5 to -1.1). By set: our own clips -5.0 to -10.1 %, VC-1K -2.5 to -5.1 % (AV2 not clear of zero),
+    AOM-CTC -1.8 to -7.9 % (not clear of zero there in HEVC and VVC). Some fast outdoor scenes lose, the worst by about 15 % (VVC).
+    CPU is not in these figures, and only medium was measured on held-out clips.
+  - **The automatic choice** gains another 1.2 ± 0.9 % over pairs throughout (J plus instructions; 54 clips, six codecs). This is a second
+    look at clips first used with an earlier table, which gave 1.2 ± 1.0 %. Clear on VC-1K (-1.8 %) and in AV1 (-3.0 %), AV2 (-3.3 %) and
+    H.264 (-1.2 %); on our own clips (-0.5 ± 1.2 %) and in HEVC, VP9 and VVC no gain is shown, nor
+    on five streams of two to three minutes (-0.6 ± 2.1 %; a fixed surveillance camera lost 1.5 %). Choosing costs at most 0.15 % of the
+    instructions. After a scene cut it learns afresh.
+  - **Limits of the choice:** streams with spatial layers stay in pairs. A light that blinks every few pictures keeps it from deciding, so the
+    pattern in force stays; blinking every 10 pictures made it switch often and lose 0.6 to 0.8 dB against pairs (synthetic). Shake that moves
+    every picture independently of the last makes it leave pairs where pairs are better (synthetic; real shaking clips gain, by an offline estimate).
+  - **CPU at medium, measured with pairs throughout:** HEVC +9 % and AV1 +7 % cycles on an Apple M4, +13 and +12 % on a Jetson. By instruction counts
+    only: H.264 +14 %, VP9 level, AV2 -4 %, VVC -9 %.
+  - **Works with** a new stream size (`Encoder::set_resolution`, `--resize`), long-term references with loss reports,
+    intra refresh (H.264, HEVC, VVC, AV1), AV1's adaptive coded size, spatial layers (AV1, VP9), frame dropping, MP4 and Matroska files and
+    `nanocodec session`. A lost frame that others need freezes two pictures instead of one.
+  - **Limits:** Chrome's WebRTC does not play H.264 with B frames: leave the delay off there. HEVC is untested in
+    Chrome's WebRTC. NVIDIA's own bitstream parser (`vp9_cuvid`) leaves out frames shown by `show_existing_frame`, so it does not
+    play VP9's pairs. A fixed B pattern (`structure.pattern` 4 or 5) is refused in streams with temporal layers.
+  - **For callers:** `structure.pattern` fixes one pattern (pairs, layered pairs, flat, L1T2, L1T3), and a caller's own rate
+    controller may change it at every mini-GOP. Rust callers use `Encoder::new_delayed` and `encode_delayed`. With frame dropping, VP9, AV1
+    and AV2 return a few bytes for a dropped frame that must be sent (`FrameMetadata::stands_in`; `dropped` still
+    means nothing to send).
+- **One frame of delay in the browser demo and module.** Each live view has "One frame of delay" under Advanced, off by
+  default, for all six codecs (`delay=1` in a link). A comparison with such a view shows all its views one frame
+  later, on the same source picture. It goes with long-term references, intra refresh and spatial layers, not with a
+  fixed number of temporal layers.
+
+### Libraries
+
+- **B frames in the C API and over RTP** (`structure.delay_frames`, off by default as above; H.264, HEVC, AV1 and VP9 in the C API, VVC
+  too with `encode --rtp`). An encode call may then give no packet, or two: `nc_encoder_next_packet` fetches the
+  second, and `nc_encoder_flush` the last ones at the end. The decoder gives pictures in display order through
+  `nc_decoder_next_picture`; `nc_decoder_release` shows what waits for a lost picture, so that a loss adds no delay.
+  Existing callers need no change but must be recompiled: `nc_picture` has a new last field, `index`.
+  Chrome's own WebRTC receiver plays AV1 and VP9 streams with B frames, and not H.264 ones (docs/handoff/rtp.md).
+- **Our H.264, HEVC and VVC decoders show pictures sooner in streams with B frames that reorder by one
+  picture:** as soon as nothing can come before them, not one picture later. The order is the same. In other encoders' streams of
+  this kind, a picture that a later key frame tells the decoder to discard may now have been shown already.
+- **H.264 with B frames counts pictures one apart** (`pic_order_cnt_lsb`), so that a decoder knows at once that none is missing.
+- **Rust:** `nc_encoder::SentUnits` turns the frames of any encoder into units to send; `rtp_layer_frames` takes one.
+  `nc_rtp::LayerFrame` has a new field, `disposable`.
+- **RTP receiver:** a unit may be older than the one before it. The playout deadline looks at the two units after a gap.
+  With a Dependency Descriptor, a damaged frame that no other needs (the top layer of L1T2) no longer asks for a key frame.
+- **RTP, a known departure:** in AV1 and VP9 streams with B frames a hidden picture shares the RTP frame of the picture
+  shown with it. RFC 9628 §4.2 requires a VP9 picture ID of its own for it, and the AV1 format's Appendix A one coded frame in an
+  RTP frame; Chrome plays only the form we send (docs/handoff/rtp.md).
+- **Fixed: VVC pictures around a key picture inside a sequence (CRA, GDR)** are output in order; those waiting left early.
+
+### Configuration
+
+- **H.264 `slower` is removed.** It coded slightly worse than `slow` and took about 1.2 times its
+  time; use `slow`, whose streams are unchanged. `--preset slower` with H.264 is now an error that
+  lists the codec's presets. The other codecs keep theirs.
+
 ## 0.14.0 (2026-12-22)
 
 Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached

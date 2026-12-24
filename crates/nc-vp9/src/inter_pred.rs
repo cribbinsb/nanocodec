@@ -113,6 +113,41 @@ pub(crate) fn predict(
     window: &mut [u8],
     out: &mut [u8],
 ) {
+    predict_as::<false>(dsp, reference, plane, position, mv, filter, window, out);
+}
+
+/// [`predict`], averaged into what `out` holds, the other reference's prediction:
+/// both are rounded to 8 bits first (compound prediction, `VP9 §8.5.2`).
+pub(crate) fn average(
+    dsp: &nc_dsp::Dsp,
+    reference: &Picture,
+    plane: PlaneIndex,
+    position: &BlockPosition,
+    mv: Mv,
+    filter: nc_dsp::Vp9Filter,
+    window: &mut [u8],
+    out: &mut [u8],
+) {
+    predict_as::<true>(dsp, reference, plane, position, mv, filter, window, out);
+}
+
+/// [`predict`] or, with `AVERAGE`, [`average`].
+#[inline]
+fn predict_as<const AVERAGE: bool>(
+    dsp: &nc_dsp::Dsp,
+    reference: &Picture,
+    plane: PlaneIndex,
+    position: &BlockPosition,
+    mv: Mv,
+    filter: nc_dsp::Vp9Filter,
+    window: &mut [u8],
+    out: &mut [u8],
+) {
+    let convolve = if AVERAGE {
+        nc_dsp::Dsp::vp9_convolve_avg_into
+    } else {
+        nc_dsp::Dsp::vp9_convolve_into
+    };
     let subsampling = u32::from(plane != PlaneIndex::Y);
     let side = (position.size * MI_SIZE) >> subsampling;
     let (row, col) = clamped_plane_mv(mv, position, subsampling, side as i32);
@@ -159,26 +194,30 @@ pub(crate) fn predict(
     {
         let padded = plane.padded_view();
         let start = (top + pad_y) as usize * padded.stride() + (left + pad_x) as usize;
-        dsp.vp9_convolve(
+        convolve(
+            dsp,
             filter,
             &padded.data()[start..],
             padded.stride(),
             frac,
             (side, side),
             out,
+            side,
         );
         return;
     }
     // Otherwise build it (in the caller's scratch, not zeroed per block)
     // with the reference's edge replication.
     fill_window(&view, (width, height), (left, top), (span, span), window);
-    dsp.vp9_convolve(
+    convolve(
+        dsp,
         filter,
         &window[..span * span],
         span,
         frac,
         (side, side),
         out,
+        side,
     );
 }
 

@@ -6,13 +6,13 @@ tools/web/replay-debug-report.py must find zero mismatches in it.
 The report is asked for through its dialog (More, Debug report…): Cancel saves
 nothing, Download saves the report with or without the coded streams as ticked.
 
-Two runs: two live views (live H.264 and AV1 on the default clip, `?views=live`),
+Three runs: two live views (live H.264 and AV1 on the default clip, `?views=live`),
 with "Request keyframes" pressed and A's target rate changed midway and the
 streams embedded, where the native re-encode must give every access unit
 the page coded and the shown bitrate, PSNR and times must follow from the
-report's window; and a pre-encoded view beside a live one with analysis on
+report's window; a pre-encoded view beside a live one with analysis on
 (PSNR-Y/Cb/Cr checked too), without streams, whose report must stay under
-MAX_DEFAULT_BYTES.
+MAX_DEFAULT_BYTES; and VP9 with two spatial layers.
 
   NC_NANOCODEC_BIN=path/to/nanocodec python3 web/tests/debug-report.py
 """
@@ -47,6 +47,11 @@ def report_of(page, path: Path, streams: bool) -> Path:
     page.locator('#pause').click()
     page.wait_for_function("document.querySelector('#runtime-label').textContent === 'Paused'", timeout=30000)
     page.wait_for_timeout(1000)
+    return report_of_paused(page, path, streams)
+
+
+def report_of_paused(page, path: Path, streams: bool = True) -> Path:
+    """Save the paused page's debug report to `path`."""
     open_dialog(page)
     page.locator('#debug-streams').set_checked(streams)
     with page.expect_download() as download:
@@ -131,6 +136,12 @@ def main():
         assert report.stat().st_size < MAX_DEFAULT_BYTES, report.stat().st_size
         assert all('stream' not in view for view in parse_state(report)['views'])
         replay(report)
+        page.goto(f'http://127.0.0.1:{server.server_port}/?codec=vp9&preset=fast&size=640x360&fps=30&kbps=400')
+        page.locator('.spatial-layers').nth(1).select_option('2')
+        page.wait_for_function("document.querySelector('#summary').textContent.includes('2 spatial layers')", timeout=30000)
+        layered = report_of(page, Path(scratch) / 'layers.md', streams=True)
+        assert parse_state(layered)['views'][1]['config']['spatialLayers'] == 2
+        replay(layered)
         browser.close()
     server.shutdown()
     assert not errors, errors

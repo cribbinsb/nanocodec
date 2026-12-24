@@ -52,6 +52,8 @@ mod layout;
 mod merge_syntax;
 mod motion;
 mod motion_candidates;
+#[cfg(test)]
+pub(crate) use motion_candidates::reference_lists;
 mod motion_refine;
 mod temporal;
 #[cfg(test)]

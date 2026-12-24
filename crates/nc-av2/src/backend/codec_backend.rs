@@ -4,21 +4,17 @@
 
 use super::{
     Av2Backend, DEFAULT_PARAMS, FRAME_PARAMS, KeySignalling, MAX_DIMENSION, MAX_QINDEX,
-    MAX_SUPERBLOCKS, MIN_BLOCK_LOG2, RATE_MODEL, SMOOTH_CANDIDATE, SUPERBLOCK_LOG2, cfl_search,
-    flex_mv_search, frame_qm_levels, inter_mode_bits, layering, reference_lists, to_av2, to_engine,
+    MAX_SUPERBLOCKS, MIN_BLOCK_LOG2, RATE_MODEL, SUPERBLOCK_LOG2, frame_qm_levels, inter_mode_bits,
+    layering, maps_slots, reference_lists, to_av2, to_engine,
 };
 use crate::backend::ToolParams;
-use crate::block_coder::{
-    BlockCoder, CoderOptions, EstimateModels, FilterSearch, FinishedTile, SplitPolicy,
-    WholeSamplePredictors,
-};
+use crate::block_coder::{BlockCoder, FinishedTile, WholeSamplePredictors};
 use crate::ccso::{CcsoParams, CcsoSource};
 use crate::cdef::CdefParams;
 use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader, REFERENCE_SLOTS, REFRESH_ALL};
 use crate::interp_filter::FrameFilter;
 use crate::physical_slots::PhysicalSlots;
-use crate::pre_tx_skip::PreTxSkip;
 use crate::prediction::InterpFilter;
 use crate::transform::QuantDeltas;
 use crate::tx_size::MAX_CODED_LOG2;
@@ -33,6 +29,17 @@ use nc_encoder::{
 use std::rc::Rc;
 
 impl CodecBackend for Av2Backend {
+    const OUTPUT_DELAY: nc_encoder::Support = nc_encoder::Support::Provided;
+    /// The anchor is output only once a later picture is output at once
+    /// (`implicit_output_frame`, AV2 §7.21.3): the picture between. In a layer
+    /// of its own that picture could be left out, and the anchor would come late.
+    const REORDERED_LAYERS: bool = false;
+    const STAND_IN_REPEATS_ANCHOR: bool = true;
+    const SPLIT_PAIR: Option<nc_encoder::PairSplitter> = None;
+    const SPATIAL_FRAMING: nc_encoder::SpatialFraming = nc_encoder::SpatialFraming::NONE;
+    const PAIR_SKIP: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the pair is offered as a compound mode and decided with the others",
+    );
     const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "not implemented: AV2 loads CDFs from primary_ref_frame as AV1 does, so the same mechanism would apply (docs/handoff/context-chain.md)",
     );
@@ -43,9 +50,7 @@ impl CodecBackend for Av2Backend {
 
     type LeafChoices = crate::block_coder::Av2LeafChoices;
 
-    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "not implemented: compound prediction; codec-hook-inventory-2026-12-04.md tool families",
-    );
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Provided;
     const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "not implemented: whether AV2 compound may pair a reference with itself is to be checked; codec-hook-inventory-2026-12-04.md tool families",
     );
@@ -271,6 +276,7 @@ impl CodecBackend for Av2Backend {
                     "av2.flex_mv",
                     params.flex_mv,
                 ),
+                reordered_output: nc_encoder::delays_output(&config.params),
             },
             if nc_encoder::holds_second_reference(&config.params) {
                 packet::LONG_ORDER_HINT_BITS
@@ -289,16 +295,14 @@ impl CodecBackend for Av2Backend {
                 &config.params,
             )),
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
-            order_hint: 0,
-            display_order: 0,
+            next_display_order: 0,
             slot_display_orders: [0; REFERENCE_SLOTS as usize],
             // Every stream that keeps a picture in the long-term slot (a
             // second reference or a long-term reference, flat or beside
             // temporal layers): after a key AV2 holds the key in its first
             // slot only, so a long-term reference naming the engine's slot
             // directly found it empty (recovery from the key frame).
-            physical: nc_encoder::uses_long_term_slot(&config.params)
-                .then_some(PhysicalSlots::AFTER_KEY),
+            physical: maps_slots(config).then_some(PhysicalSlots::AFTER_KEY),
             qindex: 0,
             quant_deltas: QuantDeltas::NONE,
             noise_sigma: 0.0,
@@ -365,10 +369,56 @@ impl CodecBackend for Av2Backend {
 
     /// The last high-quality frame (`refs.second`) as reference rank 1: a
     /// second `ref_frame_idx` entry (`num_total_refs` 2) and a per-block
-    /// single-reference symbol (AVM `read_single_ref`). No compound
-    /// prediction between the two, and no skip mode beside them.
+    /// single-reference symbol (AVM `read_single_ref`). Blocks average the
+    /// two only in a picture shown between them
+    /// ([`Self::supports_compound_reference`]).
     fn supports_second_reference(&self) -> bool {
         true
+    }
+
+    /// In a picture between two (`bidirectional.rs`). Averaging two past
+    /// pictures is legal too, and unmeasured here.
+    fn supports_compound_reference(&self) -> bool {
+        self.averages_references()
+    }
+
+    fn compound_mode_bits(&mut self, block: &Block, primary_mv: Mv, secondary_mv: Mv) -> f32 {
+        self.pair_bits(block, (primary_mv, secondary_mv))
+    }
+
+    fn pair_merge_candidates(&mut self, block: &Block, out: &mut Vec<(Mv, ReferenceChoice)>) {
+        self.listed_pairs(block, out);
+    }
+
+    fn encode_compound_block(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &nc_common::Source<'_>,
+        primary_reference: &Picture,
+        secondary_reference: &Picture,
+        recon: &mut Picture,
+    ) {
+        let (PredictionMode::Inter(primary_mv), ReferenceChoice::Compound { secondary_mv }) =
+            (decision.mode, decision.reference)
+        else {
+            unreachable!("compound blocks carry an inter decision and a compound reference");
+        };
+        let coder = self.coder();
+        coder.set_block_offset(decision.qp_offset);
+        coder
+            .encode_pair(
+                (block.x, block.y),
+                block.size(),
+                (to_av2(primary_mv), to_av2(secondary_mv)),
+                source,
+                [primary_reference, secondary_reference],
+                recon,
+            )
+            .expect("engine decisions are codable");
+        // As after a single-reference block (`encode_block`): the trial that
+        // lost to the pair may have left the second reference selected.
+        coder.select_reference(0);
     }
 
     fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
@@ -405,11 +455,7 @@ impl CodecBackend for Av2Backend {
     /// search in switchable frames ranks with regular, the filter every
     /// block starts its filter search from.
     fn luma_filter(&self) -> Option<nc_dsp::Filter> {
-        let filter = match self.frame_filter {
-            FrameFilter::Fixed(filter) => filter,
-            FrameFilter::Switchable => InterpFilter::Regular,
-        };
-        Some(filter.kernel())
+        Some(self.ranking_filter().kernel())
     }
 
     // The engine's exact luma candidates are reused by the block encode
@@ -424,13 +470,7 @@ impl CodecBackend for Av2Backend {
         prediction: &[u8],
         stats: nc_dsp::Variance,
     ) {
-        // A fixed frame filter predicts every block with this kernel; a
-        // switchable block's filter search starts from regular, the kernel
-        // the engine ranks with there (`luma_filter`).
-        let frame_filter = match self.frame_filter {
-            FrameFilter::Fixed(filter) => filter,
-            FrameFilter::Switchable => InterpFilter::Regular,
-        };
+        let frame_filter = self.ranking_filter();
         if frame_filter.kernel() != filter {
             return;
         }
@@ -442,6 +482,18 @@ impl CodecBackend for Av2Backend {
             prediction,
             stats.sse,
         );
+    }
+
+    fn cache_pair_luma(
+        &mut self,
+        block: &Block,
+        first_mv: Mv,
+        second: ReferenceChoice,
+        prediction: &[u8],
+    ) {
+        if let ReferenceChoice::Compound { secondary_mv } = second {
+            self.keep_pair_luma(block, (first_mv, secondary_mv), prediction);
+        }
     }
 
     const REUSE_PLANNED_LUMA_STATS: bool = true;
@@ -561,6 +613,7 @@ impl CodecBackend for Av2Backend {
             noise_sigma,
             // Intra refresh is not provided (`INTRA_REFRESH` false): always `None`.
             refresh: _,
+            beside_refresh: _,
             chroma_error_ratio,
         } = context;
         self.psy_rd = *psy_rd;
@@ -743,79 +796,7 @@ impl CodecBackend for Av2Backend {
         } else {
             TxSetMode::IntraDct
         };
-        let policy = |value: f32| match value.round() as u8 {
-            0 => SplitPolicy::Never,
-            1 => SplitPolicy::RateDistortion,
-            _ => SplitPolicy::Always,
-        };
-        let (split, intra_split, intra_type_retry) = if self.key {
-            let split = policy(self.params.tx_split);
-            (split, split, true)
-        } else {
-            (
-                policy(self.params.p_tx_split),
-                policy(self.params.p_intra_tx_split),
-                self.params.p_intra_type_retry >= 0.5,
-            )
-        };
-        let qm_levels = frame_qm_levels(self.qindex, &self.params);
-        let options = CoderOptions {
-            adaptive_cdf: self.params.cdf_adaptation >= 0.5,
-            split,
-            intra_split,
-            intra_type_retry,
-            cfl: cfl_search(&self.params),
-            estimates: if self.params.coeff_rate_model >= 0.5 {
-                EstimateModels::Modelled
-            } else {
-                EstimateModels::Frozen
-            },
-            // Planned past qindex 255 (`FramePlan::lambda_scale`): λ follows
-            // the planned step, and residual is thinned and proven zero
-            // against it (√ of the λ scale times the coded step), as HEVC.
-            lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared)
-                * f64::from(plan.lambda_scale),
-            headroom_step: plan.lambda_scale.sqrt(),
-            rounding: self.rounding(),
-            quant_deltas: self.quant_deltas,
-            qm_levels,
-            delta_q: self.frame_delta_q().is_some(),
-            filter: self.frame_filter,
-            skip_mode: self
-                .skip_mode_enabled()
-                .then(|| self.params.skip_mode_candidates.round() as usize),
-            filter_search: FilterSearch {
-                candidates: self.switchable_candidates().unwrap_or(&SMOOTH_CANDIDATE),
-                max_gain: f64::from(self.gates.interp_search_max_gain),
-                psy_strength: self.psy_strength,
-            },
-            intra: self.intra_search(),
-            inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
-            cdef: self.cdef_mode(),
-            ccso: self.sequence.ccso,
-            intra_tools: self.sequence.intra_tools,
-            tx_set: self.tx_set,
-            levels: self.level_coding(),
-            tcq_prune_bits: (self.params.tcq_prune_bits > 0.0)
-                .then_some(self.params.tcq_prune_bits),
-            trim: self.trim_options(),
-            trellis: self.trellis.filter(|t| t.covers(self.key)).map(|mut t| {
-                t.lambda_scale = t.lambda_scale_for(self.key);
-                t
-            }),
-            pre_tx_skip: (self.params.pre_tx_skip >= 0.5).then_some(PreTxSkip {
-                energy: self.params.pre_tx_skip_energy,
-                score: self.params.pre_tx_skip_score,
-                texture_scale: self.params.pre_tx_texture_scale,
-                luma_dominant: self.params.pre_tx_luma_dominant >= 0.5,
-            }),
-            skip_estimate: (self.params.skip_estimate > 0.0).then_some(self.params.skip_estimate),
-            chroma_weight: self.chroma_weight(),
-            zero_test_texture_scale: (self.params.zero_test_texture_scale > 0.0)
-                .then_some(self.params.zero_test_texture_scale),
-            reference_lists: self.sequence.reference_lists,
-            flex_mv: flex_mv_search(&self.params, self.sequence.flexible_mv_resolution),
-        };
+        let options = self.coder_options();
         self.start_coder(&options);
     }
 
@@ -1097,7 +1078,8 @@ impl CodecBackend for Av2Backend {
         } else {
             let (reference, refresh_flags) = self.slot_signalling();
             let header = InterHeader {
-                order_hint: self.order_hint,
+                order_hint: self.order_hint_at(self.current_display_order()),
+                shown_later: self.references.shown_later(),
                 quantizer: self.qindex,
                 quant_deltas: self.quant_deltas,
                 transform_select: self.qindex != 0,
@@ -1107,7 +1089,8 @@ impl CodecBackend for Av2Backend {
                 reference,
                 second_reference: self.second_slot(),
                 adaptive_cdf,
-                cross_frame_context: self.inherits_context,
+                context_reference: self.inherits_context.then(|| self.context_rank()),
+                compound: self.averages_references(),
                 derived_primary: false,
                 deblock: self.deblock,
                 cdef: self.cdef,
@@ -1119,13 +1102,18 @@ impl CodecBackend for Av2Backend {
             };
             packet::inter_with_qm(
                 &self.sequence,
-                self.references.position.layer,
+                self.references.temporal_id(),
                 header,
                 qm_levels,
                 &tile,
             )
         };
         packet.expect("validated AV2 headers")
+    }
+
+    fn drop_between(&mut self) -> Vec<u8> {
+        self.repeat_anchor()
+            .expect("a copy of a reference is codable")
     }
 
     fn commit_frame(&mut self) {
@@ -1151,18 +1139,18 @@ impl CodecBackend for Av2Backend {
             }
         }
         let context = self.frame_context.take();
-        self.display_order = self.current_display_order();
+        let display_order = self.current_display_order();
         for (slot, slot_context) in self.slot_contexts.iter_mut().enumerate() {
             if refresh & (1 << slot) != 0 {
                 slot_context.clone_from(&context);
-                self.slot_display_orders[slot] = self.display_order;
+                self.slot_display_orders[slot] = display_order;
             }
         }
-        // A key frame has order hint 0, so the next inter frame's is 1.
-        self.order_hint = if self.key {
+        self.next_display_order = if self.key {
             1
         } else {
-            (self.order_hint + 1) & ((1 << self.sequence.order_hint_bits) - 1)
+            self.next_display_order
+                .max(self.current_display_order() + 1)
         };
     }
 }

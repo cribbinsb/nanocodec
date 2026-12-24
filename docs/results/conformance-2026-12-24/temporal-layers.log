@@ -1,0 +1,336 @@
+h264 L1T2 fixed    352x288  ip11  max T1  117930 bytes  PASS
+h264 L1T2 fixed    352x288  ip11  max T0  107520 bytes  PASS
+h264 L1T2 fixed    200x120  ip6   max T1   30582 bytes  PASS
+h264 L1T2 fixed    200x120  ip6   max T0   27477 bytes  PASS
+h264 L1T2 fixed    128x96   ip300 max T1   49921 bytes  PASS
+h264 L1T2 fixed    128x96   ip300 max T0   42468 bytes  PASS
+h264 L1T2 fixed    64x64    ip300 max T1  111486 bytes  PASS
+h264 L1T2 fixed    64x64    ip300 max T0   90363 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 3094 bits, first coding 95184 bits (x30.76), kept 95184 bits, buffer 0.26 -> 0.51
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 95184 b vs forecast 3094 b = 30.76x
+nanocodec: RATE CONTROL OVERSIZED PICTURE input 16: non-key 112272 b = 11.2 frame drains
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=1 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x30.76 coded_frames=[2]
+h264 L1T2 adaptive 352x288  ip300 max T1   77398 bytes  PASS
+h264 L1T2 adaptive 352x288  ip300 max T0   75456 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 1118 bits, first coding 45320 bits (x40.54), kept 1216 bits, buffer 0.28 -> 0.21
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 45320 b vs forecast 1118 b = 18.13x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x40.53 coded_frames=[2]
+h264 L1T2 adaptive 200x120  ip13  max T1   38038 bytes  PASS
+h264 L1T2 adaptive 200x120  ip13  max T0   36987 bytes  PASS
+h264 L1T3 fixed    352x288  ip11  max T2   97264 bytes  PASS
+h264 L1T3 fixed    352x288  ip11  max T1   86565 bytes  PASS
+h264 L1T3 fixed    352x288  ip11  max T0   72135 bytes  PASS
+h264 L1T3 fixed    200x120  ip6   max T2   28792 bytes  PASS
+h264 L1T3 fixed    200x120  ip6   max T1   25697 bytes  PASS
+h264 L1T3 fixed    200x120  ip6   max T0   23434 bytes  PASS
+h264 L1T3 fixed    128x96   ip300 max T2   43356 bytes  PASS
+h264 L1T3 fixed    128x96   ip300 max T1   35843 bytes  PASS
+h264 L1T3 fixed    128x96   ip300 max T0   27041 bytes  PASS
+h264 L1T3 fixed    64x64    ip300 max T2   96715 bytes  PASS
+h264 L1T3 fixed    64x64    ip300 max T1   75411 bytes  PASS
+h264 L1T3 fixed    64x64    ip300 max T0   54852 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 3094 bits, first coding 95184 bits (x30.76), kept 95184 bits, buffer 0.26 -> 0.51
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 95184 b vs forecast 3094 b = 30.76x
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 33053 bits, first coding 115880 bits (x3.51), kept 115880 bits, buffer 0.45 -> 0.77
+nanocodec: RATE CONTROL OVERSIZED PICTURE input 4: non-key 115880 b = 11.6 frame drains
+nanocodec: RATE CONTROL MISPREDICTION frame 24 role T0: predicted 105640 bits, first coding 16296 bits (x0.15), kept 16296 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 24 S0T0: first coding 16296 b vs forecast 105640 b = 0.15x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=2 buffer_overrun=0 oversized_picture=1 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=3 worst=x30.76 coded_frames=[2,4,24]
+h264 L1T3 adaptive 352x288  ip300 max T2   71320 bytes  PASS
+h264 L1T3 adaptive 352x288  ip300 max T1   69716 bytes  PASS
+h264 L1T3 adaptive 352x288  ip300 max T0   68107 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 1118 bits, first coding 45320 bits (x40.54), kept 1216 bits, buffer 0.28 -> 0.21
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 45320 b vs forecast 1118 b = 18.13x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x40.53 coded_frames=[2]
+h264 L1T3 adaptive 200x120  ip13  max T2   38757 bytes  PASS
+h264 L1T3 adaptive 200x120  ip13  max T1   37677 bytes  PASS
+h264 L1T3 adaptive 200x120  ip13  max T0   36987 bytes  PASS
+temporal layer conformance: all operating points bit-exact
+hevc L1T2 fixed    352x288  ip11  max T1  124921 bytes  PASS
+hevc L1T2 fixed    352x288  ip11  max T0  114685 bytes  PASS
+hevc L1T2 fixed    200x120  ip6   max T1   30128 bytes  PASS
+hevc L1T2 fixed    200x120  ip6   max T0   27311 bytes  PASS
+hevc L1T2 fixed    128x96   ip300 max T1   58245 bytes  PASS
+hevc L1T2 fixed    128x96   ip300 max T0   49284 bytes  PASS
+hevc L1T2 fixed    64x64    ip300 max T1  125315 bytes  PASS
+hevc L1T2 fixed    64x64    ip300 max T0  100740 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 5843 bits, first coding 69224 bits (x11.85), kept 69224 bits, buffer 0.23 -> 0.39
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 69224 b vs forecast 5843 b = 11.85x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x11.85 coded_frames=[2]
+hevc L1T2 adaptive 352x288  ip300 max T1   66818 bytes  PASS
+hevc L1T2 adaptive 352x288  ip300 max T0   65229 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 1018 bits, first coding 24648 bits (x24.21), kept 1888 bits, buffer 0.27 -> 0.21
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 24648 b vs forecast 1018 b = 9.86x
+nanocodec: RATE CONTROL MISPREDICTION frame 6 role T0: predicted 731 bits, first coding 11640 bits (x15.92), kept 792 bits, buffer 0.01 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 6 S0T0: first coding 11640 b vs forecast 731 b = 4.66x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=2 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x24.21 coded_frames=[2,6]
+hevc L1T2 adaptive 200x120  ip13  max T1   38013 bytes  PASS
+hevc L1T2 adaptive 200x120  ip13  max T0   36656 bytes  PASS
+hevc L1T3 fixed    352x288  ip11  max T2  103081 bytes  PASS
+hevc L1T3 fixed    352x288  ip11  max T1   92567 bytes  PASS
+hevc L1T3 fixed    352x288  ip11  max T0   78256 bytes  PASS
+hevc L1T3 fixed    200x120  ip6   max T2   28603 bytes  PASS
+hevc L1T3 fixed    200x120  ip6   max T1   25748 bytes  PASS
+hevc L1T3 fixed    200x120  ip6   max T0   23602 bytes  PASS
+hevc L1T3 fixed    128x96   ip300 max T2   50099 bytes  PASS
+hevc L1T3 fixed    128x96   ip300 max T1   41073 bytes  PASS
+hevc L1T3 fixed    128x96   ip300 max T0   31108 bytes  PASS
+hevc L1T3 fixed    64x64    ip300 max T2  106942 bytes  PASS
+hevc L1T3 fixed    64x64    ip300 max T1   82378 bytes  PASS
+hevc L1T3 fixed    64x64    ip300 max T0   58462 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 5843 bits, first coding 69224 bits (x11.85), kept 69224 bits, buffer 0.23 -> 0.39
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 69224 b vs forecast 5843 b = 11.85x
+nanocodec: RATE CONTROL MISPREDICTION frame 24 role T0: predicted 82864 bits, first coding 18040 bits (x0.22), kept 18040 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 24 S0T0: first coding 18040 b vs forecast 82864 b = 0.22x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=2 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x11.85 coded_frames=[2,24]
+hevc L1T3 adaptive 352x288  ip300 max T2   66027 bytes  PASS
+hevc L1T3 adaptive 352x288  ip300 max T1   64988 bytes  PASS
+hevc L1T3 adaptive 352x288  ip300 max T0   63541 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 1018 bits, first coding 24648 bits (x24.21), kept 1888 bits, buffer 0.27 -> 0.21
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 24648 b vs forecast 1018 b = 9.86x
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 1403 bits, first coding 25000 bits (x17.82), kept 832 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 8 S0T0: first coding 25000 b vs forecast 1403 b = 10.00x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=2 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x24.21 coded_frames=[2,8]
+hevc L1T3 adaptive 200x120  ip13  max T2   38429 bytes  PASS
+hevc L1T3 adaptive 200x120  ip13  max T1   37360 bytes  PASS
+hevc L1T3 adaptive 200x120  ip13  max T0   36542 bytes  PASS
+temporal layer conformance: all operating points bit-exact
+av1  L1T2 fixed    352x288  ip11  max T1  242023 bytes  PASS
+av1  L1T2 fixed    352x288  ip11  max T0  225281 bytes  PASS
+av1  L1T2 fixed    200x120  ip6   max T1   49976 bytes  PASS
+av1  L1T2 fixed    200x120  ip6   max T0   45447 bytes  PASS
+av1  L1T2 fixed    128x96   ip300 max T1   63855 bytes  PASS
+av1  L1T2 fixed    128x96   ip300 max T0   50900 bytes  PASS
+av1  L1T2 fixed    64x64    ip300 max T1  154923 bytes  PASS
+av1  L1T2 fixed    64x64    ip300 max T0  116625 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 5533 bits, first coding 87208 bits (x15.76), kept 87208 bits, buffer 0.23 -> 0.46
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 87208 b vs forecast 5533 b = 15.76x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x15.76 coded_frames=[2]
+av1  L1T2 adaptive 352x288  ip300 max T1   71139 bytes  PASS
+av1  L1T2 adaptive 352x288  ip300 max T0   68969 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 1227 bits, first coding 30952 bits (x25.23), kept 1808 bits, buffer 0.27 -> 0.21
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 30952 b vs forecast 1227 b = 12.38x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x25.22 coded_frames=[2]
+av1  L1T2 adaptive 200x120  ip13  max T1   40757 bytes  PASS
+av1  L1T2 adaptive 200x120  ip13  max T0   39708 bytes  PASS
+av1  L1T3 fixed    352x288  ip11  max T2  195708 bytes  PASS
+av1  L1T3 fixed    352x288  ip11  max T1  179000 bytes  PASS
+av1  L1T3 fixed    352x288  ip11  max T0  155267 bytes  PASS
+av1  L1T3 fixed    200x120  ip6   max T2   46604 bytes  PASS
+av1  L1T3 fixed    200x120  ip6   max T1   42065 bytes  PASS
+av1  L1T3 fixed    200x120  ip6   max T0   38813 bytes  PASS
+av1  L1T3 fixed    128x96   ip300 max T2   56673 bytes  PASS
+av1  L1T3 fixed    128x96   ip300 max T1   43566 bytes  PASS
+av1  L1T3 fixed    128x96   ip300 max T0   29495 bytes  PASS
+av1  L1T3 fixed    64x64    ip300 max T2  126943 bytes  PASS
+av1  L1T3 fixed    64x64    ip300 max T1   88736 bytes  PASS
+av1  L1T3 fixed    64x64    ip300 max T0   54252 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 5533 bits, first coding 87208 bits (x15.76), kept 87208 bits, buffer 0.23 -> 0.46
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 87208 b vs forecast 5533 b = 15.76x
+nanocodec: RATE CONTROL MISPREDICTION frame 12 role T0: predicted 2500 bits, first coding 13928 bits (x5.57), kept 13928 bits, buffer 0.14 -> 0.12
+nanocodec: RATE CONTROL FORECAST MISS input 12 S0T0: first coding 13928 b vs forecast 2500 b = 5.57x
+nanocodec: RATE CONTROL MISPREDICTION frame 18 role T0: predicted 3974 bits, first coding 15600 bits (x3.93), kept 15600 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL MISPREDICTION frame 20 role T0: predicted 8275 bits, first coding 25904 bits (x3.13), kept 25904 bits, buffer 0.00 -> 0.02
+nanocodec: RATE CONTROL MISPREDICTION frame 24 role T0: predicted 96152 bits, first coding 26544 bits (x0.28), kept 26544 bits, buffer 0.00 -> 0.02
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=2 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=5 worst=x15.76 coded_frames=[2,12,18,20,24]
+av1  L1T3 adaptive 352x288  ip300 max T2   66518 bytes  PASS
+av1  L1T3 adaptive 352x288  ip300 max T1   64362 bytes  PASS
+av1  L1T3 adaptive 352x288  ip300 max T0   62420 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 1227 bits, first coding 30952 bits (x25.23), kept 1808 bits, buffer 0.27 -> 0.21
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 30952 b vs forecast 1227 b = 12.38x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x25.22 coded_frames=[2]
+av1  L1T3 adaptive 200x120  ip13  max T2   40278 bytes  PASS
+av1  L1T3 adaptive 200x120  ip13  max T1   39148 bytes  PASS
+av1  L1T3 adaptive 200x120  ip13  max T0   38520 bytes  PASS
+temporal layer conformance: all operating points bit-exact
+vp9  L1T2 fixed    352x288  ip11  max T1  249613 bytes  PASS
+vp9  L1T2 fixed    352x288  ip11  max T0  227158 bytes  PASS
+vp9  L1T2 fixed    200x120  ip6   max T1   51397 bytes  PASS
+vp9  L1T2 fixed    200x120  ip6   max T0   45589 bytes  PASS
+vp9  L1T2 fixed    128x96   ip300 max T1   86320 bytes  PASS
+vp9  L1T2 fixed    128x96   ip300 max T0   69549 bytes  PASS
+vp9  L1T2 fixed    64x64    ip300 max T1  202895 bytes  PASS
+vp9  L1T2 fixed    64x64    ip300 max T0  155646 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 13740 bits, first coding 91088 bits (x6.63), kept 91088 bits, buffer 0.32 -> 0.55
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 91088 b vs forecast 13740 b = 6.63x
+nanocodec: RATE CONTROL MISPREDICTION frame 22 role T0: predicted 147402 bits, first coding 27176 bits (x0.18), kept 27176 bits, buffer 0.00 -> 0.02
+nanocodec: RATE CONTROL FORECAST MISS input 22 S0T0: first coding 27176 b vs forecast 147402 b = 0.18x
+nanocodec: RATE CONTROL MISPREDICTION frame 24 role T0: predicted 146405 bits, first coding 21080 bits (x0.14), kept 21080 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 24 S0T0: first coding 21080 b vs forecast 146405 b = 0.14x
+nanocodec: RATE CONTROL MISPREDICTION frame 32 role T0: predicted 41103 bits, first coding 13216 bits (x0.32), kept 13216 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=3 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=4 worst=x6.95 coded_frames=[2,22,24,32]
+vp9  L1T2 adaptive 352x288  ip300 max T1   66865 bytes  PASS
+vp9  L1T2 adaptive 352x288  ip300 max T0   65258 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 1134 bits, first coding 38120 bits (x33.62), kept 1288 bits, buffer 0.27 -> 0.20
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 38120 b vs forecast 1134 b = 15.25x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x33.62 coded_frames=[2]
+vp9  L1T2 adaptive 200x120  ip13  max T1   42225 bytes  PASS
+vp9  L1T2 adaptive 200x120  ip13  max T0   40878 bytes  PASS
+vp9  L1T3 fixed    352x288  ip11  max T2  207973 bytes  PASS
+vp9  L1T3 fixed    352x288  ip11  max T1  185330 bytes  PASS
+vp9  L1T3 fixed    352x288  ip11  max T0  156656 bytes  PASS
+vp9  L1T3 fixed    200x120  ip6   max T2   48010 bytes  PASS
+vp9  L1T3 fixed    200x120  ip6   max T1   42213 bytes  PASS
+vp9  L1T3 fixed    200x120  ip6   max T0   38687 bytes  PASS
+vp9  L1T3 fixed    128x96   ip300 max T2   74217 bytes  PASS
+vp9  L1T3 fixed    128x96   ip300 max T1   57081 bytes  PASS
+vp9  L1T3 fixed    128x96   ip300 max T0   41216 bytes  PASS
+vp9  L1T3 fixed    64x64    ip300 max T2  171797 bytes  PASS
+vp9  L1T3 fixed    64x64    ip300 max T1  123618 bytes  PASS
+vp9  L1T3 fixed    64x64    ip300 max T0   85783 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 13740 bits, first coding 91088 bits (x6.63), kept 91088 bits, buffer 0.32 -> 0.55
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 91088 b vs forecast 13740 b = 6.63x
+nanocodec: RATE CONTROL MISPREDICTION frame 20 role T0: predicted 5775 bits, first coding 29448 bits (x5.10), kept 29448 bits, buffer 0.03 -> 0.06
+nanocodec: RATE CONTROL FORECAST MISS input 20 S0T0: first coding 29448 b vs forecast 5775 b = 5.10x
+nanocodec: RATE CONTROL MISPREDICTION frame 22 role T1: predicted 2360 bits, first coding 14248 bits (x6.04), kept 9240 bits, buffer 0.01 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 22 S0T1: first coding 14248 b vs forecast 2360 b = 5.70x
+nanocodec: RATE CONTROL MISPREDICTION frame 24 role T0: predicted 125788 bits, first coding 4608 bits (x0.04), kept 4608 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 24 S0T0: first coding 4608 b vs forecast 125788 b = 0.04x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=4 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=4 worst=x27.30 coded_frames=[2,20,22,24]
+vp9  L1T3 adaptive 352x288  ip300 max T2   68867 bytes  PASS
+vp9  L1T3 adaptive 352x288  ip300 max T1   67910 bytes  PASS
+vp9  L1T3 adaptive 352x288  ip300 max T0   66669 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 1134 bits, first coding 38120 bits (x33.62), kept 1288 bits, buffer 0.27 -> 0.20
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 38120 b vs forecast 1134 b = 15.25x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x33.62 coded_frames=[2]
+vp9  L1T3 adaptive 200x120  ip13  max T2   42111 bytes  PASS
+vp9  L1T3 adaptive 200x120  ip13  max T1   40986 bytes  PASS
+vp9  L1T3 adaptive 200x120  ip13  max T0   40249 bytes  PASS
+temporal layer conformance: all operating points bit-exact
+av2  L1T2 fixed    352x288  ip11  max T1   85227 bytes  PASS
+av2  L1T2 fixed    352x288  ip11  max T0   80023 bytes  PASS
+av2  L1T2 fixed    200x120  ip6   max T1   20232 bytes  PASS
+av2  L1T2 fixed    200x120  ip6   max T0   19294 bytes  PASS
+av2  L1T2 fixed    128x96   ip300 max T1   40353 bytes  PASS
+av2  L1T2 fixed    128x96   ip300 max T0   35674 bytes  PASS
+av2  L1T2 fixed    64x64    ip300 max T1  101818 bytes  PASS
+av2  L1T2 fixed    64x64    ip300 max T0   81352 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 2614 bits, first coding 56784 bits (x21.72), kept 56784 bits, buffer 0.33 -> 0.45
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 56784 b vs forecast 2614 b = 21.72x
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 14920 bits, first coding 54304 bits (x3.64), kept 54304 bits, buffer 0.38 -> 0.50
+nanocodec: RATE CONTROL MISPREDICTION frame 6 role T0: predicted 13442 bits, first coding 600 bits (x0.04), kept 600 bits, buffer 0.43 -> 0.37
+nanocodec: RATE CONTROL FORECAST MISS input 6 S0T0: first coding 600 b vs forecast 13442 b = 0.19x
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 17991 bits, first coding 3232 bits (x0.18), kept 3232 bits, buffer 0.30 -> 0.25
+nanocodec: RATE CONTROL FORECAST MISS input 8 S0T0: first coding 3232 b vs forecast 17991 b = 0.18x
+nanocodec: RATE CONTROL OVERSIZED PICTURE input 16: non-key 194992 b = 19.5 frame drains
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=3 buffer_overrun=0 oversized_picture=1 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=4 worst=x22.40 coded_frames=[2,4,6,8]
+av2  L1T2 adaptive 352x288  ip300 max T1   80423 bytes  PASS
+av2  L1T2 adaptive 352x288  ip300 max T0   79084 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 1466 bits, first coding 43712 bits (x29.82), kept 688 bits, buffer 0.20 -> 0.13
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 43712 b vs forecast 1466 b = 17.48x
+nanocodec: RATE CONTROL MISPREDICTION frame 6 role T0: predicted 780 bits, first coding 30176 bits (x38.69), kept 4488 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 6 S0T0: first coding 30176 b vs forecast 780 b = 12.07x
+nanocodec: RATE CONTROL MISPREDICTION frame 10 role T0: predicted 1211 bits, first coding 26752 bits (x22.09), kept 3720 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 10 S0T0: first coding 26752 b vs forecast 1211 b = 10.70x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=3 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=3 worst=x38.67 coded_frames=[2,6,10]
+av2  L1T2 adaptive 200x120  ip13  max T1   39388 bytes  PASS
+av2  L1T2 adaptive 200x120  ip13  max T0   36238 bytes  PASS
+av2  L1T3 fixed    352x288  ip11  max T2   73061 bytes  PASS
+av2  L1T3 fixed    352x288  ip11  max T1   67963 bytes  PASS
+av2  L1T3 fixed    352x288  ip11  max T0   60750 bytes  PASS
+av2  L1T3 fixed    200x120  ip6   max T2   19632 bytes  PASS
+av2  L1T3 fixed    200x120  ip6   max T1   18722 bytes  PASS
+av2  L1T3 fixed    200x120  ip6   max T0   17842 bytes  PASS
+av2  L1T3 fixed    128x96   ip300 max T2   31806 bytes  PASS
+av2  L1T3 fixed    128x96   ip300 max T1   27075 bytes  PASS
+av2  L1T3 fixed    128x96   ip300 max T0   20779 bytes  PASS
+av2  L1T3 fixed    64x64    ip300 max T2   87662 bytes  PASS
+av2  L1T3 fixed    64x64    ip300 max T1   66808 bytes  PASS
+av2  L1T3 fixed    64x64    ip300 max T0   48830 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 2614 bits, first coding 56784 bits (x21.72), kept 56784 bits, buffer 0.33 -> 0.45
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 56784 b vs forecast 2614 b = 21.72x
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 26733 bits, first coding 137336 bits (x5.14), kept 137336 bits, buffer 0.38 -> 0.77
+nanocodec: RATE CONTROL FORECAST MISS input 4 S0T0: first coding 137336 b vs forecast 26733 b = 5.14x
+nanocodec: RATE CONTROL OVERSIZED PICTURE input 4: non-key 137336 b = 13.7 frame drains
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 16022 bits, first coding 720 bits (x0.04), kept 720 bits, buffer 0.58 -> 0.51
+nanocodec: RATE CONTROL FORECAST MISS input 8 S0T0: first coding 720 b vs forecast 16022 b = 0.16x
+nanocodec: RATE CONTROL FORECAST MISS input 22 S0T1: first coding 11464 b vs forecast 2450 b = 4.59x
+nanocodec: RATE CONTROL MISPREDICTION frame 24 role T0: predicted 85344 bits, first coding 19056 bits (x0.22), kept 19056 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 24 S0T0: first coding 19056 b vs forecast 85344 b = 0.22x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=5 buffer_overrun=0 oversized_picture=1 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=4 worst=x22.25 coded_frames=[2,4,8,24]
+av2  L1T3 adaptive 352x288  ip300 max T2   67233 bytes  PASS
+av2  L1T3 adaptive 352x288  ip300 max T1   66275 bytes  PASS
+av2  L1T3 adaptive 352x288  ip300 max T0   65030 bytes  PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 1466 bits, first coding 43712 bits (x29.82), kept 688 bits, buffer 0.20 -> 0.13
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 43712 b vs forecast 1466 b = 17.48x
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 1221 bits, first coding 60328 bits (x49.41), kept 18536 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 8 S0T0: first coding 60328 b vs forecast 1221 b = 24.13x
+nanocodec: RATE CONTROL MISPREDICTION frame 10 role T1: predicted 3701 bits, first coding 20688 bits (x5.59), kept 368 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 10 S0T1: first coding 20688 b vs forecast 3701 b = 5.59x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=3 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=3 worst=x49.41 coded_frames=[2,8,10]
+av2  L1T3 adaptive 200x120  ip13  max T2   40847 bytes  PASS
+av2  L1T3 adaptive 200x120  ip13  max T1   38484 bytes  PASS
+av2  L1T3 adaptive 200x120  ip13  max T0   37899 bytes  PASS
+temporal layer conformance: all operating points bit-exact
+PASS L2-352x288-23-key11-fixed/T0: 13 frames
+PASS L2-352x288-23-key11-fixed/T1: 23 frames
+PASS L2-200x120-13-key6-fixed/T0: 7 frames
+PASS L2-200x120-13-key6-fixed/T1: 13 frames
+PASS L2-128x96-45-key300-fixed/T0: 23 frames
+PASS L2-128x96-45-key300-fixed/T1: 45 frames
+PASS L2-64x64-262-key300-fixed/T0: 131 frames
+PASS L2-64x64-262-key300-fixed/T1: 262 frames
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/vvc-temporal-layers-conformance/L2-200x120-40-key300-adaptive.vvc: RATE CONTROL WARNINGS in 1 encode(s): 6 mispredicted frames, worst x8.18.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/vvc-temporal-layers-conformance/L2-200x120-40-key300-adaptive.vvc: 6 frames, worst x8.18
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+PASS L2-200x120-40-key300-adaptive/T0: 34 frames
+PASS L2-200x120-40-key300-adaptive/T1: 40 frames
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/vvc-temporal-layers-conformance/L2-200x120-30-key13-adaptive.vvc: RATE CONTROL WARNINGS in 1 encode(s): 8 mispredicted frames, worst x31.44.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/vvc-temporal-layers-conformance/L2-200x120-30-key13-adaptive.vvc: 8 frames, worst x31.44
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+PASS L2-200x120-30-key13-adaptive/T0: 22 frames
+PASS L2-200x120-30-key13-adaptive/T1: 30 frames
+PASS L3-352x288-23-key11-fixed/T0: 7 frames
+PASS L3-352x288-23-key11-fixed/T1: 13 frames
+PASS L3-352x288-23-key11-fixed/T2: 23 frames
+PASS L3-200x120-13-key6-fixed/T0: 5 frames
+PASS L3-200x120-13-key6-fixed/T1: 7 frames
+PASS L3-200x120-13-key6-fixed/T2: 13 frames
+PASS L3-128x96-45-key300-fixed/T0: 12 frames
+PASS L3-128x96-45-key300-fixed/T1: 23 frames
+PASS L3-128x96-45-key300-fixed/T2: 45 frames
+PASS L3-64x64-262-key300-fixed/T0: 66 frames
+PASS L3-64x64-262-key300-fixed/T1: 131 frames
+PASS L3-64x64-262-key300-fixed/T2: 262 frames
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/vvc-temporal-layers-conformance/L3-200x120-40-key300-adaptive.vvc: RATE CONTROL WARNINGS in 1 encode(s): 5 mispredicted frames, worst x15.95.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/vvc-temporal-layers-conformance/L3-200x120-40-key300-adaptive.vvc: 5 frames, worst x15.95
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+PASS L3-200x120-40-key300-adaptive/T0: 31 frames
+PASS L3-200x120-40-key300-adaptive/T1: 34 frames
+PASS L3-200x120-40-key300-adaptive/T2: 40 frames
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!! /home/ubuntu/nanocodec-data/work/vvc-temporal-layers-conformance/L3-200x120-30-key13-adaptive.vvc: RATE CONTROL WARNINGS in 1 encode(s): 6 mispredicted frames, worst x37.61.
+!!! Do not judge or train on these streams before reading why.
+!!!   /home/ubuntu/nanocodec-data/work/vvc-temporal-layers-conformance/L3-200x120-30-key13-adaptive.vvc: 6 frames, worst x37.61
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+PASS L3-200x120-30-key13-adaptive/T0: 18 frames
+PASS L3-200x120-30-key13-adaptive/T1: 22 frames
+PASS L3-200x120-30-key13-adaptive/T2: 30 frames
+VVC temporal-layer conformance passed: 12 cases; /home/ubuntu/nanocodec-data/work/vvc-temporal-layers-conformance/report.json
+temporal layer conformance: all operating points bit-exact

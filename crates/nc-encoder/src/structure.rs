@@ -16,22 +16,53 @@
 //!                  pos 3: T2, refs slot 1, non-reference
 //! ```
 //!
+//! With a frame of delay (`structure.delay_frames`, `delay.rs`) also the B
+//! patterns, whose anchors are coded before the picture shown just before them
+//! (the numbers are display places in the mini-GOP):
+//!
+//! ```text
+//! pairs            period 2
+//!                  pos 0: 2, T0, refs base, becomes the new base
+//!                  pos 1: 1, top, refs the old base and the new one, non-reference
+//! layered pairs    period 4
+//!                  pos 0: 2, T1, refs base, refreshes spare
+//!                  pos 1: 1, top, refs base and spare, non-reference
+//!                  pos 2: 4, T0, refs base, refreshes base
+//!                  pos 3: 3, top, refs spare and base, non-reference
+//! ```
+//!
+//! **Any pattern can follow any other.** The structure keeps two slots. The
+//! *base* slot holds the newest T0 picture; the other, the *spare*, a
+//! picture only the mini-GOP in progress reads. Every pattern's first picture
+//! reads the base slot alone and every mini-GOP leaves its newest T0 there. A
+//! new base written to the spare slot swaps the two, which only the B patterns
+//! do: a stream coded without delay has its base in slot 0 throughout.
+//!
+//! **A cut.** A picture whose partner is not coded before it (a key follows, or
+//! a repeat, or nothing) is coded in order as a flat one and ends its mini-GOP.
+//!
 //! An adaptive structure (`TemporalStructure::adaptive`) chooses flat,
 //! L1T2 or (in a three-layer stream, under stricter limits) L1T3 per
 //! mini-GOP from the camera and scene motion the analysis measures,
 //! switching at T0 frames only. Every mini-GOP keeps the stream's
 //! signalling: an L1T2 mini-GOP of a three-layer stream labels its leaf T2.
 //!
-//! Every frame references exactly one earlier frame, so coding order is
-//! display order (no reorder delay). T0 frames reference only T0 frames,
+//! Without delay every frame references exactly one earlier frame, so coding
+//! order is display order. T0 frames reference only T0 frames,
 //! and top-layer frames are never referenced, so a decoder can drop the top
 //! layer (or keep T0 alone) and still decode what is left. A key frame
 //! refreshes every slot and restarts the pattern at position 0.
 
+use nc_analysis::grid::Grid;
 use nc_analysis::link::{FrameLink, MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
+use nc_analysis::mv::Mv;
 
+use crate::block_motion::BlockMotion;
 use crate::layer::LayerPosition;
 use crate::params::LayerParams;
+use crate::rate_control::api::{
+    CodingPlace, Complexity, PatternSet, ReorderedPicture, TemporalPattern,
+};
 
 /// Most temporal layers supported.
 pub const MAX_TEMPORAL_LAYERS: u8 = 3;
@@ -51,6 +82,12 @@ pub struct FrameReferences {
     /// than `reference` (`second_reference.rs`); `None` in a
     /// single-reference stream.
     pub secondary: Option<ReferenceLink>,
+    /// What the frame is in its B pattern; `None` in a pattern coded in
+    /// order.
+    pub reordered: Option<ReorderedPicture>,
+    /// The structure's slots that frames after this one still read, besides
+    /// those it refreshes.
+    pub kept: SlotMask,
     /// Where the frame's adapted entropy context comes from and goes, when
     /// that is not its primary reference (`context_chain.rs`): never a
     /// picture any frame predicts from.
@@ -89,8 +126,79 @@ impl FrameReferences {
         reference: FrameLink::PREVIOUS.reference,
         refresh: FrameLink::PREVIOUS.refresh,
         secondary: None,
+        reordered: None,
+        kept: SlotMask::only(0),
         context: ContextLink::PRIMARY,
     };
+
+    /// Whether `secondary` holds a frame shown after this one, coded before
+    /// it: its distance counts forwards.
+    #[must_use]
+    pub fn secondary_follows(&self) -> bool {
+        self.place() == CodingPlace::Between
+    }
+
+    /// The slot of the picture temporal motion candidates come from: the
+    /// reference's, or the secondary's where it follows the frame, whose vectors
+    /// cross it.
+    #[must_use]
+    pub fn collocated_slot(&self) -> usize {
+        self.secondary
+            .filter(|_| self.secondary_follows())
+            .unwrap_or(self.reference)
+            .slot
+    }
+
+    /// Whether the frame is shown after the one coded next.
+    #[must_use]
+    pub fn shown_later(&self) -> bool {
+        self.place() == CodingPlace::Anchor
+    }
+
+    /// Whether the frame repairs a loss from the long-term reference (`ltr.rs`):
+    /// no other frame's first reference is outside the structure's slots.
+    #[must_use]
+    pub fn is_recovery(&self) -> bool {
+        self.reference.slot >= STRUCTURE_SLOTS
+    }
+
+    fn place(&self) -> CodingPlace {
+        self.reordered
+            .map_or(CodingPlace::InOrder, |picture| picture.place)
+    }
+
+    /// Whether the frame ends its B pattern's mini-GOP early.
+    fn is_cut(&self) -> bool {
+        self.reordered
+            .is_some_and(|picture| picture.place == CodingPlace::InOrder)
+    }
+
+    /// The pattern of the frame's mini-GOP.
+    #[must_use]
+    pub fn pattern(&self) -> TemporalPattern {
+        self.reordered.map_or_else(
+            || {
+                TemporalPattern::of_layers(self.position.pattern_layers())
+                    .unwrap_or(TemporalPattern::Flat)
+            },
+            |picture| picture.pattern,
+        )
+    }
+
+    /// The frame's layer in its pattern, whether or not the stream signals it:
+    /// 0 for the frames later mini-GOPs predict from.
+    #[must_use]
+    pub fn layer(&self) -> u8 {
+        self.reordered
+            .map_or(self.position.layer, |picture| picture.layer)
+    }
+
+    /// The temporal id the frame is signalled with.
+    #[must_use]
+    pub fn temporal_id(&self) -> u8 {
+        self.reordered
+            .map_or(self.position.layer, |picture| picture.temporal_id)
+    }
 
     /// Whether no frame predicts from this frame's picture (the top temporal
     /// layer): the one definition every "disposable" test reads. A context
@@ -114,11 +222,14 @@ impl FrameReferences {
 
     /// The secondary reference's distance over the primary's, when the
     /// frame has one: motion measured against the primary is scaled by it
-    /// to seed the secondary's search.
+    /// to seed the secondary's search. Negative where the secondary follows
+    /// the frame: motion towards it points the other way.
     #[must_use]
     pub fn secondary_ratio(&self) -> Option<f32> {
         let primary = self.reference.distance.max(1) as f32;
-        self.secondary.map(|link| link.distance as f32 / primary)
+        let direction = if self.secondary_follows() { -1.0 } else { 1.0 };
+        self.secondary
+            .map(|link| direction * link.distance as f32 / primary)
     }
 
     /// The analysis link of this frame.
@@ -131,58 +242,206 @@ impl FrameReferences {
     }
 }
 
-/// One position of a mini-GOP pattern.
+/// Slots a structure reads from: the base and the spare.
+pub(crate) const STRUCTURE_SLOTS: usize = 2;
+
+/// One of the structure's two slots, by what it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// The newest T0 frame.
+    Base,
+    /// A frame the mini-GOP in progress reads.
+    Spare,
+}
+
+/// What a frame's reconstruction replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Replaces {
+    /// Nothing: no frame predicts from it.
+    Nothing,
+    /// The frame in this slot.
+    In(Slot),
+    /// The spare slot's frame, and the slot becomes the base; the old base
+    /// can still be read, as the spare.
+    NewBase,
+}
+
+/// One position of a mini-GOP pattern, in coding order.
 #[derive(Debug, Clone, Copy)]
 struct PatternEntry {
+    place: CodingPlace,
     layer: u8,
-    reference_slot: usize,
-    refresh: SlotMask,
+    reads: Slot,
+    /// The anchor shown after the frame, which it reads too.
+    following: Option<Slot>,
+    replaces: Replaces,
 }
 
-const fn entry(layer: u8, reference_slot: usize, refresh: SlotMask) -> PatternEntry {
+const fn in_order(layer: u8, reads: Slot, replaces: Replaces) -> PatternEntry {
     PatternEntry {
+        place: CodingPlace::InOrder,
         layer,
-        reference_slot,
-        refresh,
+        reads,
+        following: None,
+        replaces,
     }
 }
 
-/// The patterns, indexed by `layers - 1`.
-const PATTERNS: [&[PatternEntry]; MAX_TEMPORAL_LAYERS as usize] = [
-    &[entry(0, 0, SlotMask::only(0))],
-    &[entry(0, 0, SlotMask::only(0)), entry(1, 0, SlotMask::NONE)],
-    &[
-        entry(0, 0, SlotMask::only(0)),
-        entry(2, 0, SlotMask::NONE),
-        entry(1, 0, SlotMask::only(1)),
-        entry(2, 1, SlotMask::NONE),
-    ],
+const fn anchor(layer: u8, replaces: Replaces) -> PatternEntry {
+    PatternEntry {
+        place: CodingPlace::Anchor,
+        ..in_order(layer, Slot::Base, replaces)
+    }
+}
+
+const fn between(layer: u8, reads: Slot, following: Slot) -> PatternEntry {
+    PatternEntry {
+        place: CodingPlace::Between,
+        following: Some(following),
+        ..in_order(layer, reads, Replaces::Nothing)
+    }
+}
+
+/// A frame of a flat chain, and one that cuts a B pattern's mini-GOP.
+const FLAT_ENTRY: PatternEntry = in_order(0, Slot::Base, Replaces::In(Slot::Base));
+
+const TWO_LAYER: [PatternEntry; 2] = [FLAT_ENTRY, in_order(1, Slot::Base, Replaces::Nothing)];
+
+const THREE_LAYER: [PatternEntry; 4] = [
+    FLAT_ENTRY,
+    in_order(2, Slot::Base, Replaces::Nothing),
+    in_order(1, Slot::Base, Replaces::In(Slot::Spare)),
+    in_order(2, Slot::Spare, Replaces::Nothing),
 ];
 
-/// Entry `position` of the `pattern_layers`-layer pattern in a stream of
-/// `stream_layers` layers, its top layer labelled as the stream's top layer.
-fn pattern_entry(pattern_layers: u8, stream_layers: u8, position: usize) -> PatternEntry {
-    let mut entry = PATTERNS[usize::from(pattern_layers - 1)][position];
-    if pattern_layers > 1 && entry.layer + 1 == pattern_layers {
-        entry.layer = stream_layers - 1;
+const PAIRS: [PatternEntry; 2] = [
+    anchor(0, Replaces::NewBase),
+    between(1, Slot::Spare, Slot::Base),
+];
+
+const LAYERED_PAIRS: [PatternEntry; 4] = [
+    anchor(1, Replaces::In(Slot::Spare)),
+    between(2, Slot::Base, Slot::Spare),
+    anchor(0, Replaces::In(Slot::Base)),
+    between(2, Slot::Spare, Slot::Base),
+];
+
+/// The positions of `pattern`'s mini-GOP.
+const fn entries(pattern: TemporalPattern) -> &'static [PatternEntry] {
+    match pattern {
+        TemporalPattern::Flat => &[FLAT_ENTRY],
+        TemporalPattern::TwoLayer => &TWO_LAYER,
+        TemporalPattern::ThreeLayer => &THREE_LAYER,
+        TemporalPattern::Pairs => &PAIRS,
+        TemporalPattern::LayeredPairs => &LAYERED_PAIRS,
     }
-    entry
 }
 
-/// Reference slots a structure of `temporal_layers` layers keeps (codecs
-/// size their reference buffers from it).
+impl TemporalPattern {
+    /// Pictures in one mini-GOP of the pattern.
+    #[must_use]
+    pub const fn period(self) -> u32 {
+        entries(self).len() as u32
+    }
+
+    /// The highest layer of its pictures.
+    pub(crate) fn top_layer(self) -> u8 {
+        entries(self).iter().map(|e| e.layer).max().unwrap_or(0)
+    }
+
+    /// The place on the QP cadence of the picture its mini-GOPs show first: 0
+    /// for one coded in order, 1 for a B pattern, so that the anchors take the
+    /// finer places.
+    pub(crate) const fn first_cadence_place(self) -> u64 {
+        self.reorders() as u64
+    }
+
+    /// The layer of its picture on cadence place `place`.
+    pub(crate) fn layer_on_cadence(self, place: u64) -> u8 {
+        let period = u64::from(self.period());
+        let shown = (place + period - self.first_cadence_place()) % period;
+        let entry = match entries(self)[shown as usize].place {
+            CodingPlace::InOrder => shown,
+            // An anchor's entry is where its partner is shown, and the reverse.
+            CodingPlace::Anchor => shown + 1,
+            CodingPlace::Between => shown - 1,
+        };
+        entries(self)[entry as usize].layer
+    }
+}
+
+/// Whether a frame after `position` of `pattern`'s mini-GOP reads the spare
+/// slot as `position` leaves it.
+fn spare_is_read_after(pattern: TemporalPattern, position: usize) -> bool {
+    entries(pattern)[position + 1..]
+        .iter()
+        .find_map(|entry| {
+            if entry.reads == Slot::Spare || entry.following == Some(Slot::Spare) {
+                Some(true)
+            } else {
+                matches!(
+                    entry.replaces,
+                    Replaces::In(Slot::Spare) | Replaces::NewBase
+                )
+                .then_some(false)
+            }
+        })
+        .unwrap_or(false)
+}
+
+/// The B patterns in a structure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BPatterns {
+    /// Not offered: the stream has no frame of delay.
+    Refused,
+    /// Offered, every frame of them signalled in T0.
+    BaseLayer,
+    /// Offered, their frames signalled in the layers of the pattern.
+    Layered,
+}
+
+/// The temporal id of layer `layer` of `pattern` in a stream of
+/// `stream_layers` layers: a pattern's top layer is the stream's, so that
+/// every top-layer frame stays droppable.
+///
+/// The halfway anchor of layered pairs has the base's id in every stream. The
+/// next base frame, coded before the last frame that reads it, must list it to
+/// keep it. With an id of its own the base layer alone would list a picture that
+/// was removed: H.266 allows that (§8.3.2 NOTE 4), but `VVdeC` and ffmpeg fail
+/// on it, ffmpeg in HEVC too. So a frame keeps none of a higher id.
+fn stream_layer(pattern: TemporalPattern, layer: u8, stream_layers: u8) -> u8 {
+    if layer > 0 && layer == pattern.top_layer() {
+        stream_layers - 1
+    } else if pattern.reorders() {
+        0
+    } else {
+        layer
+    }
+}
+
+/// The pattern coded in order with `layers` layers.
+///
+/// # Panics
+///
+/// If `layers` is out of range (the configuration is validated first).
+fn layered_pattern(layers: u8) -> TemporalPattern {
+    TemporalPattern::of_layers(layers).expect("1 to MAX_TEMPORAL_LAYERS layers")
+}
+
+/// Reference slots a structure of `temporal_layers` layers coded in order
+/// keeps (codecs size their reference buffers from it).
 #[must_use]
 pub fn reference_slots(temporal_layers: u8) -> usize {
     TemporalStructure::new(temporal_layers).slot_count()
 }
 
 /// Farthest back, in frames, any frame of a structure of `temporal_layers`
-/// layers references: its period, the distance from one T0 frame to the
-/// next (an adaptive structure switches patterns at T0 frames only, and a
-/// restart refreshes every slot).
+/// layers coded in order references: its period, the distance from one T0
+/// frame to the next (an adaptive structure switches patterns at T0 frames
+/// only, and a restart refreshes every slot).
 #[must_use]
 pub fn longest_reference_distance(temporal_layers: u8) -> u64 {
-    PATTERNS[usize::from(temporal_layers - 1)].len() as u64
+    u64::from(layered_pattern(temporal_layers).period())
 }
 
 /// `layers.adaptive`: whether a multi-layer stream's mini-GOP patterns are
@@ -250,6 +509,18 @@ impl Average {
     }
 }
 
+/// Where the frame last analysed lies in its scene.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Scene {
+    /// Its reference shows the same scene.
+    #[default]
+    Continues,
+    /// It starts one.
+    Starts,
+    /// It is the picture between, coded after the anchor that starts one.
+    ShownBefore,
+}
+
 /// Running averages of the motion signal.
 #[derive(Debug, Clone, Copy, Default)]
 struct MotionTrend {
@@ -275,18 +546,37 @@ const TREND_WEIGHT: f32 = 0.1;
 pub struct TemporalStructure {
     /// Layers of the stream (its signalling and layer ids).
     layers: u8,
-    /// Layers of the current mini-GOP's pattern (`layers` unless adaptive).
-    pattern_layers: u8,
+    /// The current mini-GOP's pattern.
+    pattern: TemporalPattern,
     /// Position of the next frame in the current mini-GOP.
     position: usize,
     /// Whether each mini-GOP's pattern is chosen (by the stream's rate
-    /// controller, [`Self::choose_next_pattern`]); otherwise `layers`
+    /// controller, [`Self::choose_next_pattern`]); otherwise one pattern
     /// throughout.
     adaptive: bool,
+    /// The one pattern of a structure that is not adaptive.
+    fixed: TemporalPattern,
+    /// Whether the B patterns are offered (`structure.delay_frames`).
+    b_patterns: BPatterns,
+    /// The next frame is coded in order, whatever its pattern
+    /// ([`Self::set_in_order`]).
+    in_order: bool,
+    /// The slot holding the newest T0 frame; the spare is the other of the
+    /// [`STRUCTURE_SLOTS`].
+    base_slot: usize,
     /// An adaptive structure held flat from its next mini-GOP on (a feature
     /// that needs every frame to reference the previous one, intra refresh).
     hold_flat: bool,
     trend: MotionTrend,
+    /// The superblocks' motion, observed in a stream with a frame of delay.
+    block_motion: BlockMotion,
+    /// The motion-compensated error a sample of the last frame analysed that is
+    /// not a picture between, and where the last frame lies in its scene
+    /// ([`Self::observe_prediction`]).
+    last_error: Option<f32>,
+    scene: Scene,
+    /// The stream's compensable share, across cuts ([`Self::compensable_share`]).
+    compensable: Average,
     /// The inheritance loss last reported (`observe_inheritance`).
     inheritance_loss: Option<f32>,
     /// Index of the frame each slot holds (valid once a key frame has been
@@ -295,7 +585,7 @@ pub struct TemporalStructure {
     /// The pattern of the next mini-GOP, chosen at its first frame by the
     /// rate controller ([`Self::choose_next_pattern`]); `None`: the
     /// configured one ([`Self::configured_pattern`]).
-    chosen_pattern: Option<u8>,
+    chosen_pattern: Option<TemporalPattern>,
 }
 
 impl TemporalStructure {
@@ -306,18 +596,74 @@ impl TemporalStructure {
     /// If `layers` is out of range (the configuration is validated first).
     #[must_use]
     pub fn new(layers: u8) -> Self {
-        assert!((1..=MAX_TEMPORAL_LAYERS).contains(&layers));
         Self {
             layers,
-            pattern_layers: layers,
+            pattern: layered_pattern(layers),
             position: 0,
             adaptive: false,
+            fixed: layered_pattern(layers),
+            b_patterns: BPatterns::Refused,
+            in_order: true,
+            base_slot: 0,
             hold_flat: false,
             trend: MotionTrend::default(),
+            block_motion: BlockMotion::default(),
+            last_error: None,
+            scene: Scene::default(),
+            compensable: Average::default(),
             inheritance_loss: None,
             slot_frame: [0; MAX_REFERENCE_SLOTS],
             chosen_pattern: None,
         }
+    }
+
+    /// The structure where frames may leave one input late
+    /// (`structure.delay_frames`): the B patterns join those offered, or
+    /// every mini-GOP has the pattern `fixed`. `reordered_layers`: the
+    /// B patterns' pictures have temporal ids (`CodecBackend::REORDERED_LAYERS`).
+    #[must_use]
+    pub fn with_delay(self, fixed: Option<TemporalPattern>, reordered_layers: bool) -> Self {
+        let mut delayed = Self {
+            adaptive: fixed.is_none(),
+            fixed: fixed.unwrap_or(self.fixed),
+            b_patterns: if reordered_layers {
+                BPatterns::Layered
+            } else {
+                BPatterns::BaseLayer
+            },
+            ..self
+        };
+        delayed.pattern = delayed.configured_pattern();
+        delayed
+    }
+
+    /// Whether frames may be coded before the one shown just before them.
+    pub(crate) fn is_delayed(&self) -> bool {
+        self.b_patterns != BPatterns::Refused
+    }
+
+    /// Whether the next frame is coded in order though its pattern would code
+    /// it after its successor. It then ends its mini-GOP. No effect in a pattern
+    /// coded in order.
+    pub(crate) fn set_in_order(&mut self, in_order: bool) {
+        self.in_order = in_order;
+    }
+
+    /// The pattern of the mini-GOP the next frame starts, in a structure with a
+    /// frame of delay; `None` where it continues one, and for a frame that cuts a
+    /// B pattern, which starts none.
+    pub(crate) fn pattern_started(&self) -> Option<TemporalPattern> {
+        let pattern = self.next_pattern();
+        let starts = self.is_delayed()
+            && self.at_mini_gop_start(false)
+            && !(pattern.reorders() && self.in_order);
+        starts.then_some(pattern)
+    }
+
+    /// Whether the next mini-GOP position is an anchor's: the frame after
+    /// the next one shown is coded first.
+    pub(crate) fn next_is_anchor(&self) -> bool {
+        entries(self.next_pattern())[self.position].place == CodingPlace::Anchor
     }
 
     /// A stream signalled with `layers` layers whose mini-GOPs are flat,
@@ -329,7 +675,7 @@ impl TemporalStructure {
     pub fn adaptive(layers: u8) -> Self {
         Self {
             adaptive: true,
-            pattern_layers: 1,
+            pattern: TemporalPattern::Flat,
             ..Self::new(layers)
         }
     }
@@ -338,11 +684,16 @@ impl TemporalStructure {
     /// reconstruction per slot).
     #[must_use]
     pub fn slot_count(&self) -> usize {
-        PATTERNS[usize::from(self.layers - 1)]
-            .iter()
-            .flat_map(|e| (0..MAX_REFERENCE_SLOTS).filter(move |&s| e.refresh.contains(s)))
-            .max()
-            .map_or(1, |s| s + 1)
+        let reads_spare = |entry: &PatternEntry| entry.reads == Slot::Spare;
+        if self.is_delayed()
+            || entries(layered_pattern(self.layers))
+                .iter()
+                .any(reads_spare)
+        {
+            STRUCTURE_SLOTS
+        } else {
+            1
+        }
     }
 
     /// Whether mini-GOPs are chosen adaptively ([`TemporalStructure::adaptive`]).
@@ -371,6 +722,13 @@ impl TemporalStructure {
         self.inheritance_loss = loss;
     }
 
+    /// The running compensable share of the frames analysed against their
+    /// immediate predecessor (`MotionSignal::compensable`).
+    #[must_use]
+    pub fn compensable_share(&self) -> Option<f32> {
+        self.compensable.known()
+    }
+
     /// Feed the motion of the frame just analysed (adaptive structures).
     pub fn observe(&mut self, signal: MotionSignal) {
         let trend = &mut self.trend;
@@ -380,6 +738,7 @@ impl TemporalStructure {
         }
         if let Some(share) = signal.compensable {
             trend.compensable.add(share);
+            self.compensable.add(share);
             // Only distance-1 frames carry a compensable share.
             if let Some(older) = trend.adjacent_camera[1] {
                 let jitter = (signal.camera_motion - older).abs();
@@ -399,6 +758,70 @@ impl TemporalStructure {
         }
     }
 
+    /// Look for a scene cut in the frame just analysed at `place`, given as
+    /// `facts` (`None`: a frame not analysed, a key or a repeat): its reference
+    /// has lost the scene ([`Complexity::has_lost_scene`]). What was learned of
+    /// the old scene ends there. A picture between two anchors starts none: the
+    /// anchor shown after it is coded first, and tells of the cut. Read only
+    /// where the B patterns are offered.
+    pub(crate) fn observe_prediction(
+        &mut self,
+        facts: Option<&Complexity<'_>>,
+        place: CodingPlace,
+    ) {
+        if !self.is_delayed() || !self.adaptive {
+            return;
+        }
+        let after_cut = std::mem::take(&mut self.scene) == Scene::Starts;
+        if place == CodingPlace::Between {
+            if after_cut {
+                self.scene = Scene::ShownBefore;
+            }
+            return;
+        }
+        let Some((facts, error)) = facts.and_then(|f| Some((f, f.unclamped_mc_sad()?))) else {
+            return;
+        };
+        let usual = self.last_error.replace(error);
+        if usual.is_some_and(|usual| facts.has_lost_scene(usual)) {
+            self.scene = Scene::Starts;
+            self.trend = MotionTrend::default();
+            self.block_motion = BlockMotion::default();
+        }
+    }
+
+    /// Whether the frame last analysed starts a scene
+    /// ([`Self::observe_prediction`]).
+    pub(crate) fn scene_starts(&self) -> bool {
+        self.scene == Scene::Starts
+    }
+
+    /// Whether the frame last analysed is matched across a cut, so that its
+    /// motion tells nothing of the new scene: its first frame, or the picture
+    /// shown before that and coded after it.
+    pub(crate) fn is_matched_across_cut(&self) -> bool {
+        self.scene != Scene::Continues
+    }
+
+    /// Feed the superblocks' vectors `field` of the frame just analysed, at
+    /// `place` against a reference `distance` frames before it (`None`: the
+    /// frame has none, or repeats the one before). Read only where the B patterns
+    /// are offered.
+    pub(crate) fn observe_blocks(
+        &mut self,
+        field: Option<&Grid<Mv>>,
+        place: CodingPlace,
+        distance: u32,
+    ) {
+        if !self.is_delayed() || !self.adaptive {
+            return;
+        }
+        match field {
+            Some(field) => self.block_motion.observe(field, place, distance),
+            None => self.block_motion.interrupt(),
+        }
+    }
+
     /// Whether frame `index`'s structure is decided at it: it starts a
     /// mini-GOP (a `restart` always does).
     #[must_use]
@@ -406,23 +829,31 @@ impl TemporalStructure {
         restart || self.position == 0
     }
 
-    /// The patterns (in layers) a mini-GOP starting now may take: the
-    /// stream's own for a fixed structure, flat while held flat, else any
-    /// up to the stream's layers (an adaptive structure keeps its
-    /// signalling whichever it codes).
+    /// The patterns a mini-GOP starting now may take: a fixed structure's own,
+    /// flat while held flat, else any up to the stream's layers (an adaptive
+    /// structure keeps its signalling whichever it codes), and with a frame of
+    /// delay the B patterns.
     #[must_use]
-    pub fn legal_patterns(&self) -> std::ops::RangeInclusive<u8> {
-        match (self.adaptive, self.hold_flat) {
-            (false, _) => self.layers..=self.layers,
-            (true, true) => 1..=1,
-            (true, false) => 1..=self.layers,
+    pub fn legal_patterns(&self) -> PatternSet {
+        if !self.adaptive {
+            return PatternSet::of([self.fixed]);
         }
+        if self.hold_flat {
+            return PatternSet::of([TemporalPattern::Flat]);
+        }
+        PatternSet::of(TemporalPattern::ALL.into_iter().filter(|p| {
+            if p.reorders() {
+                self.is_delayed()
+            } else {
+                p.layers() <= self.layers
+            }
+        }))
     }
 
-    /// Layers of the mini-GOP last committed (`next`).
+    /// The pattern of the mini-GOP last committed (`next`).
     #[must_use]
-    pub fn current_pattern(&self) -> u8 {
-        self.pattern_layers
+    pub fn current_pattern(&self) -> TemporalPattern {
+        self.pattern
     }
 
     /// Layers of the stream (its signalling and temporal ids).
@@ -431,12 +862,12 @@ impl TemporalStructure {
         self.layers
     }
 
-    /// The pattern the next mini-GOP takes: `pattern` layers (one of
+    /// The pattern the next mini-GOP takes: `pattern` (one of
     /// [`Self::legal_patterns`]) for the next mini-GOP only, or the
     /// configured one (`None`). Set before its first frame's
     /// [`Self::peek`], so that its plan and its commit agree.
-    pub fn choose_next_pattern(&mut self, pattern: Option<u8>) {
-        debug_assert!(pattern.is_none_or(|p| self.legal_patterns().contains(&p)));
+    pub fn choose_next_pattern(&mut self, pattern: Option<TemporalPattern>) {
+        debug_assert!(pattern.is_none_or(|p| self.legal_patterns().contains(p)));
         self.chosen_pattern = pattern;
     }
 
@@ -445,6 +876,7 @@ impl TemporalStructure {
     #[must_use]
     pub fn stretch_facts(&self) -> crate::rate_control::api::StretchFacts {
         let trend = &self.trend;
+        let blocks = self.block_motion.facts();
         crate::rate_control::api::StretchFacts {
             camera_motion: trend.camera_motion.known(),
             compensable_share: trend.compensable.known(),
@@ -453,73 +885,78 @@ impl TemporalStructure {
             repeat_share: trend.repeat_share.known(),
             camera_jitter: trend.camera_jitter,
             inheritance_loss: self.inheritance_loss,
+            block_motion: blocks.motion,
+            motion_change: blocks.change,
+            uneven_motion_share: blocks.uneven_share,
         }
     }
 
     /// The pattern of the next mini-GOP: the one chosen for it, else the
     /// configured one.
-    fn choose_pattern(&self) -> u8 {
+    fn choose_pattern(&self) -> TemporalPattern {
         self.chosen_pattern
             .unwrap_or_else(|| self.configured_pattern())
     }
 
     /// The pattern a mini-GOP takes where nothing chooses it, a stream
     /// without rate control: flat (with its cadence) for a chosen structure,
-    /// a fixed structure's own layers (an explicit temporal layer count).
+    /// pairs where it has a frame of delay, a fixed structure's own.
     /// Without a rate controller there is no budget, forecast or kept-bit
     /// history for a choice to read, and fixed L1T3 measured worse than flat.
     #[must_use]
-    pub fn configured_pattern(&self) -> u8 {
-        *self.legal_patterns().start()
+    pub fn configured_pattern(&self) -> TemporalPattern {
+        if !self.adaptive {
+            self.fixed
+        } else if self.is_delayed() && !self.hold_flat {
+            TemporalPattern::Pairs
+        } else {
+            TemporalPattern::Flat
+        }
     }
 
     /// The pattern a stream under rate control codes where its controller
     /// leaves the choice to the encoder (not a decision point, or an answer
-    /// outside the options): the current pattern while it stays legal, flat
-    /// from a restart (the key's own section: a layered key section raised
-    /// the start-up quantizer, docs/handoff/layer-decision-model.md "Closed
-    /// loop"). A fixed structure's own pattern.
+    /// outside the options): the current pattern while it stays legal, the
+    /// configured one from a restart (the key's own section: a layered key
+    /// section raised the start-up quantizer,
+    /// docs/handoff/layer-decision-model.md "Closed loop").
     #[must_use]
-    pub fn continued_pattern(&self, restart: bool) -> u8 {
-        let legal = self.legal_patterns();
-        if !self.adaptive {
-            self.layers
-        } else if restart || !legal.contains(&self.pattern_layers) {
-            *legal.start()
+    pub fn continued_pattern(&self, restart: bool) -> TemporalPattern {
+        if restart || !self.legal_patterns().contains(self.pattern) {
+            self.configured_pattern()
         } else {
-            self.pattern_layers
+            self.pattern
         }
-    }
-
-    /// Entry `position` of the current pattern, with its top layer labelled
-    /// as the stream's top layer (an L1T2 mini-GOP of a three-layer stream
-    /// codes its leaf as T2, keeping every top-layer frame droppable).
-    fn entry(&self, position: usize) -> PatternEntry {
-        pattern_entry(self.pattern_layers, self.layers, position)
     }
 
     /// The pattern the next frame codes in: at a mini-GOP start the one
     /// chosen for it (staged by the rate controller), else the current one.
-    fn next_pattern(&self) -> u8 {
+    pub(crate) fn next_pattern(&self) -> TemporalPattern {
         if self.position == 0 {
             self.choose_pattern()
         } else {
-            self.pattern_layers
+            self.pattern
         }
     }
 
     fn period(&self) -> usize {
-        PATTERNS[usize::from(self.next_pattern() - 1)].len()
+        entries(self.next_pattern()).len()
     }
 
     /// Whether the next inter frame may be skipped without disturbing the
     /// structure: any frame of a flat mini-GOP (the chain simply continues
     /// from the last coded frame), or a top-layer frame of a layered one,
     /// which no frame references (skipping it is partial sub-stream
-    /// extraction).
+    /// extraction): in a B pattern the picture between
+    /// (`CodecBackend::drop_between`).
     #[must_use]
     pub fn next_is_droppable(&self) -> bool {
         self.droppable_at(self.position)
+    }
+
+    /// Whether the next frame is the picture between two anchors.
+    pub(crate) fn next_is_between(&self) -> bool {
+        self.position > 0 && entries(self.pattern)[self.position].place == CodingPlace::Between
     }
 
     /// Frames after the next one that cannot be dropped before the next
@@ -537,20 +974,34 @@ impl TemporalStructure {
     /// controller and the coding agree across a switch.
     fn droppable_at(&self, position: usize) -> bool {
         let pattern = self.next_pattern();
-        let entry = PATTERNS[usize::from(pattern - 1)][position % self.period()];
-        pattern == 1 || entry.layer + 1 == pattern
+        let entry = entries(pattern)[position % self.period()];
+        match entry.replaces {
+            Replaces::Nothing => true,
+            _ => pattern == TemporalPattern::Flat,
+        }
     }
 
     /// Skip the next frame without coding it. A layered mini-GOP keeps the
     /// skipped top-layer frame's place and returns its layer; a flat one
     /// returns `None`, and its next frame takes the skipped frame's index.
     pub fn drop_next(&mut self) -> Option<u8> {
-        if self.pattern_layers == 1 {
+        // The staged pattern's at a mini-GOP start, as `droppable_at` judged it.
+        if self.next_pattern() == TemporalPattern::Flat {
             return None;
         }
-        let layer = self.entry(self.position).layer;
+        let entry = entries(self.pattern)[self.position];
+        let layer = self.temporal_id(self.pattern, entry.layer);
         self.advance();
         Some(layer)
+    }
+
+    /// The temporal id the stream gives `pattern`'s pictures of `layer`.
+    fn temporal_id(&self, pattern: TemporalPattern, layer: u8) -> u8 {
+        if pattern.reorders() && self.b_patterns != BPatterns::Layered {
+            0
+        } else {
+            stream_layer(pattern, layer, self.layers)
+        }
     }
 
     fn advance(&mut self) {
@@ -568,39 +1019,79 @@ impl TemporalStructure {
     #[must_use]
     pub fn peek(&self, index: u64, restart: bool) -> FrameReferences {
         let position = if restart { 0 } else { self.position };
-        let pattern_layers = if position == 0 {
+        let pattern = if position == 0 {
             self.choose_pattern()
         } else {
-            self.pattern_layers
+            self.pattern
         };
-        let entry = pattern_entry(pattern_layers, self.layers, position);
-        let reference = ReferenceLink {
-            slot: entry.reference_slot,
-            distance: u32::try_from(index - self.slot_frame[entry.reference_slot])
-                .unwrap_or(u32::MAX)
-                .max(1),
+        let cut = pattern.reorders() && (restart || self.in_order);
+        let entry = if cut {
+            FLAT_ENTRY
+        } else {
+            entries(pattern)[position]
+        };
+        let link = |slot: Slot| {
+            let slot = self.physical(slot);
+            ReferenceLink {
+                slot,
+                distance: u32::try_from(index.abs_diff(self.slot_frame[slot]))
+                    .unwrap_or(u32::MAX)
+                    .max(1),
+            }
+        };
+        let temporal_id = self.temporal_id(pattern, entry.layer);
+        let kept = SlotMask::only(self.physical(Slot::Base));
+        let kept = if !cut && spare_is_read_after(pattern, position) {
+            SlotMask(kept.0 | SlotMask::only(self.physical(Slot::Spare)).0)
+        } else {
+            kept
         };
         FrameReferences {
-            position: LayerPosition {
-                layer: entry.layer,
+            position: if pattern.layers() == 1 {
                 // A flat mini-GOP of an adaptive stream is coded as a flat
                 // stream (QP cadence, rate model, decision base cadence);
                 // only its signalling keeps the stream's layers. Reporting
                 // the stream's layers made every such frame a T0 "base":
                 // HEVC Fast on crowd, flat throughout, lost 4-8% J_real
-                // against a flat stream (static-detect, 2026-11-09).
-                layers: if pattern_layers == 1 { 1 } else { self.layers },
-                position: position as u8,
-                period: PATTERNS[usize::from(pattern_layers - 1)].len() as u8,
+                // against a flat stream (static-detect, 2026-11-09). A B
+                // pattern's frames are a flat stream's too, on the cadence
+                // places the pattern puts them on (`Encoder::align_cadence`).
+                LayerPosition::FLAT
+            } else {
+                LayerPosition {
+                    layer: temporal_id,
+                    layers: self.layers,
+                    position: position as u8,
+                    period: pattern.period() as u8,
+                }
             },
-            reference,
+            reference: link(entry.reads),
             refresh: if restart {
                 SlotMask::ALL
             } else {
-                entry.refresh
+                match entry.replaces {
+                    Replaces::Nothing => SlotMask::NONE,
+                    Replaces::In(slot) => SlotMask::only(self.physical(slot)),
+                    Replaces::NewBase => SlotMask::only(self.physical(Slot::Spare)),
+                }
             },
-            secondary: None,
+            secondary: entry.following.map(link),
+            reordered: pattern.reorders().then_some(ReorderedPicture {
+                pattern,
+                place: entry.place,
+                layer: entry.layer,
+                temporal_id,
+            }),
+            kept,
             context: ContextLink::PRIMARY,
+        }
+    }
+
+    /// The slot that holds `slot`'s frame.
+    fn physical(&self, slot: Slot) -> usize {
+        match slot {
+            Slot::Base => self.base_slot,
+            Slot::Spare => STRUCTURE_SLOTS - 1 - self.base_slot,
         }
     }
 
@@ -611,15 +1102,23 @@ impl TemporalStructure {
         let references = self.peek(index, restart);
         if restart {
             self.position = 0;
+            self.base_slot = 0;
         }
         if self.position == 0 {
-            self.pattern_layers = self.choose_pattern();
+            self.pattern = self.choose_pattern();
             self.chosen_pattern = None;
         }
         for (slot, frame) in self.slot_frame.iter_mut().enumerate() {
             if references.refresh.contains(slot) {
                 *frame = index;
             }
+        }
+        if references.is_cut() {
+            self.position = 0;
+            return references;
+        }
+        if entries(self.pattern)[self.position].replaces == Replaces::NewBase {
+            self.base_slot = STRUCTURE_SLOTS - 1 - self.base_slot;
         }
         self.advance();
         references
@@ -629,6 +1128,51 @@ impl TemporalStructure {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::rate_control::api::ComplexityValues;
+
+    /// A cut ends what was learned of the scene before it, and the picture
+    /// between, coded after it, tells nothing of either; not a small error's
+    /// rise, nor frames that nothing predicts, nor a repeat.
+    #[test]
+    fn a_scene_starts_where_the_reference_loses_it() {
+        use CodingPlace::{Anchor, Between};
+        // Blocks of deviation 16: the way from error 1 to none is halved at 4.
+        let facts = |mc_sad| {
+            Complexity::from_values(ComplexityValues {
+                mc_sad: Some(mc_sad),
+                intra_variance: 256.,
+                ..ComplexityValues::default()
+            })
+        };
+        let delayed = |fixed| TemporalStructure::new(1).with_delay(fixed, false);
+        let mut structure = delayed(None);
+        structure.observe(MotionSignal {
+            camera_motion: 3.,
+            compensable: Some(0.5),
+            ..MotionSignal::REPEAT_FRAME
+        });
+        for (error, place) in [(1., Anchor), (12., Between), (3.9, Anchor), (1., Anchor)] {
+            structure.observe_prediction(Some(&facts(error)), place);
+            assert!(!structure.is_matched_across_cut(), "{error}");
+        }
+        assert!(structure.stretch_facts().camera_motion.is_some());
+        structure.observe_prediction(Some(&facts(4.1)), Anchor);
+        assert!(structure.scene_starts());
+        assert_eq!(structure.stretch_facts().camera_motion, None);
+        assert_eq!(structure.stretch_facts().compensable_share, None);
+        assert_eq!(structure.compensable_share(), Some(0.5), "the stream's");
+        structure.observe_prediction(Some(&facts(12.)), Between);
+        assert!(!structure.scene_starts() && structure.is_matched_across_cut());
+        for error in [None, Some(4.5), Some(5.), Some(1.)] {
+            structure.observe_prediction(error.map(facts).as_ref(), Anchor);
+            assert!(!structure.is_matched_across_cut());
+        }
+        let mut fixed = delayed(Some(TemporalPattern::Flat));
+        for error in [1., 12.] {
+            fixed.observe_prediction(Some(&facts(error)), Anchor);
+            assert!(!fixed.scene_starts(), "no choice, nothing to end");
+        }
+    }
 
     #[test]
     fn only_top_layer_frames_are_droppable() {
@@ -723,7 +1267,7 @@ pub(crate) mod tests {
     /// choosing `chosen(index)` at each mini-GOP start; each frame's layer.
     fn chosen_layers(
         frames: u64,
-        chosen: impl Fn(u64) -> u8,
+        chosen: impl Fn(u64) -> TemporalPattern,
         hold: impl Fn(u64) -> bool,
     ) -> Vec<u8> {
         let mut s = TemporalStructure::adaptive(3);
@@ -731,8 +1275,8 @@ pub(crate) mod tests {
             .map(|i| {
                 s.set_hold_flat(hold(i));
                 if s.at_mini_gop_start(i == 0) {
-                    let legal = s.legal_patterns();
-                    s.choose_next_pattern(Some(chosen(i).clamp(*legal.start(), *legal.end())));
+                    let pattern = Some(chosen(i)).filter(|&p| s.legal_patterns().contains(p));
+                    s.choose_next_pattern(pattern);
                 }
                 let r = s.next(i, i == 0);
                 assert!(r.reference.distance >= 1);
@@ -745,7 +1289,11 @@ pub(crate) mod tests {
     fn a_chosen_structure_switches_only_at_t0() {
         // L1T3 asked from frame 1 on, flat from frame 10: a layered
         // mini-GOP finishes before the next pattern starts.
-        let layers = chosen_layers(16, |i| if (1..10).contains(&i) { 3 } else { 1 }, |_| false);
+        let layers = chosen_layers(
+            16,
+            |i| layered_pattern(if (1..10).contains(&i) { 3 } else { 1 }),
+            |_| false,
+        );
         assert_eq!(layers[..9], [0, 0, 2, 1, 2, 0, 2, 1, 2]);
         assert_eq!(layers[9..13], [0, 2, 1, 2]);
         assert!(layers[13..].iter().all(|&l| l == 0));
@@ -754,7 +1302,11 @@ pub(crate) mod tests {
     #[test]
     fn a_held_structure_turns_flat_after_its_mini_gop() {
         // Held from the middle of the second mini-GOP (frames 5-8).
-        let layers = chosen_layers(16, |i| if i == 0 { 1 } else { 3 }, |i| i >= 6);
+        let layers = chosen_layers(
+            16,
+            |i| layered_pattern(if i == 0 { 1 } else { 3 }),
+            |i| i >= 6,
+        );
         assert_eq!(layers[..9], [0, 0, 2, 1, 2, 0, 2, 1, 2]);
         assert!(layers[9..].iter().all(|&l| l == 0));
     }
@@ -802,5 +1354,112 @@ pub(crate) mod tests {
         s.observe(near);
         assert_eq!(s.trend.compensable.known(), Some(0.8));
         assert_eq!(s.trend.static_fraction.known(), Some(0.6));
+    }
+
+    /// A decoder's view of the two slots: the display place and temporal id of
+    /// the frame each holds.
+    #[derive(Default)]
+    struct Receiver {
+        slots: [Option<(u64, u8)>; STRUCTURE_SLOTS],
+        newest_base: u64,
+    }
+
+    impl Receiver {
+        /// Frame `index` arrives with `references`: it finds what it names, and
+        /// the slots it does not keep are released.
+        fn take(&mut self, index: u64, references: &FrameReferences) {
+            let id = references.temporal_id();
+            for (link, follows) in std::iter::once((references.reference, false))
+                .chain(references.secondary.map(|link| (link, true)))
+                .filter(|_| references.refresh != SlotMask::ALL)
+            {
+                let (held, held_id) = self.slots[link.slot].expect("a kept frame");
+                assert_eq!(held > index, follows, "{index} {references:?}");
+                assert_eq!(u64::from(link.distance), held.abs_diff(index));
+                assert!(held_id <= id, "{index} {references:?}");
+            }
+            for (slot, held) in self.slots.iter_mut().enumerate() {
+                if references.refresh.contains(slot) {
+                    *held = Some((index, id));
+                } else if !references.kept.contains(slot) {
+                    *held = None;
+                }
+                let kept_id = held.map_or(0, |(_, kept_id)| kept_id);
+                assert!(
+                    kept_id <= id,
+                    "keeps a higher layer: {index} {references:?}"
+                );
+            }
+            if references.layer() == 0 {
+                self.newest_base = index;
+            }
+        }
+    }
+
+    /// Any pattern follows any other, cut at any place by frames coded in
+    /// order and by keys: each frame finds its references in slots the frames
+    /// before it kept, at the distance it names, in its own layer or a lower
+    /// one, and every mini-GOP starts from the newest T0 frame.
+    #[test]
+    fn any_pattern_follows_any_other() {
+        let mut rng = nc_common::SplitMix64::new(1);
+        let mut below = |n: u64| rng.next_u64() % n;
+        for layers in 1..=MAX_TEMPORAL_LAYERS {
+            let mut s = TemporalStructure::adaptive(layers).with_delay(None, true);
+            let mut receiver = Receiver::default();
+            let mut follows = std::collections::BTreeSet::new();
+            let mut next = 0;
+            while next < 6000 {
+                let restart = next == 0 || below(23) == 0;
+                let before = s.current_pattern();
+                let starts = s.at_mini_gop_start(restart);
+                if starts {
+                    let legal: Vec<_> = s.legal_patterns().iter().collect();
+                    assert_eq!(legal.len(), usize::from(layers) + 2);
+                    s.choose_next_pattern(Some(legal[below(legal.len() as u64) as usize]));
+                }
+                let paired = !restart && s.next_is_anchor() && below(7) > 0;
+                s.set_in_order(!paired);
+                let first = next + u64::from(paired);
+                let references = s.next(first, restart);
+                if starts && !restart {
+                    let base = receiver.slots[references.reference.slot].map(|(held, _)| held);
+                    assert_eq!(base, Some(receiver.newest_base));
+                    follows.insert((before as u8, s.current_pattern() as u8));
+                }
+                assert_eq!(references.shown_later(), paired);
+                receiver.take(first, &references);
+                if paired {
+                    s.set_in_order(false);
+                    let between = s.next(next, false);
+                    assert!(between.secondary_follows() && between.refresh.is_empty());
+                    receiver.take(next, &between);
+                }
+                next += 1 + u64::from(paired);
+            }
+            assert_eq!(follows.len(), usize::from(layers + 2).pow(2), "{layers}");
+        }
+    }
+
+    #[test]
+    fn layered_pairs_halve_the_anchors_that_later_frames_need() {
+        let mut s = TemporalStructure::new(3).with_delay(Some(TemporalPattern::LayeredPairs), true);
+        s.next(0, true);
+        s.set_in_order(false);
+        let coded: Vec<_> = [2, 1, 4, 3, 6]
+            .into_iter()
+            .map(|i| {
+                let r = s.next(i, false);
+                (r.reference.distance, r.temporal_id(), r.refresh.is_empty())
+            })
+            .collect();
+        let expected = [
+            (2, 0, false),
+            (1, 2, true),
+            (4, 0, false),
+            (1, 2, true),
+            (2, 0, false),
+        ];
+        assert_eq!(coded, expected);
     }
 }

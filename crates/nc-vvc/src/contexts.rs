@@ -150,6 +150,15 @@ impl Context {
     }
 }
 
+/// A slice's type (`sh_slice_type`, H.266 §7.4.8), which sets its contexts'
+/// initial values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SliceKind {
+    Intra,
+    Predicted,
+    Bi,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Contexts {
     pub sao_merge: Context,
@@ -164,6 +173,8 @@ pub(crate) struct Contexts {
     pub intra: [Context; 2],
     pub merge: Context,
     pub merge_idx: Context,
+    /// `inter_pred_idc` (B slices only, `bi_contexts.rs`).
+    pub inter_direction: [Context; 6],
     pub mvd: [Context; 2],
     pub mvp: Context,
     /// `ref_idx_l0`'s two context-coded bins (P slices only).
@@ -211,6 +222,16 @@ impl Contexts {
         self
     }
 
+    /// The contexts of a slice of `kind` at `qp`.
+    pub(crate) fn for_slice(kind: SliceKind, qp: u32) -> Self {
+        match kind {
+            SliceKind::Intra => Self::new(qp, false),
+            SliceKind::Predicted => Self::new(qp, true),
+            SliceKind::Bi => crate::bi_contexts::contexts(qp),
+        }
+    }
+
+    /// The contexts of an I or (`inter`) P slice at `qp`.
     pub(crate) fn new(qp: u32, inter: bool) -> Self {
         let c = |init, window| Context::new(init, window, qp);
         let select = |intra, predicted, window| c(if inter { predicted } else { intra }, window);
@@ -224,6 +245,7 @@ impl Contexts {
             intra: [c(40, 5), c(35, 1)],
             merge: c(21, 4),
             merge_idx: c(20, 4),
+            inter_direction: [Context::UNUSED; 6],
             mvd: [c(44, 9), c(43, 5)],
             mvp: c(34, 12),
             ref_idx: [c(20, 0), c(35, 4)],

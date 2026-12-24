@@ -67,10 +67,28 @@ def specs():
         # one with two references (av2_get_pred_cdf_single_ref).
         ('single_ref', [3, 6], 2, 'default_single_ref_cdf[a][b]'),
         ('inter_mode', [5], 3, 'default_inter_single_mode_cdf[a]'),
+        # Two references on different sides (read_ref_frames, read_inter_mode):
+        # whether a block averages them, whether it codes one difference for
+        # both, and its mode otherwise.
+        ('compound', [5], 2, 'default_comp_inter_cdf[a]'),
+        ('compound_joint', [2], 2, 'default_inter_compound_mode_is_joint_cdf[a]'),
+        ('compound_mode', [5], 5, 'default_inter_compound_mode_non_joint_type_cdf[a]'),
         ('drl', [3, 5], 2, 'default_drl_cdf[a][b]'),
         ('mv_set', [], 2, 'default_nmv_context.joint_shell_set_cdf'),
         ('mv_class_low', [], 8, 'default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_QTR_PEL]'),
         ('mv_class_high', [], 8, 'default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_QTR_PEL]'),
+        # Flexible MV resolution (read_mv_precision): differences coded at
+        # whole, four and eight samples, whose joint shells have fewer
+        # classes, and each block's precision.
+        ('mv_class_low_integer', [], 7, 'default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_ONE_PEL]'),
+        ('mv_class_high_integer', [], 7, 'default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_ONE_PEL]'),
+        ('mv_class_low_four', [], 6, 'default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_FOUR_PEL]'),
+        ('mv_class_high_four', [], 6, 'default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_FOUR_PEL]'),
+        ('mv_class_low_eight', [], 5, 'default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_8_PEL]'),
+        ('mv_class_high_eight', [], 6, 'default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_8_PEL]'),
+        ('mv_precision_default', [3], 2, 'default_pb_mv_most_probable_precision_cdf[a]'),
+        ('mv_precision_reduced', [2], 3,
+         'default_pb_mv_precision_cdf[a][MV_PRECISION_QTR_PEL - MV_PRECISION_HALF_PEL]'),
         ('mv_low_offset', [2], 2, 'default_nmv_context.shell_offset_low_class_cdf[a]'),
         ('mv_class2_offset', [], 2, 'default_nmv_context.shell_offset_class2_cdf'),
         ('mv_offset', [16], 2, 'default_nmv_context.shell_offset_other_class_cdf[0][a]'),
@@ -81,9 +99,9 @@ def specs():
         ('ccso', [3, 4], 2, 'default_ccso_cdf[a][b]'),
         # Superblock quantizer deltas (read_delta_qindex: DELTA_Q_PROBS + 1 symbols).
         ('delta_q', [], 8, 'default_delta_q_cdf'),
-        # Single-reference, direction-0 contexts only (offsets 0..3 of
-        # av2_get_pred_context_switchable_interp).
-        ('switchable_interp', [4], 3, 'default_switchable_interp_cdf[a]'),
+        # Direction-0 contexts: single-reference blocks', then compound ones'
+        # (av2_get_pred_context_switchable_interp).
+        ('switchable_interp', [8], 3, 'default_switchable_interp_cdf[a]'),
     ]
     # cdef_cdf is ragged: row k codes the index of a frame with k + 3
     # strength sets, an alphabet of k + 2 symbols.

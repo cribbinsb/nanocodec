@@ -45,7 +45,19 @@ impl BlockCoder {
         if self.armed_skip.take() == Some(((x, y), mv)) {
             return self.code_armed_skip((x, y), size, mv);
         }
-        let (block, plane_sse) = self.predict_block((x, y), size, mv, source, reference)?;
+        let predicted = self.predict_block((x, y), size, mv, source, reference)?;
+        self.code_predicted(predicted, source, recon)
+    }
+
+    /// Code the inter block predicted in `self.prediction`, whose planes'
+    /// errors are given with it, into `recon`.
+    pub(super) fn code_predicted(
+        &mut self,
+        (block, plane_sse): (InterBlock, PredictionError),
+        source: &Source<'_>,
+        recon: &mut Picture,
+    ) -> Result<()> {
+        let (x, y, size) = (block.x, block.y, block.size);
         let skipped = plane_sse[LUMA] + self.weighted_chroma(plane_sse[1] + plane_sse[2]);
         let random_skip = self.random.as_mut().map(|r| r.chance(RANDOM_SKIP_CHANCE));
         // Speed heuristic (`av2.skip_estimate`): a prediction error this
@@ -143,14 +155,14 @@ impl BlockCoder {
         }
         self.leaf_choices.end_block();
         self.last_inter_skipped = skip;
-        // The kept coding's facts: one vector into the primary rank (skip
-        // mode is a compound pair), and the coded planes.
+        // The kept coding's facts: one vector into the primary rank, and
+        // the coded planes.
         let inter = match block.signal {
             Signal::Single { mv, .. } => nc_encoder::KeptInter {
                 primary: block.reference == PRIMARY_RANK,
                 mv: kept_engine_mv(mv),
             },
-            Signal::Skip { pair, .. } => nc_encoder::KeptInter {
+            Signal::Skip { pair, .. } | Signal::Pair { pair, .. } => nc_encoder::KeptInter {
                 primary: false,
                 mv: kept_engine_mv(pair.0),
             },
@@ -183,6 +195,7 @@ impl BlockCoder {
                 filter: Some(block.filter),
                 skip_mode: matches!(block.signal, Signal::Skip { .. }),
                 reference: block.reference,
+                compound: !matches!(block.signal, Signal::Single { .. }),
                 chroma_mode: Mode::Dc,
                 coarse_mv: matches!(
                     block.signal,
@@ -293,13 +306,13 @@ impl BlockCoder {
         mv: (i32, i32),
     ) -> Result<Option<InterBlock>> {
         let whole = mv.0 % CHROMA_WHOLE_SAMPLE == 0 && mv.1 % CHROMA_WHOLE_SAMPLE == 0;
-        let Some(ranked) = self.options.skip_mode.filter(|_| whole && !self.lossless()) else {
+        let Some(ranked) = self.self_paired_skip_entries().filter(|_| whole) else {
             return Ok(None);
         };
         let candidates = self
             .state
             .motion
-            .skip_candidates(single.x, single.y, single.size)?;
+            .pair_candidates(single.x, single.y, single.size)?;
         let ranked = usize::from(candidates.count).min(ranked);
         let mut best: Option<(f64, InterBlock)> = None;
         for index in (0..ranked).filter(|&index| candidates.pair(index) == (mv, mv)) {
@@ -323,6 +336,16 @@ impl BlockCoder {
         })
     }
 
+    /// The skip-mode entries to rank against a single-reference block,
+    /// where its frame has skip mode and one reference, which it then
+    /// pairs with itself. In a frame of two, skip mode averages both: a
+    /// signalling of the engine's pairs ([`super::pair`]).
+    fn self_paired_skip_entries(&self) -> Option<usize> {
+        self.options
+            .skip_mode
+            .filter(|_| !self.lossless() && self.state.motion.reference_count() == 1)
+    }
+
     /// Skip mode for the inter block `single` (whose prediction, in
     /// `self.prediction`, has errors `single_sse`) if one of its skip-mode
     /// entries predicts more cheaply by error plus signalling (λ · bits,
@@ -336,11 +359,11 @@ impl BlockCoder {
         source: &Source<'_>,
         reference: &Picture,
     ) -> Result<Option<(InterBlock, PredictionError)>> {
-        let Some(ranked) = self.options.skip_mode.filter(|_| !self.lossless()) else {
+        let Some(ranked) = self.self_paired_skip_entries() else {
             return Ok(None);
         };
         let (x, y, size) = (single.x, single.y, single.size);
-        let candidates = self.state.motion.skip_candidates(x, y, size)?;
+        let candidates = self.state.motion.pair_candidates(x, y, size)?;
         let skip_block = |index: usize| skip_mode_block(single, &candidates, index);
         if let Some(random) = self.random.as_mut() {
             if !random.chance(RANDOM_SKIP_MODE_CHANCE) {
@@ -351,7 +374,7 @@ impl BlockCoder {
                 return Ok(None);
             }
             let block = skip_block(index);
-            let sse = self.predict_skip_mode(&block, source, reference)?;
+            let sse = self.predict_skip_mode(&block, source, [reference; 2])?;
             return Ok(Some((block, sse)));
         }
         let Signal::Single { mv, .. } = single.signal else {
@@ -378,7 +401,7 @@ impl BlockCoder {
             return Ok(None);
         };
         let block = skip_block(index);
-        let sse = self.predict_skip_mode(&block, source, reference)?;
+        let sse = self.predict_skip_mode(&block, source, [reference; 2])?;
         // The ranking was approximate: the exact prediction must still win.
         Ok((self.prediction_cost(&block, sse.sse)? < single_cost).then_some((block, sse)))
     }
@@ -474,36 +497,32 @@ impl BlockCoder {
         Ok(Some(errors))
     }
 
-    /// Predict the skip-mode block `block` exactly (compound precision)
-    /// into `self.skip_prediction`, returning each plane's prediction error.
-    fn predict_skip_mode(
+    /// Predict the skip-mode block `block` exactly (compound precision),
+    /// averaging `references`, into `self.skip_prediction`, returning each
+    /// plane's prediction error.
+    pub(super) fn predict_skip_mode(
         &mut self,
         block: &InterBlock,
         source: &Source<'_>,
-        reference: &Picture,
+        references: [&Picture; 2],
     ) -> Result<PredictionError> {
         let Signal::Skip { pair, .. } = block.signal else {
             unreachable!("a skip-mode block");
         };
         let (x, y, size) = (block.x, block.y, block.size);
-        let dsp = &self.quantizer.dsp;
-        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
-            let side = size >> usize::from(plane != 0);
-            let samples = &mut self.skip_prediction[plane];
-            samples.resize(side * side, 0);
-            crate::prediction::predict_compound(
-                dsp,
-                SKIP_MODE_FILTER,
-                reference.plane(index),
-                plane_origin(plane, (x, y)),
-                [pair.0, pair.1],
-                u8::from(plane != 0),
-                &mut self.compound,
-                samples,
-            )?;
-        }
+        let mut planes = std::mem::take(&mut self.skip_prediction);
+        let predicted = self.average_planes(
+            (x, y),
+            size,
+            pair,
+            SKIP_MODE_FILTER,
+            references,
+            &mut planes,
+        );
+        self.skip_prediction = planes;
+        predicted?;
         Ok(prediction_distortion(
-            dsp,
+            &self.quantizer.dsp,
             source,
             (x, y),
             size,
@@ -827,9 +846,9 @@ impl BlockCoder {
 /// The block `single` signalled instead as entry `index` of its skip-mode
 /// list `candidates` (AVM `skip_mode`: the pair's compound prediction with
 /// [`SKIP_MODE_FILTER`]).
-fn skip_mode_block(
+pub(super) fn skip_mode_block(
     single: &InterBlock,
-    candidates: &mv_refs::SkipCandidates,
+    candidates: &mv_refs::PairCandidates,
     index: usize,
 ) -> InterBlock {
     InterBlock {

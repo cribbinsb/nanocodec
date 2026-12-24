@@ -13,8 +13,8 @@ use crate::cdef_map::CdefMap;
 use crate::modeinfo::{MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvref::{LastOnly, MvStack, SingleRef, find_mv_stack};
 use crate::obu::{
-    FrameKind, FrameSizeSyntax, ObuType, RestorationTool, SequenceTools, spatial_sequence_header,
-    write_obu, write_obu_layer,
+    FrameId, FrameKind, FrameSizeSyntax, ObuType, RestorationTool, SequenceTools,
+    spatial_sequence_header, write_obu, write_obu_layer,
 };
 use crate::reference_store::HeldReference;
 use crate::tx_partition::TxfmContexts;
@@ -146,7 +146,7 @@ impl Av1Backend {
     pub(super) fn single_ref_stack(&self, block: &Block, secondary_ref: bool) -> MvStack {
         let (grid, x, y, log2) = (&self.grids.mode_info, block.x, block.y, block.log2_size());
         if self.references.secondary.is_none() {
-            find_mv_stack(grid, x, y, log2, LastOnly)
+            find_mv_stack(grid, x, y, log2, LastOnly, self.frame_motion())
         } else {
             find_mv_stack(
                 grid,
@@ -155,7 +155,9 @@ impl Av1Backend {
                 log2,
                 SingleRef {
                     last2: secondary_ref,
+                    opposed: self.references_opposed(),
                 },
+                self.frame_motion(),
             )
         }
     }
@@ -201,7 +203,9 @@ impl Av1Backend {
         let sp = self.spatial.as_ref().expect("spatial mode active");
         let layer = sp.current_layer;
         let mut unit = Vec::with_capacity(frame_bytes.len() + 64);
-        if layer.spatial_id == 0 {
+        // The anchor unit before it started the unit of a base picture between
+        // (`nc_encoder::SpatialFraming`).
+        if layer.spatial_id == 0 && !self.references.secondary_follows() {
             write_obu_layer(&mut unit, ObuType::TemporalDelimiter, None, &[]);
             if layer.key_unit {
                 let fixed_q =
@@ -217,6 +221,7 @@ impl Av1Backend {
                         restoration: RestorationTool::Disabled,
                         frame_ids: None,
                         warped_motion: self.local_warp.sequence,
+                        order_hint: self.order.is_some(),
                     },
                     fixed_q,
                     layer.max_bitrate_bps,
@@ -235,13 +240,26 @@ impl Av1Backend {
         unit
     }
 
+    /// The frame's id syntax, in a stream that numbers its frames.
+    pub(super) fn frame_id(&self) -> Option<FrameId> {
+        let refs = &self.references;
+        self.frame_ids.as_ref().map(|ids| {
+            ids.syntax(
+                self.kind,
+                refs.reference.slot,
+                refs.secondary.map(|link| link.slot),
+                self.context_slot(),
+            )
+        })
+    }
+
     /// The reference list of `block`, built once per block and kept until
     /// the block is coded.
     pub(super) fn stack_for(&mut self, block: &Block) -> MvStack {
         let secondary_ref = self.is_secondary();
-        if let Some(c) = self
-            .current
-            .filter(|c| c.block == *block && c.secondary_ref == secondary_ref)
+        let list = usize::from(secondary_ref);
+        if let Some(c) = &self.lists.single[list]
+            && c.block == *block
         {
             return c.stack;
         }
@@ -289,9 +307,8 @@ impl Av1Backend {
             let t = inter_base_bits + near_base;
             [t; MAX_NEAR_INDEX]
         };
-        self.current = Some(CurrentBlock {
+        self.lists.single[list] = Some(CurrentBlock {
             block: *block,
-            secondary_ref,
             stack,
             inter_base_bits,
             nearest_total,

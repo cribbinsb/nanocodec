@@ -408,10 +408,11 @@ def check_matched(run: Path, codec: str, preset: str, pair: list[str]) -> None:
             print(f"matched {','.join(pair)} {clip} rung {rung}: {read[0][:16]}", flush=True)
 
 
-def encode(run: Path, workers: int) -> None:
+def encode(run: Path, workers: int, count: bool = True) -> None:
+    """The run's encodes; `count` their instructions (not where perf cannot)."""
     command = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={ENCODE_MEMORY}",
                "nice", "-n", "10", sys.executable, str(REPO / "tools" / "bench" / "localscreen.py"),
-               "fastloop", str(run), "--workers", str(workers)]
+               "fastloop", str(run), "--workers", str(workers), *([] if count else ["--no-count"])]
     subprocess.run(command, check=True)
 
 

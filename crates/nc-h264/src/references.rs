@@ -64,11 +64,18 @@
 //!   (its one short-term picture, then the long-term one); otherwise both
 //!   are placed with explicit commands, since commands fill the list from
 //!   index 0 (§8.2.4.3).
+//! - **A frame of delay** (`structure.delay_frames`): pictures out of display
+//!   order, B slices, and a long-term picture later pictures may still read
+//!   once it is replaced are `reordered.rs`'s, a model of the whole buffer.
 
 use nc_common::decode::{DecodeError, annex_b_units};
-use nc_encoder::{FramePlan, FrameType, MAX_REFERENCE_SLOTS, SlotMask};
+use nc_encoder::{FramePlan, FrameReferences, FrameType, MAX_REFERENCE_SLOTS, SlotMask};
 
 use crate::params::MAX_FRAME_NUM;
+
+mod reordered;
+
+pub use reordered::ReorderedReferences;
 
 /// `nal_ref_idc` of IDR pictures and parameter sets.
 pub const NAL_REF_IDC_IDR: u8 = 3;
@@ -103,22 +110,30 @@ pub enum ListModification {
     LongTerm(u32),
 }
 
+/// The pictures a marking releases (§8.2.5.4.1, §8.2.5.4.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Release {
+    /// `difference_of_pic_nums_minus1` of each short-term picture (MMCO 1).
+    pub short_term: Vec<u32>,
+    /// `long_term_pic_num` of each long-term picture (MMCO 2).
+    pub long_term: Vec<u32>,
+}
+
 /// How a reference picture is marked (`dec_ref_pic_marking()`, §7.3.3.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Marking {
     /// IDR: `long_term_reference_flag` 0. P: the sliding window.
     ShortTerm,
-    /// IDR: `long_term_reference_flag` 1 (`LongTermFrameIdx` 0). P:
-    /// MMCO 1 releasing each short-term picture no slot holds any more,
-    /// MMCO 2 releasing the previous long-term picture, MMCO 4 and MMCO 6
-    /// making the current picture long-term frame `idx`.
+    /// P: these pictures are released instead of the sliding window's
+    /// (streams with a frame of delay only, `reordered`).
+    Release(Release),
+    /// IDR: `long_term_reference_flag` 1 (`LongTermFrameIdx` 0). P: the
+    /// pictures no slot holds any more are released, the previous long-term
+    /// one among them, and MMCO 4 and MMCO 6 make the current picture
+    /// long-term frame `idx`.
     LongTerm {
-        /// `difference_of_pic_nums_minus1` of each short-term picture to
-        /// release.
-        release: Vec<u32>,
-        /// `long_term_pic_num` of the long-term picture this one replaces
-        /// (`None` for the IDR picture).
-        replaced: Option<u32>,
+        /// The pictures released (none for the IDR picture).
+        release: Release,
         /// `LongTermFrameIdx` of the current picture.
         idx: u32,
     },
@@ -139,11 +154,41 @@ pub struct PictureReferences {
     /// The command placing the long-term picture at index 1 after
     /// `list_modification`, when the initial list does not hold it there.
     pub second_modification: Option<ListModification>,
+    /// List 1's modification, when a B picture's following reference is not
+    /// at index 0 of its initial list.
+    pub list1_modification: Option<ListModification>,
+    /// The picture order count, in streams whose pictures may be reordered.
+    pub order_count: Option<u32>,
+    /// Whether list 1's picture is short-term: a long-term one makes no block
+    /// still for spatial direct prediction (§8.4.1.2.2).
+    pub following_is_short_term: bool,
     /// Marking of a reference picture (ignored for non-reference ones).
     pub marking: Marking,
 }
 
 impl PictureReferences {
+    /// An IDR picture, long-term frame 0 if `long_term`.
+    fn key(long_term: bool) -> Self {
+        Self {
+            nal_ref_idc: NAL_REF_IDC_IDR,
+            frame_num: 0,
+            list_modification: None,
+            active_references: 1,
+            second_modification: None,
+            list1_modification: None,
+            order_count: None,
+            following_is_short_term: false,
+            marking: if long_term {
+                Marking::LongTerm {
+                    release: Release::default(),
+                    idx: IDR_LONG_TERM_FRAME_IDX,
+                }
+            } else {
+                Marking::ShortTerm
+            },
+        }
+    }
+
     /// Whether the picture is a reference picture (it then carries
     /// `dec_ref_pic_marking()`).
     #[must_use]
@@ -211,36 +256,15 @@ impl ReferenceTracker {
         if plan.frame_type == FrameType::Key {
             self.prev_ref_frame_num = 0;
             self.slot_frame_num = [0; MAX_REFERENCE_SLOTS];
-            let marking = match self.long_term.as_mut() {
-                Some(dpb) => {
-                    dpb.slot_long_term = [true; MAX_REFERENCE_SLOTS];
-                    dpb.short_terms.clear();
-                    dpb.idx = IDR_LONG_TERM_FRAME_IDX;
-                    Marking::LongTerm {
-                        release: Vec::new(),
-                        replaced: None,
-                        idx: IDR_LONG_TERM_FRAME_IDX,
-                    }
-                }
-                None => Marking::ShortTerm,
-            };
-            return PictureReferences {
-                nal_ref_idc: NAL_REF_IDC_IDR,
-                frame_num: 0,
-                list_modification: None,
-                active_references: 1,
-                second_modification: None,
-                marking,
-            };
+            if let Some(dpb) = self.long_term.as_mut() {
+                dpb.slot_long_term = [true; MAX_REFERENCE_SLOTS];
+                dpb.short_terms.clear();
+                dpb.idx = IDR_LONG_TERM_FRAME_IDX;
+            }
+            return PictureReferences::key(self.long_term.is_some());
         }
         let frame_num = (self.prev_ref_frame_num + 1) % MAX_FRAME_NUM;
-        let nal_ref_idc = if refs.refresh.is_empty() {
-            NAL_REF_IDC_NONE
-        } else if refs.position.layer == 0 {
-            NAL_REF_IDC_BASE
-        } else {
-            NAL_REF_IDC_MIDDLE
-        };
+        let nal_ref_idc = nal_ref_idc(refs);
         let target = self.slot_frame_num[refs.reference.slot];
         let mut second_modification = None;
         let (list_modification, marking) = if let Some(dpb) = self.long_term.as_mut() {
@@ -286,8 +310,22 @@ impl ReferenceTracker {
             list_modification,
             active_references: if refs.secondary.is_some() { 2 } else { 1 },
             second_modification,
+            list1_modification: None,
+            order_count: None,
+            following_is_short_term: false,
             marking,
         }
+    }
+}
+
+/// `nal_ref_idc` of an inter picture (§7.4.1, module notes).
+fn nal_ref_idc(refs: &FrameReferences) -> u8 {
+    if refs.refresh.is_empty() {
+        NAL_REF_IDC_NONE
+    } else if refs.temporal_id() == 0 {
+        NAL_REF_IDC_BASE
+    } else {
+        NAL_REF_IDC_MIDDLE
     }
 }
 
@@ -345,11 +383,13 @@ impl LongTermDpb {
                 MARK_LONG_TERM_FRAME_IDX[0]
             };
             return Marking::LongTerm {
-                release: release
-                    .into_iter()
-                    .map(|held| pic_num_difference(frame_num, held) - 1)
-                    .collect(),
-                replaced: Some(replaced),
+                release: Release {
+                    short_term: release
+                        .into_iter()
+                        .map(|held| pic_num_difference(frame_num, held) - 1)
+                        .collect(),
+                    long_term: vec![replaced],
+                },
                 idx: self.idx,
             };
         }
@@ -368,6 +408,37 @@ impl LongTermDpb {
             }
         }
         Marking::ShortTerm
+    }
+}
+
+/// The references of a stream: coded in display order, or with a frame of
+/// delay.
+#[derive(Debug, Clone)]
+pub enum StreamReferences {
+    /// Every picture is shown before the one coded next.
+    InOrder(ReferenceTracker),
+    /// Some are not.
+    Reordered(ReorderedReferences),
+}
+
+impl StreamReferences {
+    /// An empty buffer of `structure_slots` slots and, in slot
+    /// `long_term_slot`, a long-term picture beside them.
+    #[must_use]
+    pub fn new(reordering: bool, long_term_slot: Option<usize>, structure_slots: usize) -> Self {
+        if reordering {
+            Self::Reordered(ReorderedReferences::new(long_term_slot, structure_slots))
+        } else {
+            Self::InOrder(ReferenceTracker::new(long_term_slot, structure_slots))
+        }
+    }
+
+    /// The references of the picture `plan` describes; advances the state.
+    pub fn next(&mut self, plan: &FramePlan) -> PictureReferences {
+        match self {
+            Self::InOrder(tracker) => tracker.next(plan),
+            Self::Reordered(buffer) => buffer.next(plan),
+        }
     }
 }
 
@@ -404,7 +475,7 @@ pub fn access_unit_layer(access_unit: &[u8], temporal_layers: u8) -> Result<u8, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_encoder::{FrameReferences, LayerPosition, ReferenceLink};
+    use nc_encoder::{LayerPosition, ReferenceLink};
 
     /// The long-term slot beside a flat chain.
     const LONG_TERM_SLOT: usize = 1;
@@ -428,6 +499,8 @@ mod tests {
                 reference: ReferenceLink { slot, distance: 1 },
                 refresh,
                 secondary: None,
+                reordered: None,
+                kept: SlotMask::NONE,
                 context: nc_encoder::ContextLink::PRIMARY,
             },
             lambda_scale: 1.0,
@@ -492,8 +565,7 @@ mod tests {
         };
         let key = frame(true, 0, SlotMask::ALL);
         let idr_marking = Marking::LongTerm {
-            release: vec![],
-            replaced: None,
+            release: Release::default(),
             idx: 0,
         };
         assert_eq!(key.marking, idr_marking);
@@ -513,11 +585,7 @@ mod tests {
         let mark = frame(false, 0, SlotMask::ALL);
         assert!(matches!(
             mark.marking,
-            Marking::LongTerm {
-                replaced: Some(0),
-                idx: 1,
-                ..
-            }
+            Marking::LongTerm { release, idx: 1 } if release.long_term == [0]
         ));
         let p4 = frame(false, 0, SlotMask::only(0));
         assert_eq!(p4.list_modification, None);
@@ -531,11 +599,7 @@ mod tests {
         let mark = frame(false, 0, SlotMask::ALL);
         assert!(matches!(
             mark.marking,
-            Marking::LongTerm {
-                replaced: Some(1),
-                idx: 2,
-                ..
-            }
+            Marking::LongTerm { release, idx: 2 } if release.long_term == [1]
         ));
     }
 

@@ -55,6 +55,7 @@ mod packetizer;
 mod payload;
 mod seq;
 mod vp9;
+mod vp9_pair;
 
 pub use depacketizer::{
     DEFAULT_REORDER_WINDOW, Depacketizer, DepacketizerConfig, ReceivedUnit, ReceiverStats,

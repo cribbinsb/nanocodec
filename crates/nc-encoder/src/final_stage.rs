@@ -192,6 +192,11 @@ mod tests {
 
     impl CodecBackend for Priced {
         const CONTEXT_CHAIN: crate::Support = crate::Support::Unsupported("test backend");
+        const OUTPUT_DELAY: crate::Support = crate::Support::Unsupported("test backend");
+        const REORDERED_LAYERS: bool = false;
+        const STAND_IN_REPEATS_ANCHOR: bool = false;
+        const SPLIT_PAIR: Option<crate::PairSplitter> = None;
+        const SPATIAL_FRAMING: crate::SpatialFraming = crate::SpatialFraming::NONE;
         const NODE_TRIALS: crate::Support = crate::Support::Unsupported("test backend");
         // A stub: no container.
         fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {

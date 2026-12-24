@@ -177,7 +177,8 @@ def run_case(case: StressCase, clip: Path, binary: Path, paths: Paths, work: Pat
     vp9_spatial = case.is_spatial and case.codec is Codec.VP9
     try:
         result = run_point(command, stream, case.codec, spec, paths, own_decoder=binary,
-                           layer_md5=layer_md5, standard=not vp9_spatial)
+                           layer_md5=layer_md5, standard=not vp9_spatial,
+                           may_lack=case.frames_lost_with_it)
     except ProcessFailed as err:
         if layer_md5 is not None:
             layer_md5.unlink(missing_ok=True)
@@ -214,6 +215,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--spatial", action="store_true",
                         help="AV1 spatial-SVC draws only (every seed codes a spatial mode; "
                              "even seeds sweep scales 1.25x/1.5x/2x x enhancement intervals 2-8)")
+    parser.add_argument("--delay", action="store_true",
+                        help="streams with a frame of delay only (B patterns beside the other "
+                             "features)")
     args = parser.parse_args(argv)
     if args.spatial and any(c not in ("av1", "vp9") for c in args.codecs.split(",")):
         parser.error("--spatial needs --codecs av1 and/or vp9")
@@ -232,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     switched = {(s.width, s.height): switched_clip(s, StressCase(Codec.H264, s.width, s.height,
                                                                  s.fps, 0).resized, paths, work)
                 for s in SIZES}
-    cases = [StressCase(Codec(c), s.width, s.height, s.fps, seed, args.spatial)
+    cases = [StressCase(Codec(c), s.width, s.height, s.fps, seed, args.spatial, args.delay)
              for c in args.codecs.split(",") for s in SIZES for seed in seeds
              if codes_size(Codec(c), s)]
     with ThreadPoolExecutor(max_workers=args.workers) as pool:

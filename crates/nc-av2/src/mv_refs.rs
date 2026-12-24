@@ -20,13 +20,15 @@
 //! (AVM `MAX_PR_NUM`). The sequence disables DRL reordering, temporal
 //! (TMVP) candidates and warp, so the weights AVM keeps never matter.
 //!
-//! A frame may have a second reference (`refs.second`: ranks 0 and 1,
-//! both past pictures). Each block's list is then built for its own
+//! A frame may have a second reference (ranks 0 and 1): an older picture
+//! (`refs.second`), or in a picture between two the one shown after it.
+//! Each block's list is then built for its own
 //! reference: neighbours on that reference contribute their vectors, and
 //! neighbours on the other one contribute their vectors projected by the
 //! two references' distances (AVM `add_ref_mv_candidate`'s derived SMVP,
 //! `get_mv_projection`), which fill open entries after the bank
-//! (`add_derived_smvp_candidates`). Mode contexts count only neighbours on
+//! (`add_derived_smvp_candidates`); between references on different sides
+//! of the picture nothing is projected. Mode contexts count only neighbours on
 //! the block's reference, and the bank keeps one list per reference
 //! (`get_rmb_list_index`).
 //!
@@ -42,14 +44,15 @@
 mod compound;
 
 use crate::entropy::{Reader, Writer};
+pub(crate) use compound::skip_drl_bits;
 use compound::{DERIVED_CAPACITY, DERIVED_PRUNE_COMPARISONS, Pruned};
-pub use compound::{SKIP_MODE, SkipCandidates, read_skip_drl, write_skip_drl};
+pub use compound::{PairCandidates, SKIP_MODE, read_skip_drl, write_skip_drl};
+pub(crate) use compound::{PairMode, PairRates, PairSignal};
 use nc_common::decode::{DecodeError, Result};
 use nc_encoder::symbol_cost::symbol_bits;
 
 type Vector = (i32, i32);
-/// The two vectors of a same-reference compound candidate (AVM `this_mv`,
-/// `comp_mv`).
+/// The two vectors of a compound candidate (AVM `this_mv`, `comp_mv`).
 pub type Pair = (Vector, Vector);
 
 /// Motion grid granularity, in luma samples.
@@ -180,17 +183,43 @@ impl Narrow {
 }
 
 /// The motion of an inter block: one vector, or (`second`) the two vectors
-/// of a same-reference compound block (AVM `ref_frame` `{LAST, LAST}`,
-/// `mv[0]` and `mv[1]`).
+/// of a compound block (AVM `mv[0]` and `mv[1]`), into rank 0 and the
+/// frame's [`ReferenceGrid::second_rank`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Entry {
     first: Narrow,
     second: Option<Narrow>,
-    /// The (first) vector was coded as NEWMV (counted by mode contexts).
-    is_new: bool,
-    /// The reference rank both vectors point into (a compound block's is
-    /// rank 0 twice).
+    /// Which vectors were coded as NEWMV (counted by mode contexts).
+    new: NewVectors,
+    /// The reference rank the first vector points into (a compound block's
+    /// is rank 0).
     reference: u8,
+}
+
+/// Which of a block's vectors were coded with a difference. One byte, to
+/// keep a [`Cell`] small.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NewVectors(u8);
+
+impl NewVectors {
+    /// Neither.
+    pub const NONE: Self = Self(0);
+
+    /// The first and the second as said.
+    #[must_use]
+    pub const fn of(first: bool, second: bool) -> Self {
+        Self(first as u8 | (second as u8) << 1)
+    }
+
+    /// Whether vector `index` (0 or 1) was.
+    #[must_use]
+    pub const fn has(self, index: usize) -> bool {
+        self.0 >> index & 1 != 0
+    }
+
+    fn any(self) -> bool {
+        self != Self::NONE
+    }
 }
 
 impl Entry {
@@ -201,6 +230,20 @@ impl Entry {
     fn pair(self) -> Option<Pair> {
         self.second
             .map(|second| (self.first.vector(), second.vector()))
+    }
+
+    /// Whether the block's vector into `reference` was coded as NEWMV;
+    /// `None` where it has none. A compound block's second vector points
+    /// into `second_rank`; the first is asked first (AVM
+    /// `av2_find_mode_ctx`).
+    fn new_on(self, reference: u8, second_rank: u8) -> Option<bool> {
+        if self.reference == reference {
+            Some(self.new.has(0))
+        } else if self.second.is_some() && second_rank == reference {
+            Some(self.new.has(1))
+        } else {
+            None
+        }
     }
 }
 
@@ -216,8 +259,13 @@ pub enum BlockMotion {
         /// The reference rank it points into.
         reference: u8,
     },
-    /// A same-reference compound block (skip mode: `NEAR_NEARMV`).
-    Compound(Pair),
+    /// A compound block, or one in skip mode (`NEAR_NEARMV`).
+    Compound {
+        /// Its two vectors.
+        pair: Pair,
+        /// Those coded as NEWMV.
+        new: NewVectors,
+    },
 }
 
 /// Coding state of one 8×8 cell. Intra blocks are coded but never match
@@ -248,6 +296,27 @@ impl Cell {
 struct Spatial {
     entries: [Option<Entry>; 9],
     above_left: Option<Entry>,
+}
+
+impl Spatial {
+    /// The mode and DRL context (AVM `av2_find_mode_ctx`): on how many of
+    /// the two sides a neighbour uses the block's references, and whether
+    /// one of those coded a difference. `new_on` says that of a neighbour,
+    /// `None` where it uses others.
+    fn mode_context(&self, new_on: impl Fn(Entry) -> Option<bool>) -> u8 {
+        // One bit where a neighbour of the side matches, two where one of
+        // those is new.
+        let side = |first: Option<Entry>, second: Option<Entry>| {
+            let bits = |entry: Option<Entry>| match entry.and_then(&new_on) {
+                None => 0,
+                Some(is_new) => 1 | u8::from(is_new) << 1,
+            };
+            bits(first) | bits(second)
+        };
+        let left = side(self.entries[0], self.entries[2]);
+        let above = side(self.entries[1], self.above_left);
+        (left & 1) + (above & 1) + ((left | above) & 2)
+    }
 }
 
 /// How an inter block's vector is signalled (AVM `inter_single_mode`).
@@ -390,9 +459,9 @@ impl<T: Copy + PartialEq> BankList<T> {
     }
 }
 
-/// The reference MV bank (AVM `REF_MV_BANK`): the single-reference list
-/// and the same-reference compound list (`{LAST, LAST}`), the only types
-/// the subset codes.
+/// The reference MV bank (AVM `REF_MV_BANK`): the single-reference lists
+/// and the list of the one pair a frame's compound blocks use
+/// ([`ReferenceGrid::second_rank`]), the only types the subset codes.
 #[derive(Debug, Default, Clone)]
 struct Bank {
     /// One list per single reference rank.
@@ -441,7 +510,8 @@ pub struct ReferenceGrid {
     height: usize,
     config: ListConfig,
     /// Each reference rank's distance from the current picture in frames
-    /// (AVM `ref_frame_relative_dist`), for the first `references` ranks.
+    /// (AVM `ref_frame_relative_dist`), for the first `references` ranks:
+    /// negative for one shown after it.
     distances: [i32; MAX_REFERENCES],
     references: usize,
     cells: Vec<Cell>,
@@ -449,8 +519,8 @@ pub struct ReferenceGrid {
     /// The most recent block's candidate list and its reference rank,
     /// valid until the next commit.
     last: std::cell::Cell<Option<((BlockKey, u8), Candidates)>>,
-    /// The most recent block's skip-mode list, likewise.
-    last_skip: std::cell::Cell<Option<(BlockKey, SkipCandidates)>>,
+    /// The most recent block's compound list, likewise.
+    last_pairs: std::cell::Cell<Option<(BlockKey, PairCandidates)>>,
 }
 
 impl ReferenceGrid {
@@ -477,17 +547,17 @@ impl ReferenceGrid {
             cells: vec![Cell::Uncoded; width / CELL * (height / CELL)],
             bank: Bank::default(),
             last: std::cell::Cell::new(None),
-            last_skip: std::cell::Cell::new(None),
+            last_pairs: std::cell::Cell::new(None),
         })
     }
 
     /// Name the frame's references by their distances from the current
-    /// picture in frames, in rank order (one to seven, each at least 1:
-    /// past pictures). Call before the first block.
+    /// picture in frames, in rank order (one to seven; negative for a
+    /// picture shown after it). Call before the first block.
     /// # Errors
-    /// Rejects a count outside 1..=7 and non-positive distances.
+    /// Rejects a count outside 1..=7 and a distance of zero.
     pub fn set_reference_distances(&mut self, distances: &[i32]) -> Result<()> {
-        if !(1..=MAX_REFERENCES).contains(&distances.len()) || distances.iter().any(|&d| d < 1) {
+        if !(1..=MAX_REFERENCES).contains(&distances.len()) || distances.contains(&0) {
             return Err(DecodeError::Unsupported("AV2 reference distances"));
         }
         self.distances[..distances.len()].copy_from_slice(distances);
@@ -499,6 +569,25 @@ impl ReferenceGrid {
     #[must_use]
     pub fn reference_count(&self) -> usize {
         self.references
+    }
+
+    /// The rank a compound block's second vector points into: rank 1, or
+    /// rank 0 again in a frame of one reference (AVM
+    /// `av2_setup_skip_mode_allowed`).
+    pub(crate) fn second_rank(&self) -> u8 {
+        u8::from(self.references > 1)
+    }
+
+    /// Whether the two references lie equally far on either side of the
+    /// current picture.
+    pub(crate) fn is_symmetric(&self) -> bool {
+        self.distances[0] == -self.distances[1]
+    }
+
+    /// Whether the picture of reference rank `reference` is shown after the
+    /// current one.
+    pub(crate) fn follows(&self, reference: u8) -> bool {
+        self.distances[usize::from(reference)] < 0
     }
 
     /// Validate a square block of side `size` that starts at `(x, y)`
@@ -551,7 +640,7 @@ impl ReferenceGrid {
             return Err(DecodeError::Malformed("AV2 superblock position"));
         }
         self.last.set(None);
-        self.last_skip.set(None);
+        self.last_pairs.set(None);
         if !self.config.ref_mv_bank {
             return Ok(());
         }
@@ -579,7 +668,7 @@ impl ReferenceGrid {
         let unused = Entry {
             first: Narrow::new((0, 0)),
             second: None,
-            is_new: false,
+            new: NewVectors::NONE,
             reference: 0,
         };
         let mut entries = [unused; BANK_ABOVE_ROW_UPDATES];
@@ -686,12 +775,8 @@ impl ReferenceGrid {
         let spatial = self.scan(x, y, size)?;
         // AVM `av2_find_mode_ctx` counts neighbours on the block's
         // reference only.
-        let on_reference = |entry: Option<Entry>| entry.filter(|e| e.reference == reference);
-        let left = [spatial.entries[0], spatial.entries[2]].map(on_reference);
-        let above = [spatial.entries[1], spatial.above_left].map(on_reference);
-        let matched = |side: &[Option<Entry>; 2]| u8::from(side.iter().any(Option::is_some));
-        let new = left.iter().chain(&above).flatten().any(|e| e.is_new);
-        let mode_context = matched(&left) + matched(&above) + 2 * u8::from(new);
+        let second_rank = self.second_rank();
+        let mode_context = spatial.mode_context(|entry| entry.new_on(reference, second_rank));
         let mut stack = Stack::default();
         let mut derived = Pruned::<Vector, DERIVED_CAPACITY>::new(DERIVED_PRUNE_COMPARISONS);
         for entry in spatial.entries.into_iter().flatten() {
@@ -700,16 +785,20 @@ impl ReferenceGrid {
             if stack.count >= MAX_STACK {
                 continue;
             }
-            // Both vectors of a same-reference compound neighbour count
-            // (AVM `add_ref_mv_candidate`: `candidate->ref_frame[ref]` for
-            // `ref` 0 and 1).
-            for vector in [Some(entry.first), entry.second].into_iter().flatten() {
-                if entry.reference == reference {
+            // Both vectors of a compound neighbour count (AVM
+            // `add_ref_mv_candidate`: `candidate->ref_frame[ref]` for `ref`
+            // 0 and 1).
+            let mut consider = |vector: Narrow, rank: u8| {
+                if rank == reference {
                     stack.add(vector.vector());
-                } else {
-                    let projected = self.project(vector.vector(), reference, entry.reference);
+                } else if self.follows(rank) == self.follows(reference) {
+                    let projected = self.project(vector.vector(), reference, rank);
                     derived.add(projected, DERIVED_CAPACITY);
                 }
+            };
+            consider(entry.first, entry.reference);
+            if let Some(second) = entry.second {
+                consider(second, second_rank);
             }
         }
         if self.config.ref_mv_bank {
@@ -748,12 +837,17 @@ impl ReferenceGrid {
 
     /// A neighbour's `vector` into reference rank `from`, scaled to rank
     /// `to` by their distances (AVM `get_mv_projection`; both references
-    /// lie in the past, on the same side). The result may be an odd
+    /// lie on the same side of the picture). The result may be an odd
     /// eighth-sample vector, which only the block that selects it as a
     /// predictor must avoid.
     fn project(&self, vector: Vector, to: u8, from: u8) -> Vector {
-        let numerator = i64::from(self.distances[usize::from(to)].min(MAX_FRAME_DISTANCE));
-        let denominator = self.distances[usize::from(from)].min(MAX_FRAME_DISTANCE);
+        let distance = |rank: u8| {
+            self.distances[usize::from(rank)]
+                .abs()
+                .min(MAX_FRAME_DISTANCE)
+        };
+        let numerator = i64::from(distance(to));
+        let denominator = distance(from);
         let factor = numerator * DIV_MULT[denominator as usize];
         let rounding = 1_i64 << (PROJECTION_SHIFT - 1);
         let scale = |v: i32| {
@@ -847,13 +941,13 @@ impl ReferenceGrid {
         size: usize,
         motion: BlockMotion,
     ) -> Result<()> {
-        let (vectors, is_new, reference) = match motion {
+        let (vectors, new, reference) = match motion {
             BlockMotion::Single {
                 vector,
                 is_new,
                 reference,
-            } => ([vector, vector], is_new, reference),
-            BlockMotion::Compound((first, second)) => ([first, second], false, 0),
+            } => ([vector, vector], NewVectors::of(is_new, false), reference),
+            BlockMotion::Compound { pair, new } => ([pair.0, pair.1], new, 0),
         };
         if usize::from(reference) >= self.references {
             return Err(DecodeError::Malformed("AV2 reference rank"));
@@ -865,8 +959,8 @@ impl ReferenceGrid {
         }
         let entry = Entry {
             first: Narrow::new(vectors[0]),
-            second: matches!(motion, BlockMotion::Compound(_)).then(|| Narrow::new(vectors[1])),
-            is_new,
+            second: matches!(motion, BlockMotion::Compound { .. }).then(|| Narrow::new(vectors[1])),
+            new,
             reference,
         };
         self.fill(x, y, size, Some(entry))?;
@@ -904,7 +998,7 @@ impl ReferenceGrid {
         saved: &SavedMotion,
     ) {
         self.last.set(None);
-        self.last_skip.set(None);
+        self.last_pairs.set(None);
         nc_common::cell_grid::restore_rect(
             &mut self.cells,
             (self.width / CELL, self.height / CELL),
@@ -917,7 +1011,7 @@ impl ReferenceGrid {
 
     fn fill(&mut self, x: usize, y: usize, size: usize, motion: Option<Entry>) -> Result<()> {
         self.last.set(None);
-        self.last_skip.set(None);
+        self.last_pairs.set(None);
         self.check_origin(x, y, size)?;
         let stride = self.width / CELL;
         // The cells inside the picture (a block may cross its edge).
@@ -1331,11 +1425,11 @@ mod tests {
     /// A skip-mode block may cross the picture's right or bottom edge
     /// (other encoders' streams), as a single-reference block may.
     #[test]
-    fn skip_candidates_take_edge_crossing_blocks() {
+    fn pair_candidates_take_edge_crossing_blocks() {
         let mut grid = ReferenceGrid::new(72, 40, ListConfig::BASIC).unwrap();
         grid.set_reference_distances(&[1, 2]).unwrap();
         grid.begin_superblock(0, 0).unwrap();
-        assert!(grid.skip_candidates(0, 0, 64).is_ok());
-        assert!(grid.skip_candidates(72, 0, 8).is_err());
+        assert!(grid.pair_candidates(0, 0, 64).is_ok());
+        assert!(grid.pair_candidates(72, 0, 8).is_err());
     }
 }

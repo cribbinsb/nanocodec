@@ -22,6 +22,8 @@ pub enum Error {
         /// Bytes that were available.
         got: usize,
     },
+    /// The call does not fit the order the encoder takes its frames in.
+    OutOfOrder(&'static str),
     /// An underlying I/O error.
     Io(io::Error),
 }
@@ -40,6 +42,7 @@ impl fmt::Display for Error {
             Error::TruncatedFrame { expected, got } => {
                 write!(f, "truncated frame: expected {expected} bytes, got {got}")
             }
+            Error::OutOfOrder(reason) => write!(f, "call out of order: {reason}"),
             Error::Io(e) => write!(f, "I/O error: {e}"),
         }
     }

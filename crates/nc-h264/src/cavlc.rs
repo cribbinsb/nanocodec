@@ -17,11 +17,16 @@ use crate::cabac::SliceKind;
 use crate::intra4x4::block_position;
 use crate::intra8x8::modes_per_4x4;
 use crate::macroblock::{CBP_CHROMA_AC, CBP_CHROMA_NONE, Residual, ResidualKind};
-use crate::mbinfo::{MbInfo, MbKind, MbPartition, Neighbours};
+use crate::mbinfo::{
+    BVectors, LISTS, ListMotion, MbInfo, MbKind, MbPartition, Neighbours, b_motion,
+};
 use crate::mbqp::QpTracker;
 use crate::mvpred::predict_mv;
 use crate::residual::{SCAN_4X4, SCAN_4X4_AC, SCAN_8X8, SCAN_CHROMA_DC, Scan};
-use crate::syntax::{CodedMb, carries_qp_delta, new_info, skip_info};
+use crate::syntax::bidirectional::{Direction, mb_type, sub_mb_type};
+use crate::syntax::{
+    CodedMb, NO_MOTION, NO_MVD, carries_qp_delta, new_info, p_skip_info, skip_info,
+};
 use crate::tables::cavlc::{
     CODED_BLOCK_PATTERN_420, COEFF_TOKEN, RUN_BEFORE, TOTAL_ZEROS, TOTAL_ZEROS_CHROMA_DC,
 };
@@ -29,6 +34,10 @@ use crate::tables::cavlc::{
 /// `mb_type` of the first intra type in P slices (Table 7-13: intra types
 /// follow the five P types, numbered as in I slices, Table 7-11).
 const P_SLICE_INTRA_MB_TYPE: u32 = 5;
+/// The same in B slices, after 23 types (Table 7-14).
+const B_SLICE_INTRA_MB_TYPE: u32 = 23;
+/// `mb_type` of `B_Direct_16x16`.
+const B_DIRECT_MB_TYPE: u32 = 0;
 /// `mb_type` of `I_16x16_0_0_0` in I slices; the prediction mode, chroma
 /// pattern (x4) and luma pattern (x12) are added (Table 7-11).
 const I_16X16_MB_TYPE: u32 = 1;
@@ -156,13 +165,17 @@ impl CavlcEncoder {
         index: usize,
     ) -> MbInfo {
         self.counts[index] = TotalCoeffs::default();
-        if let CodedMb::Skip(mv) = *mb {
+        let skipped = match *mb {
+            CodedMb::Skip(mv) => Some(p_skip_info(mv)),
+            CodedMb::DirectSkip(vectors) => Some(skip_info(b_motion(&vectors, NO_MVD))),
+            _ => None,
+        };
+        if let Some(mut info) = skipped {
             self.skip_run += 1;
-            let mut info = skip_info(mv);
             info.qp = qp.uncoded();
             return info;
         }
-        if self.slice == SliceKind::P {
+        if self.slice != SliceKind::I {
             self.out.put_ue(self.skip_run);
             self.skip_run = 0;
         }
@@ -187,6 +200,7 @@ impl CavlcEncoder {
         match self.slice {
             SliceKind::I => 0,
             SliceKind::P => P_SLICE_INTRA_MB_TYPE,
+            SliceKind::B => B_SLICE_INTRA_MB_TYPE,
         }
     }
 
@@ -199,7 +213,9 @@ impl CavlcEncoder {
         index: usize,
     ) -> MbInfo {
         let (mut info, residual) = match *mb {
-            CodedMb::Skip(_) => unreachable!("skipped macroblocks only extend the skip run"),
+            CodedMb::Skip(_) | CodedMb::DirectSkip(_) => {
+                unreachable!("skipped macroblocks only extend the skip run")
+            }
             CodedMb::Intra16x16 { modes, residual } => {
                 let mb_type = I_16X16_MB_TYPE
                     + modes.luma as u32
@@ -207,7 +223,7 @@ impl CavlcEncoder {
                     + I_16X16_LUMA_STEP * u32::from(residual.cbp_luma != 0);
                 self.out.put_ue(self.intra_mb_type_offset() + mb_type);
                 self.out.put_ue(modes.chroma as u32); // intra_chroma_pred_mode
-                let mut info = new_info(MbKind::Intra16x16, [Mv::ZERO; 4], [[0; 2]; 4], residual);
+                let mut info = new_info(MbKind::Intra16x16, NO_MOTION, residual);
                 info.chroma_pred_mode = modes.chroma;
                 (info, residual)
             }
@@ -219,7 +235,7 @@ impl CavlcEncoder {
                 self.write_intra_nxn_header(false);
                 write_intra_4x4_modes(&mut self.out, &luma_modes, nb);
                 self.out.put_ue(chroma as u32);
-                let mut info = new_info(MbKind::Intra4x4, [Mv::ZERO; 4], [[0; 2]; 4], residual);
+                let mut info = new_info(MbKind::Intra4x4, NO_MOTION, residual);
                 info.chroma_pred_mode = chroma;
                 info.intra_modes = luma_modes;
                 (info, residual)
@@ -232,7 +248,7 @@ impl CavlcEncoder {
                 self.write_intra_nxn_header(true);
                 let intra_modes = write_intra_8x8_modes(&mut self.out, luma_modes, nb);
                 self.out.put_ue(chroma as u32);
-                let mut info = new_info(MbKind::Intra8x8, [Mv::ZERO; 4], [[0; 2]; 4], residual);
+                let mut info = new_info(MbKind::Intra8x8, NO_MOTION, residual);
                 info.chroma_pred_mode = chroma;
                 info.intra_modes = intra_modes;
                 info.transform_8x8 = true;
@@ -246,17 +262,32 @@ impl CavlcEncoder {
                 residual,
             } => {
                 self.write_inter_header(partition, &mvs, (ref_idx, mvp), nb);
-                let mut info = new_info(MbKind::Inter, mvs, [[0; 2]; 4], residual);
-                info.ref_idx = ref_idx.unwrap_or(0);
-                (info, residual)
+                let motion = ListMotion::new(ref_idx.unwrap_or(0) as i8, mvs);
+                let motion = [motion, ListMotion::UNUSED];
+                (new_info(MbKind::Inter, motion, residual), residual)
+            }
+            CodedMb::Direct { vectors, residual } => {
+                self.out.put_ue(B_DIRECT_MB_TYPE);
+                let motion = b_motion(&vectors, NO_MVD);
+                (new_info(MbKind::Direct, motion, residual), residual)
+            }
+            CodedMb::Bidirectional {
+                partition,
+                vectors,
+                mvp,
+                residual,
+            } => {
+                self.write_b_header(partition, &vectors, mvp, nb);
+                let motion = b_motion(&vectors, NO_MVD);
+                (new_info(MbKind::Inter, motion, residual), residual)
             }
         };
         if info.kind != MbKind::Intra16x16 {
-            let column = usize::from(info.kind == MbKind::Inter);
+            let column = usize::from(!info.is_intra());
             let cbp = residual.cbp_luma | (residual.cbp_chroma << 4);
             self.out
                 .put_ue(u32::from(CBP_CODE_NUM[column][usize::from(cbp)]));
-            if info.kind == MbKind::Inter && residual.cbp_luma != 0 {
+            if !info.is_intra() && residual.cbp_luma != 0 {
                 // transform_size_8x8_flag: every partition is at least 8x8.
                 info.transform_8x8 = residual.kind == ResidualKind::Inter8x8;
                 self.out.put_bit(info.transform_8x8);
@@ -307,16 +338,51 @@ impl CavlcEncoder {
             }
         }
         let ref_idx = ref_idx.unwrap_or(0);
+        self.write_motion::<0>(partition, mvs, (ref_idx, known_mvp), nb);
+    }
+
+    /// `mb_type`, `sub_mb_type`s, `mvd_l0`s and `mvd_l1`s of an inter
+    /// macroblock of a B slice ([`CodedMb::Bidirectional`]).
+    fn write_b_header(
+        &mut self,
+        partition: MbPartition,
+        vectors: &BVectors,
+        mvp: [Mv; LISTS],
+        nb: &Neighbours<'_>,
+    ) {
+        let direction = Direction::of(vectors);
+        self.out.put_ue(mb_type(partition, direction));
+        if partition == MbPartition::P8x8 {
+            for _ in 0..partition.count() {
+                self.out.put_ue(sub_mb_type(direction));
+            }
+        }
+        if let Some(mvs) = &vectors[0] {
+            self.write_motion::<0>(partition, mvs, (0, Some(mvp[0])), nb);
+        }
+        if let Some(mvs) = &vectors[1] {
+            self.write_motion::<1>(partition, mvs, (0, Some(mvp[1])), nb);
+        }
+    }
+
+    /// `mvd_lX` (X: `LIST`) of every partition.
+    fn write_motion<const LIST: usize>(
+        &mut self,
+        partition: MbPartition,
+        mvs: &[Mv; 4],
+        (ref_idx, known_mvp): (u8, Option<Mv>),
+        nb: &Neighbours<'_>,
+    ) {
         let mut own = [None; 4];
         for part in 0..partition.count() {
             let (x8, y8, w8, h8) = partition.rect(part);
             let mv = mvs[y8 * 2 + x8];
             let mvp = match known_mvp {
                 Some(mvp) if partition == MbPartition::P16x16 => mvp,
-                _ => predict_mv(nb, &own, partition, part, ref_idx),
+                _ => predict_mv::<LIST>(nb, &own, partition, part, ref_idx),
             };
-            out.put_se(i32::from(mv.x) - i32::from(mvp.x));
-            out.put_se(i32::from(mv.y) - i32::from(mvp.y));
+            self.out.put_se(i32::from(mv.x) - i32::from(mvp.x));
+            self.out.put_se(i32::from(mv.y) - i32::from(mvp.y));
             for qy in y8..y8 + h8 {
                 for qx in x8..x8 + w8 {
                     own[qy * 2 + qx] = Some(mv);

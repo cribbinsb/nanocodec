@@ -2,10 +2,10 @@
 //! context (VP9 §6.4.22 / §9.3; libvpx `vp9_mvref_common.c`
 //! `find_mv_refs_idx` and `vp9_decodemv.c`, BSD-3-Clause, see `THIRD_PARTY.md`).
 //!
-//! Streams use no compound prediction and every sign bias is zero, so the
-//! sign-bias branch never applies; a block's reference is the frame's
-//! primary or secondary one, and the other reference's vectors join the list
-//! last (`different_ref_found`).
+//! A block's reference is the frame's primary one, its secondary one, or both
+//! (each then has a list of its own); the other reference's vectors join a list
+//! last (`different_ref_found`), mirrored where the two lie on opposite sides in time
+//! (`ref_frame_sign_bias`: a picture between two others only).
 //! The previous frame's vector at the block's position joins the list after
 //! the spatial neighbours when the frame allows it (`use_prev_frame_mvs`).
 //! Candidates keep 1/8 precision only when the frame allows it and they
@@ -48,7 +48,7 @@ fn lower_precision(mv: Mv, allow_hp: bool) -> Mv {
 
 /// Reference vectors of the block at `position` (size `size_log2`) for
 /// `LAST_FRAME` (`secondary_ref == false`) or `GOLDEN_FRAME`
-/// (`secondary_ref == true`).
+/// (`secondary_ref == true`), which `opposed` says lie on opposite sides in time.
 /// `previous` is the previous frame's mode info when `use_prev_frame_mvs`
 /// holds (not error resilient, same size, previous frame shown and not a
 /// key frame); `allow_hp` is the frame's `allow_high_precision_mv`.
@@ -58,7 +58,7 @@ pub(crate) fn find(
     position: &BlockPosition,
     size_log2: u8,
     allow_hp: bool,
-    secondary_ref: bool,
+    (secondary_ref, opposed): (bool, bool),
 ) -> MvRefs {
     let (row, col) = (position.row, position.col);
     let blocks = &MV_REF_BLOCKS[block_size_index(size_log2)];
@@ -80,9 +80,9 @@ pub(crate) fn find(
     // frames) it adds nothing, so it is skipped.
     let mut different_ref_found = false;
     for info in candidates().flatten() {
-        different_ref_found |= info.inter.is_some() && info.secondary_ref != secondary_ref;
-        if let Some((_, mv)) = info.inter
-            && info.secondary_ref == secondary_ref
+        different_ref_found |=
+            info.is_compound() || (info.is_inter() && info.secondary_ref != secondary_ref);
+        if let Some(mv) = info.vector_into(secondary_ref)
             && list.first() != Some(&mv)
         {
             list.push(mv);
@@ -92,17 +92,14 @@ pub(crate) fn find(
         }
     }
     if list.len() < 2
-        && let Some(info) = co_located
-        && let Some((_, mv)) = info.inter
-        && info.secondary_ref == secondary_ref
+        && let Some(mv) = co_located.and_then(|info| info.vector_into(secondary_ref))
         && list.first() != Some(&mv)
     {
         list.push(mv);
     }
     if list.len() < 2 && different_ref_found {
         for info in candidates().flatten() {
-            if let Some((_, mv)) = info.inter
-                && info.secondary_ref != secondary_ref
+            if let Some(mv) = other_vector(info, secondary_ref, opposed)
                 && list.first() != Some(&mv)
             {
                 list.push(mv);
@@ -113,9 +110,7 @@ pub(crate) fn find(
         }
     }
     if list.len() < 2
-        && let Some(info) = co_located
-        && let Some((_, mv)) = info.inter
-        && info.secondary_ref != secondary_ref
+        && let Some(mv) = co_located.and_then(|info| other_vector(info, secondary_ref, opposed))
         && list.first() != Some(&mv)
     {
         list.push(mv);
@@ -136,6 +131,27 @@ pub(crate) fn find(
         mode_context: COUNTER_TO_CONTEXT[mode_counter],
     }
 }
+
+/// The vector of `info` into the other reference than `secondary_ref` names, as
+/// one into that reference: mirrored where the two are `opposed`
+/// (`IF_DIFF_REF_FRAME_ADD_MV`, `scale_mv`). An averaged block's second vector
+/// does not count where it equals the first.
+#[inline]
+fn other_vector(info: &ModeInfo, secondary_ref: bool, opposed: bool) -> Option<Mv> {
+    let mv = info.vector_into(!secondary_ref)?;
+    if !secondary_ref && info.is_compound() && info.vector_into(false) == Some(mv) {
+        return None;
+    }
+    Some(if opposed {
+        Mv {
+            row: -mv.row,
+            col: -mv.col,
+        }
+    } else {
+        mv
+    })
+}
+
 /// The candidate list being built: at most two vectors, the rest zero
 /// (an array, not a `Vec`: this runs for every inter block).
 #[derive(Default)]

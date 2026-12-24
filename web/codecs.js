@@ -20,7 +20,7 @@ export const DEFAULT_PRESET = 'medium';
 export const LAYERED_PRESETS = ['medium', 'fast'];
 
 export const CODECS = {
-  h264: { label: 'H.264', quantizer: { name: 'QP', min: 0, max: 51, initial: 32 }, presets: ['medium', 'slow', 'slower', 'fast', 'faster', 'veryfast'], spatialLayers: [], annexB: '264', analysis: { mv: 4, qp: { low: 15, high: 51, scale: 'qp' } } },
+  h264: { label: 'H.264', quantizer: { name: 'QP', min: 0, max: 51, initial: 32 }, presets: ['medium', 'slow', 'fast', 'faster', 'veryfast'], spatialLayers: [], annexB: '264', analysis: { mv: 4, qp: { low: 15, high: 51, scale: 'qp' } } },
   hevc: { label: 'HEVC', quantizer: { name: 'QP', min: 0, max: 51, initial: 32 }, presets: ['medium', 'slow', 'slower', 'veryslow', 'fast', 'faster'], spatialLayers: [], annexB: 'hevc', analysis: { mv: 4, qp: { low: 15, high: 51, scale: 'qp' } } },
   av1: { label: 'AV1', quantizer: { name: 'qindex', min: 1, max: 255, initial: 180 }, presets: ['medium', 'slow', 'slower', 'fast', 'faster', 'veryfast'], spatialLayers: [2, 3], ivf: 'AV01', analysis: { mv: 8, qp: { low: 40, high: 255, scale: 'qindex' } } },
   vvc: { label: 'VVC', quantizer: { name: 'QP', min: 0, max: 63, initial: 32 }, presets: ['medium', 'slow', 'slower', 'veryslow', 'fast', 'faster'], spatialLayers: [], annexB: 'vvc', analysis: { mv: 16, qp: { low: 15, high: 63, scale: 'qp' } } },

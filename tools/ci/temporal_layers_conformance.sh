@@ -147,20 +147,26 @@ for codec in "${CODECS[@]}"; do
       [[ $shape == adaptive* ]] && mode=adaptive shape=${shape#adaptive }
       read -r w h frames period <<<"$shape"
       src=$WORK/src.yuv stream=$WORK/full.$ext recon=$WORK/recon.yuv
-      extra=(--param layers.adaptive=0)
+      extra=(--qp "$q" --param layers.adaptive=0)
       if [[ $mode == adaptive ]]; then
         still_then_pan "$w" "$h" "$frames" "$src"
-        extra=(--param layers.adaptive=1)
+        # Patterns drawn at random: the encoder's own choice may stay flat on this source.
+        extra=(--bitrate 300 --param layers.adaptive=1 --param rate.structure_explore_seed=1
+               --param hold.enable=0)
       else
         ffmpeg -v error -y -f lavfi \
           -i "testsrc2=s=${w}x${h}:r=30,scroll=horizontal=0.013:vertical=0.007,noise=alls=12:allf=t" \
           -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
       fi
       "$NANOCODEC" encode --codec "$codec" --input "$src" --width "$w" --height "$h" --fps 30 \
-        --qp "$q" --frames "$frames" --intra-period "$period" --temporal-layers "$layers" \
+        --frames "$frames" --intra-period "$period" --temporal-layers "$layers" \
         "${extra[@]}" --output "$stream" --recon "$recon"
       "$NANOCODEC" extract --codec "$codec" --temporal-layers "$layers" --list \
         --input "$stream" >"$WORK/layers.txt"
+      if [[ $mode == adaptive ]] && ! grep -qv '^0$' "$WORK/layers.txt"; then
+        echo "$codec L1T$layers adaptive ${w}x$h: never layered, nothing tested" >&2
+        exit 1
+      fi
       for ((max = layers - 1; max >= 0; max--)); do
         sub=$WORK/sub.$ext
         "$NANOCODEC" extract --codec "$codec" --temporal-layers "$layers" --max-layer "$max" \

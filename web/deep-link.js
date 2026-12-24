@@ -2,9 +2,10 @@
 // URL parameters each page reads, built and parsed in one place so the two
 // directions stay in step (tests/deep-link.test.js, tests/deep-links.py).
 //
-// Demo:    ?codec=av1&preset=fast&size=1280x720&fps=30&kbps=600[&stream=ID][&clip=ID]
+// Demo:    ?codec=av1&preset=fast&size=1280x720&fps=30&kbps=600[&stream=ID][&clip=ID][&delay=1]
 //          view B runs live nanocodec at these settings; view A shows pre-encoded
 //          stream ID (a reference encoder's point), or else the original source.
+//          delay=1 gives B one frame of delay (Advanced); without it there is none.
 //          ?scene=ID (alone or with the above): the source is test scene ID (scene.js).
 // Results: ?codec=av1&preset=fast   the overview filtered to that codec and preset,
 //          with that preset's point selected.
@@ -40,13 +41,14 @@ export function manifestEncoder(family) {
 }
 
 /** The demo's query string for these settings (all optional but codec). */
-export function demoQuery({ codec, preset = DEFAULT_PRESET, width, height, fps, kbps, stream, clip }) {
+export function demoQuery({ codec, preset = DEFAULT_PRESET, width, height, fps, kbps, stream, clip, oneFrameDelay }) {
   const params = new URLSearchParams({ codec, preset });
   if (width && height) params.set('size', `${width}x${height}`);
   if (fps) params.set('fps', String(fps));
   if (kbps) params.set('kbps', String(kbps));
   if (stream) params.set('stream', stream);
   if (clip) params.set('clip', clip);
+  if (oneFrameDelay) params.set('delay', '1');
   return `?${params}`;
 }
 
@@ -68,6 +70,7 @@ export function parseDemoQuery(search) {
     const value = params.get(key);
     if (value && ID_PATTERN.test(value)) link[key] = value;
   }
+  if (params.get('delay') === '1') link.oneFrameDelay = true;
   return link;
 }
 

@@ -19,6 +19,17 @@ export function ivfPackets(bytes) {
   }
   return packets;
 }
+/**
+ * The recorded packets as a stream: in the order they were sent (`order`, which with a
+ * frame of delay is not the order their pictures are shown in), up to the first one
+ * missing: one sent ahead of its picture is recorded only when that is shown.
+ */
+export function sentStream(frames) {
+  if (!frames.length || frames[0].order === undefined) return frames;
+  const sorted = [...frames].sort((a, b) => a.order - b.order);
+  const gap = sorted.findIndex((frame, i) => frame.order !== sorted[0].order + i);
+  return gap < 0 ? sorted : sorted.slice(0, gap);
+}
 export function streamBlob(codec, width, height, frames) {
   const fourcc = CODECS[codec].ivf;
   if (!fourcc) return new Blob(frames.map(f => f.data), { type: 'application/octet-stream' });

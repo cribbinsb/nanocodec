@@ -5,6 +5,7 @@
 use super::block_walk::{
     MAX_SUB_BLOCKS, SUB_BLOCK_LOG2, forbid_sub_block_vectors, sub_block_vectors,
 };
+use super::pair_skip::asks;
 use super::recon_analysis::analysis_sads;
 use super::search_seeds::search_vector;
 use super::static_skip::SceneStatic;
@@ -40,12 +41,16 @@ impl<B: CodecBackend> Encoder<B> {
         } = pictures;
         let window = self.window.take();
         let refresh = window.as_ref().filter(|_| clean);
+        // The ratio is negative where the secondary reference is shown after
+        // the picture: only there can some codecs code both (VP9).
+        let between = frame.secondary_ratio.is_some_and(|ratio| ratio < 0.);
         if self.random.is_some() {
             let inter_layer = self
                 .spatial
                 .as_ref()
                 .is_some_and(|s| s.coding_inter_layer_step.is_some());
-            let mode = self.random_leaf_choice(node, inter_layer && secondary.is_some(), refresh);
+            let secondary = secondary.is_some() && (inter_layer || between);
+            let mode = self.random_leaf_choice(node, secondary, refresh);
             self.window = window;
             return Some((mode.0, mode.1, None, PricingHint::NONE));
         }
@@ -59,6 +64,11 @@ impl<B: CodecBackend> Encoder<B> {
         // verdict, read where first needed: a refined fast-path accept
         // never reads it.
         let mut scene = SceneStatic::default();
+        let after = secondary.filter(|_| between && !refined && asks::<B>(&mut scene, frame, node));
+        if after.is_some_and(|f| self.code_pair_skip(node, source, [reference, f], recon)) {
+            self.window = window;
+            return None;
+        }
         // A forced skip (`forced_skip.rs`, a diagnostic) is coded whatever
         // the block's quantizer: the skip carries no residual.
         let static_skip = (!refined || self.forced_skips.wants(node))

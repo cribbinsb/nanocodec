@@ -101,6 +101,7 @@ impl Av1Backend {
             != InterIntraSearch::DcOnly
             && !self
                 .refresh
+                .window
                 .as_ref()
                 .is_some_and(|w| w.reads_dirty_above_right(block));
         let modes = if searched { SCREENED_MODES.len() } else { 1 };

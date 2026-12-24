@@ -65,7 +65,7 @@ CBR_BITS_PER_PIXEL = 0.06
 #: Rungs per codec, fastest first: the faster ones, medium and the slowest, all on the
 #: same clips and start frames, so distillation (slowest into medium and the fast rungs,
 #: nn-fast) pairs them on identical superblock keys.
-RUNGS = {"h264": ("faster", "fast", "medium", "slower"),
+RUNGS = {"h264": ("faster", "fast", "medium", "slow"),
          "hevc": ("faster", "fast", "medium", "veryslow"),
          "vvc": ("faster", "fast", "medium", "veryslow"),
          "av1": ("veryfast", "faster", "fast", "medium", "slower"),

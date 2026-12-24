@@ -65,7 +65,13 @@ struct Walk {
 impl Walk {
     /// Output the frame at `position` (with what it releases).
     fn show(&mut self, position: Position) {
-        for release in self.order.show(&self.slots, position).unwrap_or_default() {
+        let released = self.order.show(&self.slots, position).unwrap_or_default();
+        self.note(released, position);
+    }
+
+    /// Note the display orders of `released`, the shown frame's `position`.
+    fn note(&mut self, released: Vec<Release>, position: Position) {
+        for release in released {
             self.shown.push(match release {
                 Release::Current => position.order,
                 Release::Slot(slot) => {
@@ -134,6 +140,12 @@ impl Walk {
                     self.show(Position::of(&header));
                 }
                 let refresh = header.refresh;
+                if kind != obu_type::CLOSED_LOOP_KEY {
+                    for slot in (0..MAX_SLOTS).filter(|slot| refresh & (1 << slot) != 0) {
+                        let released = self.order.overwrite(&self.slots, slot);
+                        self.note(released, Position::of(&header));
+                    }
+                }
                 let held = SlotHeader {
                     header: Rc::from(header),
                     frame: self.frames,

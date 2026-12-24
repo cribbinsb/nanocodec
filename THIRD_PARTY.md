@@ -753,8 +753,8 @@ schedule (horizontal box sums, box statistics, filtered rows), reimplemented
 in Rust over our lane types. The AVX2 self-guided factor uses dav1d's
 rounded reciprocal form, with exact integer outputs over the full legal
 256-value factor domain.
-The AV1 decoder's motion field projection
-(`crates/nc-av1/src/decoder/motion_field.rs`: the field built one
+The AV1 motion field projection, the decoder's and the encoder's
+(`crates/nc-av1/src/motion_field.rs`: the field built one
 superblock row at a time into a one-row buffer, per-reference span tables,
 runs of equal kept vectors projected once) follows dav1d 1.5.4
 `src/refmvs.c` (`load_tmvs`, `dav1d_refmvs_init_frame`), reimplemented in

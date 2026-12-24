@@ -27,15 +27,13 @@
 //! static CUs skipped at ~1% of the gain), and the search predicts in 8x8
 //! blocks (`Frame::predict_coarse`).
 use super::VvcBackend;
-use super::references::merge_position;
+use super::references::{CachedMotion, merge_position};
 use crate::affine::Model;
 use crate::affine_candidates::{self, AFFINE_AMVP, MAX_SUBBLOCK_MERGE};
 use crate::affine_search::{self, Frame};
+use crate::contexts::SliceKind;
 use crate::motion::{Amvr, Motion, Mv16, PAIRWISE_LIST_SIZE, Predictors};
-use crate::{
-    inter,
-    syntax::{self, AmvpRates},
-};
+use crate::{inter, syntax};
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::Block;
 use std::borrow::Cow;
@@ -90,17 +88,10 @@ pub(super) struct VectorRates {
     cu: Block,
     /// Bits of a skip CU before its `merge_idx`.
     merge: f32,
-    /// The AMVP prices, made for the first vector that is not a merge
-    /// candidate: two vectors in three are on a static clip, and many CUs
-    /// price nothing else.
-    amvp: OnceCell<CuAmvpRates>,
-}
-
-/// [`VectorRates`] of an AMVP CU.
-struct CuAmvpRates {
-    /// Bits before the MVD, `ref_idx_l0` included.
-    prefix: f32,
-    motion: AmvpRates,
+    /// Bits of an AMVP CU before the MVD, `ref_idx_l0` included, made for the
+    /// first vector that is not a merge candidate: two vectors in three are on
+    /// a static clip, and many CUs price nothing else.
+    amvp: OnceCell<f32>,
 }
 
 /// A grid point the coarse search measured, and its cost once priced.
@@ -192,7 +183,9 @@ impl VvcBackend {
         if self.refresh.is_some() {
             return vector;
         }
-        let affine = self.tools.affine.enabled();
+        // The candidate lists (`affine_candidates`) know one reference: a B slice's
+        // CUs, whose neighbours may have two, say they are not affine.
+        let affine = self.tools.affine.enabled() && self.slice_kind() != SliceKind::Bi;
         // Without affine motion, only pairwise averages leave the grid, and
         // only those near the vector are tried: a far average rarely beats
         // it, and each costs an exact prediction and two RD checks.
@@ -288,9 +281,9 @@ impl VvcBackend {
             cu: *block,
         };
         let satd_lambda = self.lambda.sqrt();
-        let cached = mv
-            .quarter()
-            .is_some_and(|q| self.cached_luma == Some((*block, q, self.active_ref)));
+        let cached = mv.quarter().is_some_and(|q| {
+            self.cached_luma == Some((*block, CachedMotion::Single(q, self.active_ref)))
+        });
         let vector_prediction = if cached {
             Some(Cow::Borrowed(&self.cached_luma_samples[..]))
         } else if Amvr::Integer.holds(mv) {
@@ -479,6 +472,7 @@ impl VvcBackend {
         );
         let motion_bits = match motion {
             Motion::Vector(mv) => self.vector_bits(&s.rates, &s.p, *mv),
+            Motion::Pair(_) => unreachable!("the engine chooses pairs, not this search"),
             Motion::Affine(model) => {
                 if let Some(index) = self.subblock_merge_position(cu, model) {
                     self.subblock_merge_bits(&s.p, index)
@@ -540,29 +534,24 @@ impl VvcBackend {
             let size = self.tools.merge_candidates;
             return rates.merge + syntax::merge_index_bits(&self.contexts, size, index);
         }
-        let amvp = self.cu_amvp_rates(rates, p);
-        amvp.prefix + amvp.motion.vector_coding(&p.amvp, mv).2
+        self.amvp_prefix_bits(rates, p) + self.amvp_rates.vector_coding(&p.amvp, mv).2
     }
 
-    /// The AMVP prices of the CU of `rates`, made on first use.
+    /// [`VectorRates::amvp`] of the CU of `rates`.
     #[inline]
-    fn cu_amvp_rates<'r>(&self, rates: &'r VectorRates, p: &Predictors) -> &'r CuAmvpRates {
-        rates.amvp.get_or_init(|| {
+    fn amvp_prefix_bits(&self, rates: &VectorRates, p: &Predictors) -> f32 {
+        *rates.amvp.get_or_init(|| {
             let c = &self.contexts;
             let not_affine = if syntax::affine_signalled(self.tools, &rates.cu) {
                 c.affine[p.affine_ctx].bits(false)
             } else {
                 0.
             };
-            let references = self.references.syntax.active;
-            CuAmvpRates {
-                prefix: c.skip[p.skip_ctx].bits(false)
-                    + c.intra[p.intra_ctx].bits(false)
-                    + c.merge.bits(false)
-                    + not_affine
-                    + syntax::ref_index_bits(c, references, p.amvp_ref),
-                motion: AmvpRates::new(c),
-            }
+            c.skip[p.skip_ctx].bits(false)
+                + c.intra[p.intra_ctx].bits(false)
+                + c.merge.bits(false)
+                + not_affine
+                + self.reference_bits(&rates.cu, p.amvp_ref)
         })
     }
 
@@ -586,11 +575,7 @@ impl VvcBackend {
             + c.merge.bits(false)
             + c.affine[p.affine_ctx].bits(true)
             + model_type
-            + self
-                .cu_amvp_rates(&s.rates, p)
-                .motion
-                .affine_coding(preds, model)
-                .2
+            + self.amvp_rates.affine_coding(preds, model).2
     }
 }
 

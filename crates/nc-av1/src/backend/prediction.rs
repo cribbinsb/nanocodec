@@ -2,7 +2,7 @@
 //! predictions, and the cached luma prediction statistics the search reuses.
 
 use super::residual::PlaneResidual;
-use super::{Av1Backend, MAX_BLOCK_AREA};
+use super::{Av1Backend, to_av1_mv};
 use crate::cfl::ChromaFromLuma;
 use crate::inter;
 use crate::intra::LumaIntra;
@@ -12,7 +12,7 @@ use crate::warp_samples::WarpModel;
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::BlockSize;
 use nc_dsp::mc::av1::filter::Av1Filter;
-use nc_encoder::Block;
+use nc_encoder::{Block, Mv};
 
 /// How one plane of a block is predicted.
 pub(super) enum Prediction<'a> {
@@ -158,10 +158,66 @@ impl Av1Backend {
             let shift = usize::from(plane != PlaneIndex::Y);
             let (x, y) = (block.x >> shift, block.y >> shift);
             let n = 1usize << (block.log2_size() - shift as u8);
+            if plane == PlaneIndex::Y && self.scratch.cached_pair == Some((*block, compound.mvs)) {
+                self.place_cached_luma(plane, (x, y, n), recon);
+                return;
+            }
             self.predict_compound_plane(plane, (x, y, n, shift), compound, recon);
             return;
         }
         self.predict_single_plane(block, plane, prediction, recon);
+    }
+
+    /// Keep the ranking's exact luma of `block` at `mv` for its coding
+    /// (`CodecBackend::cache_exact_luma`).
+    pub(super) fn keep_exact_luma(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        filter: nc_dsp::Filter,
+        (prediction, stats): (&[u8], nc_dsp::Variance),
+    ) {
+        let area = block.size() * block.size();
+        let secondary_ref = self.is_secondary();
+        self.scratch.luma_prediction[..area].copy_from_slice(prediction);
+        self.scratch.cached_pair = None;
+        self.scratch.cached_luma = Some(CachedLuma {
+            block: *block,
+            mv: to_av1_mv(mv),
+            filter,
+            secondary_ref,
+            stats,
+        });
+    }
+
+    /// Keep the ranking's averaged luma of `block` at the vectors `pair` into
+    /// its two references (`CodecBackend::cache_pair_luma`), unless the engine
+    /// ranked it on a proxy of a held reference.
+    pub(super) fn keep_pair_luma(&mut self, block: &Block, pair: (Mv, Mv), prediction: &[u8]) {
+        if self.reference_held || self.spatial.is_some() {
+            return;
+        }
+        self.scratch.luma_prediction[..prediction.len()].copy_from_slice(prediction);
+        self.scratch.cached_luma = None;
+        self.scratch.cached_pair = Some((*block, [to_av1_mv(pair.0), to_av1_mv(pair.1)]));
+    }
+
+    /// Copy the ranking's exact prediction of the `n`x`n` luma block at
+    /// (`x`, `y`) into `recon`.
+    #[inline]
+    fn place_cached_luma(
+        &self,
+        plane: PlaneIndex,
+        (x, y, n): (usize, usize, usize),
+        recon: &mut Picture,
+    ) {
+        let cached = PlaneView::new(&self.scratch.luma_prediction[..n * n], n, n, n)
+            .expect("cached prediction is tightly packed");
+        let mut dst = recon
+            .plane_mut(plane)
+            .region_mut(x as isize, y as isize, n, n)
+            .expect("block inside reconstruction");
+        self.dsp.copy_plane(&cached, &mut dst);
     }
 
     /// [`Self::predict_plane`] for every prediction but compound.
@@ -180,13 +236,7 @@ impl Av1Backend {
         // path below).
         let n = block.width() >> shift;
         if plane == PlaneIndex::Y && self.cached_luma_stats(block, prediction).is_some() {
-            let cached = PlaneView::new(&self.scratch.luma_prediction[..n * n], n, n, n)
-                .expect("cached prediction is tightly packed");
-            let mut dst = recon
-                .plane_mut(plane)
-                .region_mut(x as isize, y as isize, n, n)
-                .expect("block inside reconstruction");
-            self.dsp.copy_plane(&cached, &mut dst);
+            self.place_cached_luma(plane, (x, y, n), recon);
             return;
         }
         match prediction {
@@ -273,9 +323,8 @@ impl Av1Backend {
         }
     }
 
-    /// Compound prediction of one plane of a block. Kept out of line: its two
-    /// 8 KiB prediction buffers would otherwise be set up in every
-    /// [`Self::predict_plane`] call, compound or not.
+    /// Compound prediction of one plane of a block. Kept out of line, away
+    /// from the single-reference path.
     #[inline(never)]
     fn predict_compound_plane(
         &self,
@@ -289,8 +338,8 @@ impl Av1Backend {
             secondary,
             mvs,
         } = *compound;
-        let mut comp0 = [0i16; MAX_BLOCK_AREA];
-        let mut comp1 = [0i16; MAX_BLOCK_AREA];
+        let mut predictions = self.scratch.compound.borrow_mut();
+        let [comp0, comp1] = &mut *predictions;
         let area = n * n;
         let primary_slot = self.references.reference.slot;
         let secondary_slot = self

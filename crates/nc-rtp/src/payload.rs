@@ -57,6 +57,9 @@ pub(crate) struct FrameTag {
     pub end: bool,
     /// Identities of the frames it predicts from (`None`: not described).
     pub references: Option<Vec<u64>>,
+    /// The packet says no later frame needs it (Dependency Descriptor: every
+    /// decode target it is in may discard it).
+    pub disposable: bool,
     /// Spatial layer.
     pub spatial_id: u8,
     /// Temporal layer.

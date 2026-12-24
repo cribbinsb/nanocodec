@@ -12,7 +12,10 @@
 //! scaled by POC distance when both are short-term pictures, and two merge
 //! candidates are the same motion when their vectors and reference indices
 //! are equal. Both lists holding the same pictures, a reference index names
-//! the same picture in either list. Temporal vectors are scaled by POC
+//! the same picture in either list. In a B picture between its two
+//! references (`nc_encoder::delays_output`) list 1 starts at, and holds only,
+//! the following picture; reference indices here still name pictures (0 the
+//! preceding, 1 the following), so list 1's coded index 0 is picture 1. Temporal vectors are scaled by POC
 //! distance when the collocated picture's own reference is at a different
 //! distance (`collocated.rs`). A long-term reference (`ltr.interval`'s, the
 //! only reference of a recovery picture) is never scaled, and a candidate
@@ -127,6 +130,8 @@ impl Motion {
 pub struct ReferenceDistances {
     kinds: ListKinds,
     count: usize,
+    /// The second picture follows the current one: list 1 holds it alone.
+    follows: bool,
 }
 
 impl ReferenceDistances {
@@ -136,6 +141,7 @@ impl ReferenceDistances {
         Self {
             kinds: ListKinds::short_term([distance; MAX_REF_IDX]),
             count: 1,
+            follows: false,
         }
     }
 
@@ -146,7 +152,41 @@ impl ReferenceDistances {
         Self {
             kinds: ListKinds::short_term([primary, secondary]),
             count: MAX_REF_IDX,
+            follows: false,
         }
+    }
+
+    /// The lists of a B picture between its two references, the preceding
+    /// one `before` pictures back and the following one `after` ahead: list
+    /// 0 holds both, list 1 the following one alone (their initial order,
+    /// §8.3.4, cut to one active entry).
+    #[must_use]
+    pub fn between(before: i32, after: i32) -> Self {
+        Self {
+            follows: true,
+            ..Self::two(before, -after)
+        }
+    }
+
+    /// Whether the slice's second picture follows it
+    /// ([`Self::between`]; `NoBackwardPredFlag` 0, §8.5.3.2.9).
+    #[must_use]
+    pub fn follows(&self) -> bool {
+        self.follows
+    }
+
+    /// The picture list 1 starts with, by reference index.
+    #[must_use]
+    pub fn first_of_l1(&self) -> u8 {
+        u8::from(self.follows)
+    }
+
+    /// The list a bi-predicted collocated block gives the temporal candidate
+    /// of `list` from (§8.5.3.2.9): its own where every reference precedes
+    /// the picture, else list `collocated_from_l0_flag` (0 in a picture
+    /// between its references, whose collocated picture is list 1's).
+    fn collocated_list(&self, list: List) -> List {
+        if self.follows { List::L0 } else { list }
     }
 
     /// This list with entry `ref_idx` a long-term picture.
@@ -229,10 +269,9 @@ impl Spatial {
 /// vector at the bottom-right of the PU (if it lies in the picture and in
 /// the same CTB row), otherwise at its centre. `None` if that block is intra
 /// or there is no collocated picture, or exactly one of its reference and
-/// `target` is long-term. Every reference precedes the current
-/// picture (`NoBackwardPredFlag` 1, §8.5.3.2.9), so a bi-predicted
-/// collocated block gives list `list`'s vector and a uni-predicted one its
-/// list 0 vector.
+/// `target` is long-term. A bi-predicted collocated block gives list
+/// `list`'s vector ([`ReferenceDistances::collocated_list`]) and a
+/// uni-predicted one its list 0 vector.
 #[must_use]
 pub fn temporal_candidate(
     collocated: Option<&Collocated<'_>>,
@@ -354,15 +393,17 @@ pub fn candidate_lists(
         }
     };
     let temporal = || {
-        let l1 = || temporal_candidate(col, pu, (references.target(0), List::L1));
+        // Both lists' temporal targets are their first entries.
+        let l1_ref = references.first_of_l1();
+        let l1_source = references.collocated_list(List::L1);
+        let l1 = || temporal_candidate(col, pu, (references.target(l1_ref), l1_source));
         first().map(|mv| Motion {
             mv,
             ref_idx: 0,
-            l1: slice
-                .bi
-                .then(l1)
-                .flatten()
-                .map(|mv| ListMotion { mv, ref_idx: 0 }),
+            l1: slice.bi.then(l1).flatten().map(|mv| ListMotion {
+                mv,
+                ref_idx: l1_ref,
+            }),
         })
     };
     (
@@ -382,7 +423,8 @@ pub fn amvp_candidates(
     (list, target): (List, u8),
 ) -> [Mv; AMVP_CANDIDATES] {
     let spatial = Spatial::of(grid, x, y, size);
-    let temporal = || temporal_candidate(col, (x, y, size), (references.target(target), list));
+    let source = references.collocated_list(list);
+    let temporal = || temporal_candidate(col, (x, y, size), (references.target(target), source));
     amvp_list(&spatial, temporal, references, (list, target))
 }
 
@@ -447,12 +489,14 @@ fn merge_list(
         // A one-reference P slice's zero candidates are already in the list.
         return list;
     }
+    // `numRefIdx`: the smaller of the two lists' lengths in a B slice.
+    let steps = if slice.references.follows() {
+        1
+    } else {
+        slice.references.count()
+    };
     for (zero, index) in (filled..len).enumerate() {
-        let ref_idx = if zero < slice.references.count() {
-            zero as u8
-        } else {
-            0
-        };
+        let ref_idx = if zero < steps { zero as u8 } else { 0 };
         list.set(
             index,
             Motion {
@@ -460,7 +504,7 @@ fn merge_list(
                 ref_idx,
                 l1: slice.bi.then_some(ListMotion {
                     mv: Mv::ZERO,
-                    ref_idx,
+                    ref_idx: ref_idx + slice.references.first_of_l1(),
                 }),
             },
         );

@@ -33,6 +33,24 @@ impl ReferencedFrames {
         Self([primary, secondary, None])
     }
 
+    /// Whether it references no frame.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.iter().next().is_none()
+    }
+
+    /// These and `more` not among them, as many as a frame can have.
+    #[must_use]
+    pub(crate) fn with(mut self, more: impl IntoIterator<Item = u64>) -> Self {
+        for frame in more {
+            if !self.0.contains(&Some(frame))
+                && let Some(free) = self.0.iter_mut().find(|slot| slot.is_none())
+            {
+                *free = Some(frame);
+            }
+        }
+        self
+    }
+
     /// The referenced frames' indices (`FrameMetadata::index`).
     pub fn iter(&self) -> impl Iterator<Item = u64> + '_ {
         self.0.iter().flatten().copied()
@@ -99,12 +117,28 @@ impl LossFeedback {
             self.repaired_from = index;
         }
         if references.is_disposable() {
-            if self.non_reference.len() == NON_REFERENCE_MEMORY {
-                self.non_reference.pop_front();
-            }
-            self.non_reference.push_back(index);
+            self.remember_non_reference(index);
         }
         referenced
+    }
+
+    /// Unit `index` codes no picture and shows the one in `anchor`'s slot
+    /// (`FrameMetadata::stands_in`): it needs that one, and nothing needs it.
+    pub(crate) fn stood_in(
+        &mut self,
+        index: u64,
+        anchor: Option<ReferenceLink>,
+    ) -> ReferencedFrames {
+        self.remember_non_reference(index);
+        let anchor = anchor.and_then(|link| self.slot_frames[link.slot]);
+        ReferencedFrames::from_pair(anchor, None)
+    }
+
+    fn remember_non_reference(&mut self, index: u64) {
+        if self.non_reference.len() == NON_REFERENCE_MEMORY {
+            self.non_reference.pop_front();
+        }
+        self.non_reference.push_back(index);
     }
 }
 

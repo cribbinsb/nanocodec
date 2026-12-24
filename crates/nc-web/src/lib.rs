@@ -8,6 +8,11 @@
 
 #![forbid(unsafe_code)]
 
+mod coded_pictures;
+#[cfg(test)]
+mod delayed_tests;
+mod display;
+mod engine;
 #[cfg(feature = "analysis")]
 mod error_map;
 mod options;
@@ -20,20 +25,20 @@ mod vvc_corpus_tests;
 pub use rtp::{RtpLayerFilter, RtpReceiver, RtpSender};
 pub use source::SourceFrame;
 
+use coded_pictures::{CodedPicture, CodedPictures};
+use display::OrderedDisplay;
+use engine::EncoderKind;
 use nc_common::decode::DecodeError;
 use nc_common::outcome::{FrameOutcome, ReceivedFrames};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::{self, StreamStats};
 use nc_common::{
-    BitDepths, ChromaFormat, ColourDescription, ColourInfo, Picture, PlaneIndex, RawFrame,
-    ShownFrame, ShownPicture,
+    BitDepths, ChromaFormat, ColourDescription, ColourInfo, Picture, PlaneIndex, ShownFrame,
+    ShownPicture,
 };
 use nc_dsp::DisplayMatrix;
 use nc_dsp::display::display_scale_plane;
-use nc_encoder::{
-    Codec, CodecBackend, ConfigError, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType,
-    ParamOverrides, RateControlConfig, RateControlError, RateControlStats,
-};
+use nc_encoder::{Codec, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig};
 use nc_rtp::{LayerFrame, LayerStructure};
 use std::collections::VecDeque;
 use wasm_bindgen::prelude::*;
@@ -73,162 +78,6 @@ fn block_log2(codec: Codec) -> u8 {
     }
 }
 
-#[derive(Debug)]
-enum EncoderKind {
-    H264(Box<Encoder<nc_h264::H264Backend>>),
-    Hevc(Box<Encoder<nc_hevc::HevcBackend>>),
-    Av1(Box<Encoder<nc_av1::Av1Backend>>),
-    Vp9(Box<Encoder<nc_vp9::Vp9Backend>>),
-    Av2(Box<Encoder<nc_av2::Av2Backend>>),
-    Vvc(Box<Encoder<nc_vvc::VvcBackend>>),
-}
-
-impl EncoderKind {
-    fn set_rate_control(&mut self, config: RateControlConfig) -> Result<(), RateControlError> {
-        match self {
-            Self::H264(e) => e.set_rate_control(config),
-            Self::Hevc(e) => e.set_rate_control(config),
-            Self::Av1(e) => e.set_rate_control(config),
-            Self::Vp9(e) => e.set_rate_control(config),
-            Self::Av2(e) => e.set_rate_control(config),
-            Self::Vvc(e) => e.set_rate_control(config),
-        }
-    }
-
-    fn request_keyframe(&mut self) {
-        match self {
-            Self::H264(e) => e.request_keyframe(),
-            Self::Hevc(e) => e.request_keyframe(),
-            Self::Av1(e) => e.request_keyframe(),
-            Self::Vp9(e) => e.request_keyframe(),
-            Self::Av2(e) => e.request_keyframe(),
-            Self::Vvc(e) => e.request_keyframe(),
-        }
-    }
-
-    fn set_packet_loss_rate(&mut self, loss_rate: f32) {
-        match self {
-            Self::H264(e) => e.set_packet_loss_rate(loss_rate),
-            Self::Hevc(e) => e.set_packet_loss_rate(loss_rate),
-            Self::Av1(e) => e.set_packet_loss_rate(loss_rate),
-            Self::Vp9(e) => e.set_packet_loss_rate(loss_rate),
-            Self::Av2(e) => e.set_packet_loss_rate(loss_rate),
-            Self::Vvc(e) => e.set_packet_loss_rate(loss_rate),
-        }
-    }
-
-    fn disable_rate_control(&mut self) {
-        match self {
-            Self::H264(e) => e.disable_rate_control(),
-            Self::Hevc(e) => e.disable_rate_control(),
-            Self::Av1(e) => e.disable_rate_control(),
-            Self::Vp9(e) => e.disable_rate_control(),
-            Self::Av2(e) => e.disable_rate_control(),
-            Self::Vvc(e) => e.disable_rate_control(),
-        }
-    }
-
-    fn rate_control_stats(&self) -> Option<RateControlStats> {
-        match self {
-            Self::H264(e) => e.rate_control_stats(),
-            Self::Hevc(e) => e.rate_control_stats(),
-            Self::Av1(e) => e.rate_control_stats(),
-            Self::Vp9(e) => e.rate_control_stats(),
-            Self::Av2(e) => e.rate_control_stats(),
-            Self::Vvc(e) => e.rate_control_stats(),
-        }
-    }
-
-    fn wants_look_ahead(&self) -> bool {
-        match self {
-            Self::H264(e) => e.wants_look_ahead(),
-            Self::Hevc(e) => e.wants_look_ahead(),
-            Self::Av1(e) => e.wants_look_ahead(),
-            Self::Vp9(e) => e.wants_look_ahead(),
-            Self::Av2(e) => e.wants_look_ahead(),
-            Self::Vvc(e) => e.wants_look_ahead(),
-        }
-    }
-
-    fn look_ahead(&mut self, next: &Picture) -> Result<(), nc_common::Error> {
-        let frame = RawFrame::from_picture(next);
-        match self {
-            Self::H264(e) => e.look_ahead(&frame),
-            Self::Hevc(e) => e.look_ahead(&frame),
-            Self::Av1(e) => e.look_ahead(&frame),
-            Self::Vp9(e) => e.look_ahead(&frame),
-            Self::Av2(e) => e.look_ahead(&frame),
-            Self::Vvc(e) => e.look_ahead(&frame),
-        }
-    }
-
-    /// The receiver is missing layer picture `spatial_id` of temporal unit
-    /// `tu_index` (on a single-layer stream: frame `tu_index`).
-    fn report_layer_loss(&mut self, tu_index: u64, spatial_id: u8) {
-        match self {
-            Self::H264(e) => e.report_layer_loss(tu_index, spatial_id),
-            Self::Hevc(e) => e.report_layer_loss(tu_index, spatial_id),
-            Self::Av1(e) => e.report_layer_loss(tu_index, spatial_id),
-            Self::Vp9(e) => e.report_layer_loss(tu_index, spatial_id),
-            Self::Av2(e) => e.report_layer_loss(tu_index, spatial_id),
-            Self::Vvc(e) => e.report_layer_loss(tu_index, spatial_id),
-        }
-    }
-
-    /// The receiver decoded layer picture `spatial_id` of temporal unit `tu_index`.
-    fn acknowledge_layer(&mut self, tu_index: u64, spatial_id: u8) {
-        match self {
-            Self::H264(e) => e.acknowledge_layer(tu_index, spatial_id),
-            Self::Hevc(e) => e.acknowledge_layer(tu_index, spatial_id),
-            Self::Av1(e) => e.acknowledge_layer(tu_index, spatial_id),
-            Self::Vp9(e) => e.acknowledge_layer(tu_index, spatial_id),
-            Self::Av2(e) => e.acknowledge_layer(tu_index, spatial_id),
-            Self::Vvc(e) => e.acknowledge_layer(tu_index, spatial_id),
-        }
-    }
-
-    /// The stream's RTP layer structure (`nc_encoder::rtp_layer_structure`).
-    fn rtp_layer_structure(&self) -> LayerStructure {
-        match self {
-            Self::H264(e) => nc_encoder::rtp_layer_structure(e.as_ref()),
-            Self::Hevc(e) => nc_encoder::rtp_layer_structure(e.as_ref()),
-            Self::Av1(e) => nc_encoder::rtp_layer_structure(e.as_ref()),
-            Self::Vp9(e) => nc_encoder::rtp_layer_structure(e.as_ref()),
-            Self::Av2(e) => nc_encoder::rtp_layer_structure(e.as_ref()),
-            Self::Vvc(e) => nc_encoder::rtp_layer_structure(e.as_ref()),
-        }
-    }
-
-    /// Encode `source`, one nominal frame interval after the previous frame
-    /// (`timestamp_us` None) or captured at `timestamp_us`: rate control then
-    /// budgets it for the real time since the previous frame (`Encoder::encode_at`).
-    fn encode(&mut self, source: &Picture, timestamp_us: Option<i64>) -> EncodedFrame {
-        match (self, timestamp_us) {
-            (Self::H264(e), None) => e.encode(source),
-            (Self::H264(e), Some(t)) => e.encode_at(source, t),
-            (Self::Hevc(e), None) => e.encode(source),
-            (Self::Hevc(e), Some(t)) => e.encode_at(source, t),
-            (Self::Av1(e), None) => e.encode(source),
-            (Self::Av1(e), Some(t)) => e.encode_at(source, t),
-            (Self::Vp9(e), None) => e.encode(source),
-            (Self::Vp9(e), Some(t)) => e.encode_at(source, t),
-            (Self::Av2(e), None) => e.encode(source),
-            (Self::Av2(e), Some(t)) => e.encode_at(source, t),
-            (Self::Vvc(e), None) => e.encode(source),
-            (Self::Vvc(e), Some(t)) => e.encode_at(source, t),
-        }
-    }
-}
-
-/// An encoder for the module: it reports no rate-control plan trace
-/// (`Encoder::set_rate_trace`), so the spatial hint is measured only where
-/// rate control reads it.
-fn untraced<B: CodecBackend>(config: EncoderConfig) -> Result<Box<Encoder<B>>, ConfigError> {
-    let mut encoder = Box::new(Encoder::new(config)?);
-    encoder.set_rate_trace(false);
-    Ok(encoder)
-}
-
 /// One browser encoder. A separate decoder instance consumes only its packets.
 #[wasm_bindgen]
 #[derive(Debug)]
@@ -239,16 +88,14 @@ pub struct BrowserEncoder {
     height: usize,
     /// The colour the stream signals, which every input must have.
     matrix: DisplayMatrix,
-    key: bool,
-    temporal_layer: u8,
+    /// What the engine returned, as pictures to send.
+    pictures: CodedPictures,
+    /// The latest of them.
+    current: CodedPicture,
+    /// The quantizer of the latest one that was coded.
     quantizer: u32,
-    /// The last input repeated the picture (`hold.rs`) or was dropped:
-    /// nothing was coded, and the decoder keeps showing its last frame.
-    repeat: bool,
-    /// The last coded frame's layer pictures, for `RtpSender`.
-    rtp_frames: Vec<LayerFrame>,
-    /// `(frame number, temporal unit, spatial id)` of recent layer
-    /// pictures, for loss feedback by frame number.
+    /// Recent layer pictures, for loss feedback by frame number
+    /// ([`CodedPicture::sent_frames`]).
     sent_frames: VecDeque<(u64, u64, u8)>,
 }
 
@@ -318,8 +165,8 @@ fn encoder_params(
 impl BrowserEncoder {
     /// Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
     /// `preset_name` is a rung of the speed ladder: "medium" (the codec's
-    /// Default), "slow", "slower", "fast", "faster" (every codec), "veryslow"
-    /// (HEVC and VVC) or "veryfast" (H.264, AV1 and VP9) ([`nc_encoder::speeds`]
+    /// Default), "slow", "fast", "faster" (every codec), "slower" (every codec
+    /// but H.264), "veryslow" (HEVC and VVC) or "veryfast" (H.264, AV1 and VP9) ([`nc_encoder::speeds`]
     /// lists a codec's rungs); `spatial_layers` (optional, default 1) picks the
     /// rung's file for two or three spatial layers (AV1 and VP9, at "medium"
     /// and "fast");
@@ -408,24 +255,15 @@ impl BrowserEncoder {
             )
             .map_err(js_error)?,
         };
-        let inner = match codec {
-            Codec::H264 => EncoderKind::H264(untraced(config).map_err(js_error)?),
-            Codec::Hevc => EncoderKind::Hevc(untraced(config).map_err(js_error)?),
-            Codec::Av1 => EncoderKind::Av1(untraced(config).map_err(js_error)?),
-            Codec::Vp9 => EncoderKind::Vp9(untraced(config).map_err(js_error)?),
-            Codec::Av2 => EncoderKind::Av2(untraced(config).map_err(js_error)?),
-            Codec::Vvc => EncoderKind::Vvc(untraced(config).map_err(js_error)?),
-        };
+        let inner = EncoderKind::new(config).map_err(js_error)?;
         Ok(Self {
+            pictures: CodedPictures::new(inner.sent_units()),
             inner,
             width,
             height,
             matrix,
-            key: false,
-            temporal_layer: 0,
+            current: CodedPicture::default(),
             quantizer: qp,
-            repeat: false,
-            rtp_frames: Vec::new(),
             sent_frames: VecDeque::with_capacity(FEEDBACK_HISTORY),
         })
     }
@@ -433,7 +271,9 @@ impl BrowserEncoder {
     /// Encode one source frame as an access unit / AV1 temporal unit:
     /// empty when the input repeated the picture ([`BrowserEncoder::repeat`]).
     /// # Errors
-    /// Rejects a frame of another size or colour than the configuration's.
+    /// Rejects a frame of another size or colour than the configuration's, and
+    /// a stream with a frame of delay (`structure.delay_frames`), whose inputs
+    /// give no packet or two ([`BrowserEncoder::encode_input`]).
     pub fn encode(&mut self, source: &SourceFrame) -> Result<Vec<u8>, JsValue> {
         self.encode_timed(source, None)
     }
@@ -449,36 +289,102 @@ impl BrowserEncoder {
         source: &SourceFrame,
         timestamp_us: f64,
     ) -> Result<Vec<u8>, JsValue> {
-        // Microsecond capture times are integers well inside f64's exact range.
-        #[allow(clippy::cast_possible_truncation, reason = "integral microseconds")]
-        self.encode_timed(source, Some(timestamp_us.round() as i64))
+        self.encode_timed(source, Some(timestamp_us))
     }
 
     fn encode_timed(
         &mut self,
         source: &SourceFrame,
-        timestamp_us: Option<i64>,
+        timestamp_us: Option<f64>,
     ) -> Result<Vec<u8>, JsValue> {
-        let picture = self.input(source)?;
-        let frame = self.inner.encode(picture, timestamp_us);
-        self.repeat = frame.metadata.held || frame.metadata.dropped;
-        self.key = frame.metadata.frame_type == FrameType::Key && !self.repeat;
-        self.temporal_layer = frame.metadata.temporal_layer;
-        if !self.repeat {
-            self.quantizer = frame.metadata.quantizer;
+        if self.delayed() {
+            return Err(js_error(
+                "structure.delay_frames: use encode_input and next_picture",
+            ));
         }
-        self.rtp_frames = nc_encoder::rtp_layer_frames(&frame);
-        for layer in &self.rtp_frames {
+        self.encode_input(source, timestamp_us)?;
+        self.next_picture();
+        Ok(self.take_packet())
+    }
+
+    /// Whether pictures leave one input after their own
+    /// (`structure.delay_frames`): [`BrowserEncoder::encode_input`].
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn delayed(&self) -> bool {
+        self.inner.delays_output()
+    }
+
+    /// Hand over the next source frame of any stream, captured at
+    /// `timestamp_us` if given (as [`BrowserEncoder::encode_at`]).
+    /// [`BrowserEncoder::next_picture`] then has what is to be sent: one
+    /// picture, or with a frame of delay none, one or two, each at most one
+    /// input after its own.
+    /// # Errors
+    /// Rejects a frame of another size or colour than the configuration's.
+    pub fn encode_input(
+        &mut self,
+        source: &SourceFrame,
+        timestamp_us: Option<f64>,
+    ) -> Result<(), JsValue> {
+        // Microsecond capture times are integers well inside f64's exact range.
+        #[allow(clippy::cast_possible_truncation, reason = "integral microseconds")]
+        let timestamp_us = timestamp_us.map(|t| t.round() as i64);
+        let picture = self.input(source)?;
+        for frame in self.inner.encode(picture, timestamp_us).map_err(js_error)? {
+            self.pictures.push(frame);
+        }
+        Ok(())
+    }
+
+    /// The end of the stream: with a frame of delay
+    /// [`BrowserEncoder::next_picture`] then has the last input's picture too.
+    pub fn finish(&mut self) {
+        if let Some(frame) = self.inner.finish() {
+            self.pictures.push(frame);
+        }
+    }
+
+    /// Go on to the next picture to send, in the order a receiver takes them,
+    /// which [`BrowserEncoder::take_packet`], [`BrowserEncoder::input_index`],
+    /// [`BrowserEncoder::key`] and the other getters then describe; `false`
+    /// when there is none.
+    pub fn next_picture(&mut self) -> bool {
+        let Some(picture) = self.pictures.next() else {
+            return false;
+        };
+        for &sent in &picture.sent_frames {
             if self.sent_frames.len() == FEEDBACK_HISTORY {
                 self.sent_frames.pop_front();
             }
-            self.sent_frames.push_back((
-                layer.frame_number,
-                frame.metadata.index,
-                layer.spatial_id,
-            ));
+            self.sent_frames.push_back(sent);
         }
-        Ok(frame.data)
+        self.quantizer = picture.quantizer.unwrap_or(self.quantizer);
+        self.current = picture;
+        true
+    }
+
+    /// The current picture's packet, handed over: empty when its input coded
+    /// nothing ([`BrowserEncoder::repeat`]).
+    pub fn take_packet(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.current.packet)
+    }
+
+    /// Which source frame the current picture shows: its place, from 0, among
+    /// all given.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn input_index(&self) -> f64 {
+        self.current.input as f64
+    }
+
+    /// The bytes that code the current picture. With a frame of delay AV1 and
+    /// VP9 send a picture shown second in the packet of the one before it, so
+    /// this can differ from the packet's size; over a stream the two sums agree.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn coded_bytes(&self) -> usize {
+        self.current.coded_bytes
     }
 
     /// Whether the encoder wants the second frame before the first
@@ -570,21 +476,21 @@ impl BrowserEncoder {
     #[must_use]
     #[wasm_bindgen(getter)]
     pub fn repeat(&self) -> bool {
-        self.repeat
+        self.current.repeat
     }
 
     /// Whether the last encoded packet is a key frame.
     #[must_use]
     #[wasm_bindgen(getter)]
     pub fn key(&self) -> bool {
-        self.key
+        self.current.key
     }
 
     /// Temporal layer (`0..=2`) of the last encoded packet (`0` on flat streams).
     #[must_use]
     #[wasm_bindgen(getter)]
     pub fn temporal_layer(&self) -> u8 {
-        self.temporal_layer
+        self.current.temporal_layer
     }
 
     /// Loss feedback: the receiver is missing layer picture `frame_number`
@@ -597,7 +503,7 @@ impl BrowserEncoder {
     /// # Errors
     /// Rejects numbers that are not non-negative integers.
     pub fn report_lost_frame(&mut self, frame_number: f64) -> Result<(), JsValue> {
-        if let Some((tu, spatial_id)) = self.sent_frame(frame_index(frame_number)?) {
+        for (tu, spatial_id) in self.sent_frame(frame_index(frame_number)?) {
             self.inner.report_layer_loss(tu, spatial_id);
         }
         Ok(())
@@ -609,7 +515,7 @@ impl BrowserEncoder {
     /// # Errors
     /// Rejects numbers that are not non-negative integers.
     pub fn acknowledge_frame(&mut self, frame_number: f64) -> Result<(), JsValue> {
-        if let Some((tu, spatial_id)) = self.sent_frame(frame_index(frame_number)?) {
+        for (tu, spatial_id) in self.sent_frame(frame_index(frame_number)?) {
             self.inner.acknowledge_layer(tu, spatial_id);
         }
         Ok(())
@@ -618,19 +524,21 @@ impl BrowserEncoder {
 
 impl BrowserEncoder {
     /// The temporal unit and spatial id of recent layer picture
-    /// `frame_number` (as the wire carries it: `wire_frame_number`).
-    fn sent_frame(&self, frame_number: u64) -> Option<(u64, u8)> {
+    /// `frame_number` (as the wire carries it: `wire_frame_number`): two of a pair's
+    /// unit, which codes both its pictures.
+    fn sent_frame(&self, frame_number: u64) -> Vec<(u64, u8)> {
         self.sent_frames
             .iter()
             .rev()
-            .find(|&&(number, _, _)| u64::from(wire_frame_number(number)) == frame_number)
+            .filter(|&&(number, _, _)| u64::from(wire_frame_number(number)) == frame_number)
             .map(|&(_, tu, spatial_id)| (tu, spatial_id))
+            .collect()
     }
 
     /// The stream's layer structure and the last coded frame's layer
     /// pictures (empty when nothing was coded), for `RtpSender`.
     pub(crate) fn rtp_layers(&self) -> (LayerStructure, &[LayerFrame]) {
-        (self.inner.rtp_layer_structure(), &self.rtp_frames)
+        (self.inner.rtp_layer_structure(), &self.current.rtp_frames)
     }
 
     /// `source`'s picture, if it matches the configuration.
@@ -679,6 +587,22 @@ enum DecoderKind {
     Vvc(Box<nc_vvc::Decoder>),
 }
 
+/// `$call` on whichever decoder `$kind` holds.
+macro_rules! with_decoder {
+    ($kind:expr, $d:ident => $call:expr) => {
+        match $kind {
+            DecoderKind::H264($d) => $call,
+            DecoderKind::Hevc($d) => $call,
+            DecoderKind::Av1($d) => $call,
+            DecoderKind::Vp9($d) => $call,
+            DecoderKind::Av2($d) => $call,
+            DecoderKind::Vvc($d) => $call,
+        }
+    };
+}
+#[cfg(feature = "analysis")]
+pub(crate) use with_decoder;
+
 /// An independent subset decoder; no encoder instance or reconstruction is needed.
 #[wasm_bindgen]
 #[derive(Debug)]
@@ -706,6 +630,8 @@ pub struct BrowserDecoder {
     scaled_decoded: Option<Picture>,
     /// Frames decoded, for the transport's dependency signal (`decode_frame`).
     frames: ReceivedFrames,
+    /// The pictures of a stream with a frame of delay (`decode_delayed`).
+    ordered: OrderedDisplay,
     /// Whether the most recent `decode` / `decode_frame` call produced a shown
     /// picture (`false` when the selected operating point dropped the packet).
     last_shown: bool,
@@ -812,6 +738,7 @@ impl BrowserDecoder {
             reference: None,
             scaled_decoded: None,
             frames: ReceivedFrames::default(),
+            ordered: OrderedDisplay::default(),
             last_shown: false,
             announced_size: None,
             #[cfg(feature = "analysis")]
@@ -829,33 +756,11 @@ impl BrowserDecoder {
     /// codec). Only in the analysis build of the module; every
     /// picture's block records are then kept for `analysis_frame`.
     pub fn set_analysis(&mut self, on: bool) -> bool {
-        let stats = || on.then(StreamStats::records_only);
-        match &mut self.inner {
-            DecoderKind::H264(d) => match stats() {
-                Some(s) => d.collect_stats(s),
-                None => drop(d.take_stats()),
-            },
-            DecoderKind::Hevc(d) => match stats() {
-                Some(s) => d.collect_stats(s),
-                None => drop(d.take_stats()),
-            },
-            DecoderKind::Av1(d) => match stats() {
-                Some(s) => d.collect_stats(s),
-                None => drop(d.take_stats()),
-            },
-            DecoderKind::Vp9(d) => match stats() {
-                Some(s) => d.collect_stats(s),
-                None => drop(d.take_stats()),
-            },
-            DecoderKind::Vvc(d) => match stats() {
-                Some(s) => d.collect_stats(s),
-                None => drop(d.take_stats()),
-            },
-            DecoderKind::Av2(d) => match stats() {
-                Some(s) => d.collect_stats(s),
-                None => drop(d.take_stats()),
-            },
-        }
+        with_decoder!(&mut self.inner, d => if on {
+            d.collect_stats(StreamStats::records_only());
+        } else {
+            drop(d.take_stats());
+        });
         if !on {
             self.analysis = Vec::new();
         }
@@ -869,15 +774,12 @@ impl BrowserDecoder {
     /// in WASM memory, read as for `rgba_frame`; `analysis_length` is the
     /// number of `i16` values. Without analysis the buffer is empty.
     pub fn analysis_frame(&mut self) -> usize {
-        let stats = match &self.inner {
-            DecoderKind::H264(d) => d.stats(),
-            DecoderKind::Hevc(d) => d.stats(),
-            DecoderKind::Av1(d) => d.stats(),
-            DecoderKind::Vp9(d) => d.stats(),
-            DecoderKind::Vvc(d) => d.stats(),
-            DecoderKind::Av2(d) => d.stats(),
-        };
-        match stats {
+        if let Some(records) = self.ordered.records() {
+            self.analysis.clear();
+            self.analysis.extend_from_slice(records);
+            return self.analysis.as_ptr() as usize;
+        }
+        match with_decoder!(&self.inner, d => d.stats()) {
             Some(s) => stream_stats::pack_records(s.records(), &mut self.analysis),
             None => self.analysis.clear(),
         }
@@ -1023,6 +925,12 @@ impl BrowserDecoder {
     #[must_use]
     #[wasm_bindgen(getter)]
     pub fn spatial_id(&self) -> u8 {
+        let shown = self.ordered.shown_layer();
+        shown.map_or_else(|| self.decoder_spatial_id(), |layer| layer.spatial_id)
+    }
+
+    /// [`Self::spatial_id`] of the picture decoded last.
+    fn decoder_spatial_id(&self) -> u8 {
         match &self.inner {
             DecoderKind::Av1(d) => d.shown_spatial_id().unwrap_or(0),
             DecoderKind::Vp9(d) => d.shown_spatial_id().unwrap_or(0),
@@ -1040,14 +948,18 @@ impl BrowserDecoder {
 
     /// The stream size the stream itself gives (see `stream_dimensions`).
     fn coded_stream_dimensions(&self) -> (usize, usize) {
+        let shown = self.ordered.shown_layer().map(|layer| layer.stream_size);
+        shown
+            .or_else(|| self.decoder_stream_size())
+            .unwrap_or_else(|| (self.width(), self.height()))
+    }
+
+    /// The largest frame size of the stream decoded last, on AV1 and VP9.
+    fn decoder_stream_size(&self) -> Option<(usize, usize)> {
         match &self.inner {
-            DecoderKind::Av1(d) => d
-                .max_frame_size()
-                .unwrap_or_else(|| (self.width(), self.height())),
-            DecoderKind::Vp9(d) => d
-                .max_frame_size()
-                .unwrap_or_else(|| (self.width(), self.height())),
-            _ => (self.width(), self.height()),
+            DecoderKind::Av1(d) => d.max_frame_size(),
+            DecoderKind::Vp9(d) => d.max_frame_size(),
+            _ => None,
         }
     }
 
@@ -1122,18 +1034,24 @@ impl BrowserDecoder {
     /// Show the next picture the decoder has output but not shown yet
     /// (H.264, HEVC and VVC show in output order, so one packet of a
     /// stream that reorders can output several pictures, and
-    /// [`Self::finish`] outputs the last ones); `false` when there is none,
-    /// as for the other codecs, which show one picture per packet.
+    /// [`Self::finish`] outputs the last ones, and an AV2 packet can show a
+    /// picture twice); `false` when there is none, as for AV1 and VP9, which
+    /// show one picture per packet.
     /// # Errors
     /// A deep picture without an even 4:2:0 window.
     pub fn next_frame(&mut self) -> Result<bool, JsValue> {
+        self.show_next().map_err(js_error)
+    }
+
+    fn show_next(&mut self) -> Result<bool, DecodeError> {
         let shown = match &mut self.inner {
             DecoderKind::H264(d) => d.next_shown(),
             DecoderKind::Hevc(d) => d.next_shown(),
             DecoderKind::Vvc(d) => d.next_shown(),
-            DecoderKind::Av1(_) | DecoderKind::Vp9(_) | DecoderKind::Av2(_) => false,
+            DecoderKind::Av2(d) => d.next_output(),
+            DecoderKind::Av1(_) | DecoderKind::Vp9(_) => false,
         };
-        self.present(Ok(shown)).map_err(|e| js_error(e.to_string()))
+        self.present(Ok(shown))
     }
 
     /// The end of the stream: pictures still held for output order are
@@ -1220,26 +1138,25 @@ impl BrowserDecoder {
         }
         self.display_is_deep = deep;
         // A picture the page cannot show (not 4:2:0) counts as none shown.
-        self.last_shown = self.shown().is_some();
+        self.last_shown = self.decoder_shown().is_some();
         Ok(self.last_shown)
+    }
+
+    /// The visible samples on display: the picture `show_due` chose on a
+    /// stream with a frame of delay, else the latest decoded one.
+    fn shown(&self) -> Option<ShownPicture<'_>> {
+        self.ordered.shown().or_else(|| self.decoder_shown())
     }
 
     /// The latest decoded frame's visible samples. The page shows 4:2:0
     /// pictures only: a frame in another chroma format (a foreign stream)
     /// counts as none shown.
-    fn shown(&self) -> Option<ShownPicture<'_>> {
+    fn decoder_shown(&self) -> Option<ShownPicture<'_>> {
         if self.display_is_deep {
             return self.deep_display.as_ref().map(ShownPicture::whole);
         }
-        match &self.inner {
-            DecoderKind::H264(d) => d.shown(),
-            DecoderKind::Hevc(d) => d.shown(),
-            DecoderKind::Av1(d) => d.shown(),
-            DecoderKind::Vp9(d) => d.shown(),
-            DecoderKind::Av2(d) => d.shown(),
-            DecoderKind::Vvc(d) => d.shown(),
-        }
-        .filter(|shown| shown.chroma_format() == ChromaFormat::Yuv420)
+        with_decoder!(&self.inner, d => d.shown())
+            .filter(|shown| shown.chroma_format() == ChromaFormat::Yuv420)
     }
 
     /// Deep views have their own entry points: merely checking the depth of
@@ -1257,7 +1174,7 @@ impl BrowserDecoder {
     }
 
     fn native_shown(&self) -> Option<ShownFrame<'_>> {
-        if self.display_is_deep {
+        if self.display_is_deep && self.ordered.shown().is_none() {
             let (picture, depths) = Self::native_high_shown(&self.inner)?;
             Some(ShownFrame::High(picture, depths))
         } else {
@@ -1643,6 +1560,7 @@ mod preset_tests {
 #[cfg(test)]
 mod input_tests {
     use super::*;
+    use nc_encoder::{CodecBackend, Encoder};
 
     /// (temporal layers, every parameter) an encoder resolved.
     fn resolved<B: CodecBackend>(encoder: &Encoder<B>) -> (u8, Vec<(String, f32)>) {
@@ -1752,7 +1670,7 @@ mod input_tests {
                 padded.extend_borders();
                 assert_eq!(
                     visible.encode(&source).unwrap(),
-                    extended.inner.encode(&padded, None).data,
+                    extended.inner.encode(&padded, None).unwrap()[0].data,
                     "{codec} frame {frame}"
                 );
             }

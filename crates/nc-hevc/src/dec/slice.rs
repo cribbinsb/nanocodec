@@ -15,6 +15,7 @@ pub(super) mod nal {
     /// Sub-layer non-reference pictures are the even types up to 14.
     pub const RSV_VCL_N14: u8 = 14;
     pub const BLA_W_LP: u8 = 16;
+    pub const BLA_N_LP: u8 = 18;
     pub const IDR_W_RADL: u8 = 19;
     pub const IDR_N_LP: u8 = 20;
     pub const CRA: u8 = 21;

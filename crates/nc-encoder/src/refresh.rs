@@ -31,6 +31,17 @@
 //!   field (HEVC TMVP): after a loss the decoder's field differs, and so
 //!   would the vector a merge index selects.
 //!
+//! **Temporal layers and B patterns.** The sweep runs on the pictures later mini-GOPs
+//! predict from, the base chain: each predicts from the one before it alone. The
+//! others read only pictures of their own mini-GOP and the chain's, so they are clean once the chain is.
+//! With a frame of delay the chain's pictures are one to four apart, as each
+//! mini-GOP's pattern has it, so a picture refreshes the columns due since the last
+//! one, and the sweep takes its period whatever the patterns. The recovery point is
+//! promised at the sweep's start, before the patterns are known: the chain picture
+//! after which the next might be shown later than it completes the sweep, and the
+//! picture shown there is never one between two anchors ([`RefreshSweep::recovers_at`]):
+//! a picture coded before it must be shown before it (H.266 §7.4.2.2).
+//!
 //! The dirty region is unconstrained. The frame starting a sweep is marked
 //! as a recovery point (H.264 and HEVC recovery-point SEI, VVC GDR
 //! pictures; [`RefreshWindow::recovery_frames`]), so a decoder joining there
@@ -178,12 +189,23 @@ pub(crate) struct RefreshSweep {
     width: usize,
     /// Width of the columns the range is made of: the smallest block.
     unit: usize,
-    /// Frames one sweep takes.
-    frames: usize,
-    /// Coded frames from one frame of the sweep to the next.
+    /// Frames, coded or not by the sweep, in which it covers the picture.
+    total: u64,
+    /// Frames from one frame of the sweep to the next, at most: exactly,
+    /// where `last` is not tracked.
     spacing: u64,
-    /// Frames of this sweep coded so far.
-    done: usize,
+    /// Whether the distances vary, and are told by the frames' indices.
+    varies: bool,
+    /// Index of the last frame of the base chain, where they vary.
+    last: Option<u64>,
+    /// Frames, shown or to be shown, since this sweep started, and at its recovery point.
+    elapsed: u64,
+    recovery: u64,
+    /// Where the last window ended; `None` once a sweep is complete.
+    end: Option<usize>,
+    /// The recovery points of the last two sweeps: one may start before the
+    /// point of the one before it.
+    recovery_points: [Option<u64>; 2],
     /// Luma samples the intra range starts before the previous range's end.
     overlap: usize,
     /// Luma samples loop filtering contaminates inside the clean edge.
@@ -199,9 +221,14 @@ impl RefreshSweep {
             settings,
             width,
             unit,
-            frames: 0,
+            total: 0,
             spacing: 1,
-            done: 0,
+            varies: false,
+            last: None,
+            elapsed: 0,
+            recovery: 0,
+            end: None,
+            recovery_points: [None; 2],
             overlap,
             filter_reach,
         }
@@ -214,11 +241,23 @@ impl RefreshSweep {
     pub fn with_frame_spacing(self, spacing: u64) -> Self {
         let columns = self.width.div_ceil(self.unit);
         let period = u64::from(self.settings.period).div_ceil(spacing.max(1));
-        let frames = usize::try_from(period).unwrap_or(usize::MAX);
+        let frames = period.max(MIN_REFRESH_PERIOD.into()).min(columns as u64);
+        let spacing = spacing.max(1);
         Self {
-            frames: frames.max(MIN_REFRESH_PERIOD as usize).min(columns),
-            spacing: spacing.max(1),
+            total: frames * spacing,
+            spacing,
             ..self
+        }
+    }
+
+    /// This sweep over base frames up to `longest` apart, as their indices tell
+    /// ([`Self::window_at`]); always that far where the pattern is `fixed`.
+    pub fn with_varying_spacing(self, longest: u64, fixed: bool) -> Self {
+        let expected = if fixed { longest } else { 1 };
+        Self {
+            varies: true,
+            spacing: longest,
+            ..self.with_frame_spacing(expected)
         }
     }
 
@@ -227,34 +266,63 @@ impl RefreshSweep {
         self.settings
     }
 
-    /// A key frame refreshes everything: the next frame starts a sweep.
-    pub fn restart(&mut self) {
-        self.done = 0;
+    /// Frame `index`, a key, refreshes everything, or the frame after it starts anew:
+    /// the next one starts a sweep.
+    pub fn restart(&mut self, index: u64) {
+        self.end = None;
+        self.last = Some(index);
     }
 
-    /// The window of the next inter frame, advancing the sweep.
-    pub fn next_window(&mut self) -> RefreshWindow {
-        if self.done >= self.frames {
-            self.done = 0;
-        }
-        let columns = self.width.div_ceil(self.unit);
-        // Columns refreshed after `frames` frames of the sweep.
-        let boundary = |frames: usize| (frames * columns).div_ceil(self.frames) * self.unit;
-        let previous_end = boundary(self.done);
-        self.done += 1;
-        let end = boundary(self.done).min(self.width);
-        let start = if previous_end == 0 {
-            0
-        } else {
-            previous_end.saturating_sub(self.overlap) / RANGE_ALIGNMENT * RANGE_ALIGNMENT
+    /// The window of base frame `index`, advancing the sweep.
+    pub fn window_at(&mut self, index: u64) -> RefreshWindow {
+        let step = match self.last.filter(|_| self.varies) {
+            Some(last) => index.saturating_sub(last).clamp(1, self.spacing),
+            None if self.varies => 1,
+            None => self.spacing,
         };
+        self.last = Some(index);
+        let window = self.next_window(step);
+        if window.sweep_start {
+            let point = index + u64::from(window.recovery_frames);
+            self.recovery_points = [Some(point), self.recovery_points[0]];
+        }
+        window
+    }
+
+    /// Whether frame `index` is a recovery point: no frame shown after it may be
+    /// coded before it.
+    pub fn recovers_at(&self, index: u64) -> bool {
+        self.recovery_points.contains(&Some(index))
+    }
+
+    /// The window of the next base frame, `step` frames after the last one.
+    fn next_window(&mut self, step: u64) -> RefreshWindow {
+        let columns = self.width.div_ceil(self.unit) as u64;
+        let previous_end = self.end.unwrap_or_else(|| {
+            self.elapsed = 0;
+            let rest = self.total.saturating_sub(step);
+            self.recovery = step + rest.next_multiple_of(self.spacing);
+            0
+        });
+        let start_of_sweep = self.end.is_none();
+        self.elapsed += step;
+        // The next base frame might come after the recovery point.
+        let completes = self.elapsed >= self.total || self.elapsed + self.spacing > self.recovery;
+        let end = if completes {
+            self.width
+        } else {
+            // Columns refreshed after `elapsed` frames of the sweep.
+            let refreshed = (self.elapsed * columns).div_ceil(self.total);
+            usize::try_from(refreshed).map_or(self.width, |c| (c * self.unit).min(self.width))
+        };
+        self.end = (!completes).then_some(end);
+        let start = previous_end.saturating_sub(self.overlap) / RANGE_ALIGNMENT * RANGE_ALIGNMENT;
         RefreshWindow {
             intra: start..end,
             clean_limit: previous_end.saturating_sub(self.filter_reach),
             width: self.width,
-            sweep_start: previous_end == 0,
-            recovery_frames: u32::try_from((self.frames as u64 - 1) * self.spacing)
-                .unwrap_or(u32::MAX),
+            sweep_start: start_of_sweep,
+            recovery_frames: u32::try_from(self.recovery - step).unwrap_or(u32::MAX),
         }
     }
 }
@@ -267,20 +335,25 @@ mod tests {
 
     const UNITS: i16 = MV_UNITS_PER_SAMPLE as i16;
 
+    /// The next window where base frames are evenly spaced.
+    fn next(sweep: &mut RefreshSweep) -> super::RefreshWindow {
+        sweep.window_at(0)
+    }
+
     #[test]
     fn sweeps_columns_with_an_overlap() {
         // 320 wide, 64-sample columns (5), 3 frames per sweep:
         // two columns per frame.
         let mut sweep = RefreshSweep::new(IntraRefresh { period: 3 }, 320, 64, 16);
-        let first = sweep.next_window();
+        let first = next(&mut sweep);
         assert_eq!((first.intra.clone(), first.sweep_start), (0..128, true));
         assert_eq!(first.recovery_frames, 2);
-        let second = sweep.next_window();
+        let second = next(&mut sweep);
         // Starts the filter reach (16) before 128.
         assert_eq!((second.intra.clone(), second.clean_limit), (112..256, 112));
-        let third = sweep.next_window();
+        let third = next(&mut sweep);
         assert_eq!(third.intra, 240..320);
-        assert!(sweep.next_window().sweep_start);
+        assert!(next(&mut sweep).sweep_start);
     }
 
     #[test]
@@ -290,14 +363,14 @@ mod tests {
         let mut sweep = RefreshSweep::new(IntraRefresh { period: 30 }, 1280, 16, 8);
         let mut end = 0;
         for frame in 0..30 {
-            let window = sweep.next_window();
+            let window = next(&mut sweep);
             assert_eq!(window.sweep_start, frame == 0);
             let advance = window.intra.end - end;
             assert!(advance == 32 || advance == 48, "frame {frame}: {advance}");
             end = window.intra.end;
         }
         assert_eq!(end, 1280);
-        assert!(sweep.next_window().sweep_start);
+        assert!(next(&mut sweep).sweep_start);
     }
 
     #[test]
@@ -305,21 +378,51 @@ mod tests {
         // Period 12 on a base layer every 4 frames: 3 base frames a sweep.
         let mut sweep =
             RefreshSweep::new(IntraRefresh { period: 12 }, 320, 64, 16).with_frame_spacing(4);
-        assert!(sweep.next_window().sweep_start);
-        sweep.next_window();
-        assert_eq!(sweep.next_window().intra.end, 320);
-        assert!(sweep.next_window().sweep_start);
+        assert!(next(&mut sweep).sweep_start);
+        next(&mut sweep);
+        assert_eq!(next(&mut sweep).intra.end, 320);
+        assert!(next(&mut sweep).sweep_start);
         // Never fewer than two frames a sweep.
         let mut short =
             RefreshSweep::new(IntraRefresh { period: 4 }, 320, 64, 16).with_frame_spacing(4);
-        assert_eq!(short.next_window().intra.end, 192);
+        assert_eq!(next(&mut short).intra.end, 192);
+    }
+
+    #[test]
+    fn a_sweep_keeps_its_recovery_point_whatever_the_patterns() {
+        // Every order of distances of up to four frames, drawn by a counter.
+        for (longest, fixed) in [(4, false), (4, true), (2, true)] {
+            for draw in 0..4_u64.pow(6) {
+                let mut sweep = RefreshSweep::new(IntraRefresh { period: 9 }, 320, 8, 16)
+                    .with_varying_spacing(longest, fixed);
+                sweep.restart(0);
+                let (mut index, mut end, mut point) = (0, 0, 0);
+                for place in 0..12 {
+                    let distance = 1 + (draw >> (2 * (place % 6))) % longest;
+                    // Nothing jumps over a recovery point.
+                    let jumped = (index + 1..index + distance).find(|&i| sweep.recovers_at(i));
+                    index = jumped.unwrap_or(index + distance);
+                    let window = sweep.window_at(index);
+                    assert!(window.intra.start <= end);
+                    if window.sweep_start {
+                        point = index + u64::from(window.recovery_frames);
+                        assert!(point <= index + 9 + longest);
+                    }
+                    end = window.intra.end % 320;
+                    assert!(
+                        end == 0 || index < point,
+                        "{longest} {fixed} {draw:x}: {index}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
     fn clean_blocks_keep_their_footprint_left_of_the_limit() {
         let mut sweep = RefreshSweep::new(IntraRefresh { period: 3 }, 320, 64, 16);
-        sweep.next_window();
-        let window = sweep.next_window(); // intra 112..256, limit 112
+        next(&mut sweep);
+        let window = next(&mut sweep); // intra 112..256, limit 112
         let block = |x| Block::square(x, 0, 4);
         assert_eq!(window.region(&block(80)), RefreshRegion::Clean);
         assert_eq!(window.region(&block(104)), RefreshRegion::Intra);

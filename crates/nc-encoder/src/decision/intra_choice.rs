@@ -1,7 +1,7 @@
 //! Intra against inter: the DC and directional intra estimates, the gates that
 //! decide when intra is tried, and the psycho-visual term of the ranking.
 
-use super::measurer::{Measurer, is_square_leaf, leaf_area, leaf_extent, n_variance};
+use super::measurer::{BlockTrial, Measurer, is_square_leaf, leaf_area, leaf_extent, n_variance};
 use super::{Choice, DecidedMode, PricingHint};
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::intra_estimate;
@@ -23,11 +23,11 @@ pub(super) struct Psy {
 }
 
 impl Psy {
-    /// The term for the measurer's block, or `None` when it is off.
-    pub(super) fn of(params: &DecisionParams, measurer: &Measurer<'_>) -> Option<Self> {
+    /// The term for the trial's block, or `None` when it is off.
+    pub(super) fn of(params: &DecisionParams, trial: &BlockTrial<'_>) -> Option<Self> {
         (params.psy_strength > 0.0).then(|| Self {
             strength: params.psy_strength,
-            source_energy: measurer.source_energy(),
+            source_energy: trial.source_energy(),
         })
     }
 
@@ -77,6 +77,17 @@ pub(super) fn dc_error<B: CodecBackend>(
     } else {
         0.0
     }
+}
+
+/// What a ranking cost lacks of [`dc_error`]: the part `decision.rank_dc_weight`
+/// has not counted already ([`ranking_distortion`]). Added where the cost is
+/// compared with intra's.
+pub(super) fn uncounted_dc_error<B: CodecBackend>(
+    params: &DecisionParams,
+    stats: Variance,
+    block: &Block,
+) -> f32 {
+    (1.0 - params.rank_dc_weight) * dc_error::<B>(params, stats, block)
 }
 
 /// DC intra when the best inter vector predicts badly and intra costs less,

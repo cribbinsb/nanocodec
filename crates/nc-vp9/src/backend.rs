@@ -5,16 +5,18 @@
 //!
 //! Coding tools: 64x64 superblocks with square partitions down to 8x8,
 //! per-block transform sizes (`TX_MODE_SELECT`), the ten intra modes, inter
-//! prediction from one of two references per block (NEAREST/NEAR/ZERO/NEW,
-//! no compound), a frame or switchable interpolation filter, optional 1/8
+//! prediction from one of two references per block (NEAREST/NEAR/ZERO/NEW), or in
+//! a picture shown between them from both (`bidirectional.rs`), a frame or switchable interpolation filter, optional 1/8
 //! vectors, skip, segmentation, deadzone quantization and the deblocking
 //! filter. Frames adapt probabilities backward into context 0 unless they
-//! are error resilient (spatial layers, temporal layers above the base).
+//! are error resilient (spatial layers, temporal layers above the base) or no
+//! later mini-GOP predicts from them (`crate::display_order`).
 //!
 //! The real-time shortcuts `vp9.nonrd_skip_scale` and
 //! `vp9.residual_bits_per_level` reimplement libvpx's `vp9_pickmode.c`
 //! (BSD-3-Clause; copyright notice and licence in `THIRD_PARTY.md`).
 
+use crate::display_order::{BETWEEN_SLOT, DecoderState};
 use crate::header::{ALL_SLOTS, ColourSpace, FrameHeader};
 use crate::inter_pred;
 use crate::loopfilter;
@@ -36,10 +38,12 @@ use residual_skip::TrialPlanes;
 
 use crate::types::{IntraMode, MI_LOG2, MI_SIZE, Mv};
 
+mod bidirectional;
 mod codec_backend;
 mod final_cost;
 mod inter;
 mod intra;
+mod leaf;
 mod mode_info;
 mod node_trial;
 mod references;
@@ -477,9 +481,17 @@ pub struct Vp9Backend {
     /// Symbols coded in the current frame.
     counts: Box<Counts>,
     writer: TileRecorder,
-    /// Reference vectors of the block being decided, cached per position and
-    /// reference (`(row, col, log2_size, secondary_ref)`).
-    refs: Option<BlockRefs>,
+    /// Reference vectors of the block being decided into the primary and the
+    /// secondary reference, cached per position.
+    refs: [Option<BlockRefs>; 2],
+    /// In a stream whose pictures may be shown one input late
+    /// (`structure.delay_frames`), what its decoder holds before the current
+    /// frame (`crate::display_order`).
+    order: Option<DecoderState>,
+    /// The current frame's plan, for the display order its commit notes.
+    references: nc_encoder::FrameReferences,
+    /// Bytes of the frame `end_frame` last wrote.
+    frame_bytes: usize,
     ranked_luma: Option<RankedLuma>,
     /// The luma statistics of `ranked_luma_samples` against the source, as
     /// the engine measured them.
@@ -752,6 +764,7 @@ impl Vp9Backend {
             }
             None => Some(0),
         };
+        let between = !key && plan.references.secondary_follows();
         let interp_filter = match &mut self.random {
             Some(random) => random.interp_filter(),
             None => INTERP_FILTERS
@@ -760,17 +773,27 @@ impl Vp9Backend {
         };
         let refresh = if key {
             ALL_SLOTS
+        } else if between && self.spatial.is_none() {
+            1 << BETWEEN_SLOT
         } else {
+            debug_assert!(
+                self.order.is_none() || plan.references.refresh.0 & (1 << BETWEEN_SLOT) == 0,
+                "the engine keeps no picture in the picture between's slot"
+            );
             plan.references.refresh.0
         };
         FrameHeader {
             key,
+            // A spatial layer's picture between is shown at once: its unit has
+            // no other of the layer.
+            hidden: (between && self.spatial.is_none()) || (!key && plan.references.shown_later()),
             error_resilient: context_use.error_resilient,
             context_index: context_use.index,
             refresh_context: context_use.refresh,
             width: self.grids.width,
             height: self.grids.height,
             ref_slots,
+            between,
             size_from_ref,
             refresh,
             interp_filter,

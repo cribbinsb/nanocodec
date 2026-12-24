@@ -54,7 +54,7 @@ pub use self::instance::{Decoder, ShownVp9Frame};
 use self::recon::{Reference, extend_reference};
 use crate::extract::{MAX_VP9_OPERATING_POINT, Vp9StreamExtractor};
 use crate::probs::{Adaptation, FrameContext};
-use crate::superframe::{parse_uncompressed_header_info, split_superframe};
+use crate::superframe::{parse_uncompressed_header_info, shows_frame, split_superframe};
 use crate::types::MI_SIZE;
 
 /// `reset_frame_context` values (VP9 §7.2): reset the frame's context, or all.
@@ -361,22 +361,29 @@ impl<T: Pixel> Core<T> {
         self.release_shown();
         let slices = split_superframe(packet).unwrap_or_else(|| vec![packet]);
         let mut outputs = Vec::with_capacity(slices.len());
-        let mut last_stored = None;
-        for (idx, raw) in slices.into_iter().enumerate() {
-            let (stored, _) = self.decode_frame_layer(raw, idx as u8, true)?;
-            // A unit's hidden layer is shown again by the
-            // `show_existing_frame` after it: one layer picture.
-            let repeated = |s: &Arc<StoredFrame<T>>| {
+        let mut last_stored: Option<Arc<StoredFrame<T>>> = None;
+        let mut hidden = false;
+        for raw in slices {
+            let layer = outputs.len() - usize::from(hidden);
+            let (stored, _) = self.decode_frame_layer(raw, layer as u8, true)?;
+            // A hidden frame gives way to the one after it of its layer, of its
+            // size: the `show_existing_frame` that shows it, or, with a frame of
+            // delay, the picture shown before it.
+            let of_layer = |s: &Arc<StoredFrame<T>>| {
                 last_stored
                     .as_ref()
-                    .is_some_and(|last| Arc::ptr_eq(last, s))
+                    .is_some_and(|last| (last.width, last.height) == (s.width, s.height))
             };
-            if let Some(stored) = stored.filter(|s| !repeated(s)) {
+            if let Some(stored) = stored {
+                if hidden && of_layer(&stored) {
+                    outputs.pop();
+                }
                 outputs.push(visible(&stored, &mut self.pictures)?);
                 if let Some(prev) = last_stored.replace(stored) {
                     self.release(prev);
                 }
             }
+            hidden = !shows_frame(raw)?;
         }
         if let Some(last) = last_stored {
             self.last_spatial_id = Some(last.spatial_id);

@@ -198,9 +198,10 @@ pub(crate) fn inter_block(
             };
             (pred, [vector_xy(vector), [0, 0]], false)
         }
-        BlockMotion::Compound((first, second)) => {
-            (Pred::Skip, [vector_xy(first), vector_xy(second)], true)
-        }
+        BlockMotion::Compound {
+            pair: (first, second),
+            ..
+        } => (Pred::Skip, [vector_xy(first), vector_xy(second)], true),
     };
     let coded = if layout.is_some() {
         flags::CODED_Y | flags::CODED_CB | flags::CODED_CR

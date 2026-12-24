@@ -2,8 +2,9 @@
 //!
 //! The headers describe exactly the subset this encoder produces: profile 0
 //! (8-bit 4:2:0), 64x64 superblocks, one tile, CDEF on, and every other
-//! optional tool off (filter intra, intra edge filter, screen content,
-//! order hints; film grain, superres and Wiener loop restoration only when
+//! optional tool off (filter intra, intra edge filter, screen content;
+//! order hints only in streams coded out of display order,
+//! `display_order.rs`; film grain, superres and Wiener loop restoration only when
 //! enabled). Every field is written
 //! explicitly with its spec name so the header can be checked line by line
 //! against §5.5 and §5.9.
@@ -37,6 +38,7 @@ use nc_encoder::{
 };
 
 use crate::cdef::CdefStrengthSets;
+use crate::display_order::{FrameOrder, ORDER_HINT_BITS};
 use crate::grain::FrameGrain;
 use crate::loopfilter::LoopFilterParams;
 use crate::restoration::LrParams;
@@ -50,6 +52,8 @@ pub enum ObuType {
     SequenceHeader = 1,
     /// `OBU_TEMPORAL_DELIMITER`.
     TemporalDelimiter = 2,
+    /// `OBU_FRAME_HEADER`: shows a picture coded earlier.
+    FrameHeader = 3,
     /// `OBU_METADATA`.
     Metadata = 5,
     /// `OBU_FRAME`: frame header plus tile group.
@@ -406,6 +410,8 @@ pub struct SequenceTools {
     pub restoration: RestorationTool,
     /// `enable_warped_motion`: inter frames code `allow_warped_motion`.
     pub warped_motion: bool,
+    /// `enable_order_hint`: frames code their place in display order.
+    pub order_hint: bool,
 }
 
 /// `enable_restoration` of a sequence.
@@ -618,10 +624,17 @@ fn write_sequence_header_tail(
     w.put_bit(false); // enable_masked_compound
     w.put_bit(tools.warped_motion); // enable_warped_motion
     w.put_bit(false); // enable_dual_filter
-    w.put_bit(false); // enable_order_hint
+    w.put_bit(tools.order_hint); // enable_order_hint
+    if tools.order_hint {
+        w.put_bit(false); // enable_jnt_comp
+        w.put_bit(true); // enable_ref_frame_mvs
+    }
     w.put_bit(false); // seq_choose_screen_content_tools
     w.put_bit(false); // seq_force_screen_content_tools = 0
     // seq_force_integer_mv is not coded: screen content tools are off.
+    if tools.order_hint {
+        w.put_bits(ORDER_HINT_BITS - 1, 3); // order_hint_bits_minus_1
+    }
     w.put_bit(tools.superres); // enable_superres
     w.put_bit(true); // enable_cdef
     w.put_bit(tools.restoration == RestorationTool::Enabled); // enable_restoration
@@ -793,6 +806,9 @@ pub struct FrameHeader {
     /// `current_frame_id` and, for inter frames, the reference's distance,
     /// when the sequence header sets `frame_id_numbers_present_flag`.
     pub frame_id: Option<FrameId>,
+    /// The frame's place in display order, when the sequence header sets
+    /// `enable_order_hint`.
+    pub order: Option<FrameOrder>,
 }
 
 /// The frame-id field lengths of a stream (§5.5.1).
@@ -857,6 +873,15 @@ pub struct FrameId {
     /// Inter frames: `DeltaFrameId` of `ref_frame_idx[CONTEXT_REF]` when it
     /// names the context chain's slot ([`SlotUse::context`]).
     pub context_delta: u32,
+}
+
+impl FrameId {
+    /// `RefFrameId` of the slot the secondary entries name.
+    #[must_use]
+    pub fn secondary_id(&self) -> u32 {
+        let range = 1 << self.lengths.id_bits();
+        (self.current + range - self.secondary_delta) % range
+    }
 }
 
 /// The encoder's frame ids: the next frame's, and each slot's (`RefFrameId`).
@@ -957,7 +982,16 @@ pub struct SlotUse {
 }
 
 impl FrameHeader {
-    /// Write `frame_header_obu()` for a shown frame (AV1 §5.9.2), followed by
+    /// `show_frame`, and `showable_frame` of a frame a later unit shows.
+    fn write_showing(&self, w: &mut BitWriter) {
+        let shown_later = self.order.is_some_and(|order| order.shown_later);
+        w.put_bit(!shown_later); // show_frame
+        if shown_later {
+            w.put_bit(true); // showable_frame
+        }
+    }
+
+    /// Write `frame_header_obu()` for a coded frame (AV1 §5.9.2), followed by
     /// `byte_alignment()` as required inside `OBU_FRAME`.
     pub fn write(&self, w: &mut BitWriter) {
         let inter = self.kind == FrameKind::Inter;
@@ -971,8 +1005,7 @@ impl FrameHeader {
         };
         w.put_bit(false); // show_existing_frame
         w.put_bits(frame_type, 2); // frame_type: KEY (0) / INTER (1) / INTRA_ONLY (2)
-        w.put_bit(true); // show_frame
-        // showable_frame: not coded for shown frames.
+        self.write_showing(w);
         if inter || intra_only {
             // Implied (1) for shown key frames; inter and intra-only frames
             // code error_resilient_mode explicitly (AV1 §5.9.2).
@@ -985,7 +1018,9 @@ impl FrameHeader {
             w.put_bits(id.current, id.lengths.id_bits()); // current_frame_id
         }
         w.put_bit(self.size.override_size); // frame_size_override_flag
-        // order_hint: OrderHintBits = 0.
+        if let Some(order) = self.order {
+            w.put_bits(order.hint, ORDER_HINT_BITS); // order_hint
+        }
         if inter {
             // primary_ref_frame (§5.9.2): the slot whose CDFs, loop filter
             // deltas and segmentation the frame loads (`load_previous`).
@@ -996,7 +1031,9 @@ impl FrameHeader {
             };
             w.put_bits(primary_ref_frame, 3); // primary_ref_frame
             w.put_bits(u32::from(self.references.refresh), 8); // refresh_frame_flags
-            // frame_refs_short_signaling: not coded without order hints.
+            if self.order.is_some() {
+                w.put_bit(false); // frame_refs_short_signaling
+            }
             if let Some(id) = self.frame_id {
                 // The engine bounds every reference to the reach the
                 // lengths were sized for (`nc_encoder::reference_reach`).
@@ -1022,7 +1059,9 @@ impl FrameHeader {
             }
             // is_motion_mode_switchable: only to code local warps (no OBMC).
             w.put_bit(self.warped_motion == Some(true));
-        // use_ref_frame_mvs: not coded (enable_ref_frame_mvs = 0).
+            if let Some(order) = self.order {
+                w.put_bit(order.motion_field); // use_ref_frame_mvs
+            }
         } else {
             // primary_ref_frame: PRIMARY_REF_NONE implied for intra frames.
             if intra_only {
@@ -1053,7 +1092,9 @@ impl FrameHeader {
         w.put_bit(self.tx_mode_select); // tx_mode_select (else TX_MODE_LARGEST)
         if inter {
             w.put_bit(self.reference_select); // reference_select (§5.9.23)
-            // skip_mode_present: not coded without order hints.
+            if let Some(present) = self.order.and_then(|order| order.skip_mode) {
+                w.put_bit(present); // skip_mode_present
+            }
             // allow_warped_motion: coded where enable_warped_motion is set
             // (error_resilient_mode is 0 on inter frames).
             if let Some(allow) = self.warped_motion {
@@ -1159,16 +1200,14 @@ impl FrameHeader {
     /// (`SlotUse::context`), the others the secondary slot (the primary's
     /// without one).
     fn write_reference_indices(&self, w: &mut BitWriter) {
-        let secondary = self
-            .references
-            .secondary
-            .unwrap_or(self.references.reference);
-        for i in 0..REFS_PER_FRAME {
-            let slot = match (i, self.references.context) {
-                (0, _) => self.references.reference,
-                (CONTEXT_REF, Some(context)) => context,
-                _ => secondary,
-            };
+        let SlotUse {
+            reference,
+            secondary,
+            context,
+            ..
+        } = self.references;
+        let slots = reference_slots(reference, secondary, context);
+        for (i, slot) in slots.into_iter().enumerate() {
             w.put_bits(u32::from(slot), 3); // ref_frame_idx[i]
             if let Some(id) = self.frame_id {
                 // §7.20: the delta names the frame slot `ref_frame_idx[i]`
@@ -1242,6 +1281,23 @@ impl FrameHeader {
         }
         // One tile: context_update_tile_id and tile_size_bytes are not coded.
     }
+}
+
+/// `ref_frame_idx[]` of an inter frame: `LAST_FRAME` the `reference` slot,
+/// `ALTREF_FRAME` the `context` slot when the frame loads one, the others the
+/// `secondary` slot (the primary's without one).
+#[must_use]
+pub fn reference_slots<T: Copy>(
+    reference: T,
+    secondary: Option<T>,
+    context: Option<T>,
+) -> [T; REFS_PER_FRAME] {
+    let mut slots = [secondary.unwrap_or(reference); REFS_PER_FRAME];
+    slots[0] = reference;
+    if let Some(context) = context {
+        slots[CONTEXT_REF] = context;
+    }
+    slots
 }
 
 /// Superblock columns and rows of a `width` x `height` frame (AV1 §5.9.15:

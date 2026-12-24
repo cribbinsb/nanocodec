@@ -37,9 +37,9 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 
 | Codec | implemented | in progress | open | exception | proposed exception |
 |---|---|---|---|---|---|
-| H.264 | 9 | 1 | 1 | 2 | 0 |
-| HEVC | 1 | 0 | 1 | 2 | 1 |
-| VVC | 5 | 1 | 0 | 1 | 0 |
+| H.264 | 9 | 1 | 1 | 3 | 0 |
+| HEVC | 1 | 0 | 1 | 3 | 1 |
+| VVC | 5 | 1 | 0 | 2 | 0 |
 | AV1 | 2 | 0 | 0 | 1 | 0 |
 | VP9 | 3 | 1 | 0 | 0 | 0 |
 | AV2 | 0 | 7 | 0 | 0 | 2 |
@@ -47,7 +47,7 @@ Feature rows per status (`tools/ci/decoder_gaps.py --summary`; the check fails i
 
 ## Exceptions
 
-Confirmed by the owner on 2026-11-27. Each is a deliberate decision, not an oversight; the decoder's
+Confirmed by the owner on 2026-11-27 (the last row 2026-12-23). Each is a deliberate decision, not an oversight; the decoder's
 behaviour with such a stream is stated so nothing is decoded wrongly in silence.
 
 | Codec | Feature | Why not | What the decoder does |
@@ -58,6 +58,7 @@ behaviour with such a stream is stated so nothing is decoded wrongly in silence.
 | H.264 | MVC (multiview, stereo) | Stereo/multiview; not produced by live encoders or decoded by browsers | Decodes the base view |
 | H.264 | SVC (scalable, Annex G) | No browser or WebRTC stack decodes H.264 SVC enhancement layers; current encoders do not produce them | Decodes the base layer |
 | AV1 | Large-scale tile decoding (tile list OBUs) | A separate decoding mode for random access into pre-encoded tiles (VR, light fields); never used for live video; dav1d does not implement it either | Refuses tile list OBUs |
+| H.264, HEVC, VVC | Discarding pictures not yet output (`no_output_of_prior_pics_flag`) | HEVC and VVC show a picture as soon as nothing can come before it, which keeps the delay constant; nothing says in advance that a discard will come | H.264 shows every picture; HEVC and VVC show one the standard would discard only in streams that reorder by one picture |
 
 These are revisited if a use case appears; changing one back means an agent and an "in progress" row.
 
@@ -65,6 +66,7 @@ These are revisited if a use case appears; changing one back means an agent and 
 
 | Feature | Spec | Profiles | Status | Rejection names |
 |---|---|---|---|---|
+| Discarding pictures not yet output (`no_output_of_prior_pics_flag` 1) | H.264 §C.4.4, §C.4.5.3 | all | exception (owner confirmed 2026-12-23): the flag is read and every picture is shown | |
 | Field pictures (PAFF) | H.264 §7.3.3 `field_pic_flag`, §8.2.4.2.5 | Main, Extended, High and above | implemented (2026-11-27: the 37 interlaced H.264.1 streams without MBAFF pass) | |
 | MBAFF frames | H.264 §7.3.4, §6.4.10 | Main, Extended, High and above | implemented (2026-11-27: all 38 MBAFF H.264.1 streams pass, and x264 `--interlaced` / ffmpeg `+ilme+ildct` streams match ffmpeg) | |
 | MBAFF frames with slice groups (FMO) or data partitioning | H.264 §8.2.2.8 eq. 8-24, §7.3.2.9 | Extended | open (no stream in the suites; Extended only) | `H264 MBAFF frames with slice groups` `H264 MBAFF frames with data partitioning` |
@@ -93,6 +95,7 @@ Not feature gaps:
 
 | Feature | Spec | Profiles | Status | Rejection names |
 |---|---|---|---|---|
+| Discarding pictures not yet output (`no_output_of_prior_pics_flag` 1, or a CRA picture that starts a sequence), in streams that reorder by one picture | H.265 §C.5.2.2 | all | exception (owner confirmed 2026-12-23): we show a picture as soon as nothing can come before it, so one that the standard's output process would still hold, and then discard, has already been shown (2026-12-23, `nc_common::DisplayTurn`). It keeps streams with a frame of delay one interval behind capture. Streams that reorder by more keep the standard's pace; decoded samples and output order are unaffected; the conformance suites match | |
 | Range extensions: 4:0:0, 4:2:2, 4:4:4, 12 and 16 bits, RExt tools | H.265 §7.3.2.2.2 `sps_range_extension`, §7.3.2.3.2 `pps_range_extension`, A.3.5, A.3.6 | Main 12, Main 4:2:2 10/12, Main 4:4:4 (8 to 16), Monochrome (8 to 16), High Throughput 4:4:4 16 Intra, their Intra/Still profiles | implemented (2026-11-27): the JCT-VC RExt suite 49/49 against HM (`hevc-rext`, `docs/handoff/chroma-formats.md`), but for inter prediction above 12 bits (next row) | |
 | Inter prediction above 12 bits | H.265 §8.5.3.3.3.1 (`shift1 = Min(4, BitDepth − 8)`, `shift3 = Max(2, 14 − BitDepth)`) | Monochrome 16 (the other 16-bit profiles are intra) | open: no conformance stream codes it; the interpolation and weighting kernels hold 14-bit prediction samples in 16 bits, so it needs a 32-bit prediction path (about a day); refused cleanly | `HEVC inter prediction above 12 bits` |
 | Separate colour planes (4:4:4 coded as three monochrome planes, `colour_plane_id`) | H.265 §7.4.3.2.1 `separate_colour_plane_flag`, §7.4.7.1 | 4:4:4 profiles | proposed exception (owner to confirm): HM 19.0, the reference decoder, refuses it (asserts the flag is 0, "not supported in this version of the standard") and no JCT-VC conformance stream codes it; refused cleanly. About half a day if wanted (three 4:0:0 planes, `colour_plane_id` in the slice header) | `separate colour planes` |
@@ -110,6 +113,7 @@ Not feature gaps:
 
 | Feature | Spec | Profiles | Status | Rejection names |
 |---|---|---|---|---|
+| Discarding pictures not yet output (`sh_no_output_of_prior_pics_flag` 1), in streams that reorder by one picture | H.266 §C.5.2.2 | all | exception (owner confirmed 2026-12-23): we show a picture as soon as nothing can come before it, so one that the standard's output process would still hold, and then discard, has already been shown (2026-12-23, `nc_common::DisplayTurn`). It keeps streams with a frame of delay one interval behind capture. Streams that reorder by more keep the standard's pace; decoded samples and output order are unaffected; the conformance suites match | |
 | Reserved and unspecified NAL unit types to be ignored, not refused | H.266 §7.4.2.2 | all | implemented (2026-11-27: dropped with `nuh_reserved_zero_bit` 1 and `nuh_layer_id` above 55, `decoder/layers.rs`) | |
 | NAL units of layers other than the base layer to be ignored by a single-layer decoder | H.266 §7.4.2.2, C.6 | all | implemented (2026-11-27: output layer set 0 is decoded, the VPS's first layer or the stream's only one; `decoder/layers.rs`) | |
 | SPS with `sps_video_parameter_set_id` above 0 | H.266 §7.4.3.4 | Main 10 and up | implemented (2026-11-27: the base layer's SPS carries its own PTL; one of a dependent layer, or with inter-layer prediction, belongs to a layer that is dropped) | `VVC SPS of a non-base layer (PTL in the VPS)` `VVC inter-layer prediction` |

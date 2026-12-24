@@ -75,7 +75,7 @@ impl StructureForce {
         let pattern_of = |code: f32| {
             u8::try_from(whole(code))
                 .ok()
-                .and_then(TemporalPattern::of_layers)
+                .and_then(TemporalPattern::of_code)
         };
         let pattern = pattern_of(params.structure_force);
         let (depth, base_cadence, leaf) = forced_allocation(params);

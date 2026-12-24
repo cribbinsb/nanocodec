@@ -38,7 +38,9 @@
 
 mod aq;
 mod backend;
+mod between_picture;
 mod block_error;
+mod block_motion;
 mod bpp_curve;
 mod capability;
 mod cdef_model;
@@ -54,6 +56,7 @@ mod context_chain;
 mod csf;
 mod cu_pricing;
 mod decision;
+mod delay;
 mod depth_context;
 mod effort_class;
 mod encoder;
@@ -78,6 +81,7 @@ mod intra_candidates;
 mod intra_estimate;
 mod intra_gate;
 mod intra_screen;
+mod kept_leaf;
 mod key_clock;
 mod key_interval;
 mod key_oracle;
@@ -124,6 +128,7 @@ pub mod sao;
 mod screen_plane;
 mod second_reference;
 pub mod segment_quantizers;
+mod sent_units;
 mod session_switches;
 mod settled_squares;
 mod shape;
@@ -159,7 +164,7 @@ mod zero_residual;
 pub use backend::{
     BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, ENGINE_VECTOR_REACH, FilterWork,
     FinalCandidate, FramePlan, FrameType, KeptInter, KeptLeaf, NodeTrialParts, NodeTrialSummary,
-    POC_SECOND_REFERENCE_REACH, PictureUse, PredictionMode, ReferenceChoice, SkipPlanes,
+    POC_SECOND_REFERENCE_REACH, PairTest, PictureUse, PredictionMode, ReferenceChoice, SkipPlanes,
     SpatialLayerFrame, TrialSummaries, WHOLE_LEAF_INTRA_ESTIMATE_LOG2, qp_quantizer_step,
 };
 pub use block_error::{block_sse, block_sse_rect, quadrant_sse};
@@ -182,6 +187,7 @@ pub use config::{
     Codec, ConfigError, EncoderConfig, FrameRate, StreamRate, StreamSignal, TimingSignal,
 };
 pub use csf::{CsfWeights, csf_weight};
+pub use delay::delays_output;
 pub use effort_class::LIGHT_PREFIX;
 pub use encoder::{
     EncodedFrame, Encoder, FrameMetadata, LayerFrameMetadata, RetainedSamples,
@@ -213,7 +219,10 @@ pub use key_qp::{
 pub use layer::LayerPosition;
 pub use level_shave::shave_isolated_ones;
 pub use loss_rate::MAX_PACKET_LOSS_RATE;
-pub use ltr::{MAX_REFERENCE_AGE, long_term_requested, long_term_slot, reference_reach};
+pub use ltr::{
+    MAX_REFERENCE_AGE, configured_long_term_slot, long_term_requested, long_term_slot,
+    reference_reach,
+};
 pub use luma_level::{LumaLevel, luma_level};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
 pub use nc_analysis::grain;
@@ -243,11 +252,15 @@ pub use row_filter::RowFilter;
 pub use rtp_frames::{rtp_layer_frames, rtp_layer_structure};
 pub use screen_plane::ScreenPlane;
 pub use second_reference::{holds_second_reference, second_reference_enabled, uses_long_term_slot};
+pub use sent_units::{PairSplitter, SentUnit, SentUnits};
 pub use session_switches::{SessionSwitches, requested_temporal_layers};
 pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 pub use source_reach::SourceReach;
+pub use spatial::{LayerShow, SpatialFraming};
 pub use still_camera::still_camera_params;
-pub use structure::{ContextLink, FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
+pub use structure::{
+    ContextLink, FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure, reference_slots,
+};
 pub use timeline::MICROS_PER_SECOND;
 pub use transplant::{PartitionLog, PartitionLogError};
 pub use trellis::{
@@ -272,6 +285,8 @@ pub use rate_control::api::{
     SceneCell, SceneCells, StepView, StretchFacts, StructureChoice, StructureOption,
     StructureOptions, TemporalPattern, UNREFINED_STEP_STATE, kept_prefix,
 };
+/// What [`FrameReferences::reordered`] says.
+pub use rate_control::api::{CodingPlace, ReorderedPicture};
 pub use rate_control::default_controller::spatial::CombinedCbrBuffer;
 /// The debug and check layer around any [`RateControl`].
 pub use rate_control::traced as rate_trace;

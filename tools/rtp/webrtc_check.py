@@ -12,7 +12,8 @@ from MediaStreamTrackProcessor / VideoFrame.copyTo), all of them, in order.
 VP9 spatial SVC cases (`vp9-L2T1`, ...) send the whole stream, or, with a
 `-S<n>` suffix, the packets an SFU forwards to a receiver of spatial layer n
 (`nanocodec depacketize --layers n:0 --forward`, by the VP9 payload
-descriptor alone); Chrome must show that layer's pictures exactly as vpxdec
+descriptor alone); `-decimated`: the upper layer in every second unit only, so
+that pictures alternate between two sizes; `-delay`: with a frame of delay. Chrome must show that layer's pictures exactly as vpxdec
 decodes `nanocodec extract` of it (one picture per unit: the top frame).
 
 usage: webrtc_check.py --nanocodec BIN --pion BIN [--cases av1,h264,vp9,...]
@@ -42,15 +43,31 @@ CASES = {  # name: (codec, extra encode options)
     "vp9": ("vp9", []),
     "av1-L1T3": ("av1", ["--temporal-layers", "3", "--param", "layers.adaptive=0"]),
     "av1-L2T2": ("av1", ["--scalability", "L2T2"]),
+    # A frame of delay. (Chrome's WebRTC does not play H.264 pictures sent out of
+    # order: docs/handoff/rtp.md.)
+    "av1-delay": ("av1", ["--param", "structure.delay_frames=1"]),
+    "vp9-delay": ("vp9", ["--param", "structure.delay_frames=1"]),
+    **{f"av1-{mode}-delay": ("av1", ["--scalability", mode, "--param", "structure.delay_frames=1"])
+       for mode in ("L2T1", "L3T1", "L2T1_KEY")},
+    # Pairs beside L1T2 sections, as the encoder chooses.
+    "av1-L2T2-delay": ("av1", ["--scalability", "L2T2", "--param", "structure.delay_frames=1",
+                               "--param", "layers.adaptive=1"]),
     "vp9-L1T2": ("vp9", ["--temporal-layers", "2", "--param", "layers.adaptive=0"]),
 }
 #: VP9 spatial SVC: scalability mode -> spatial layer count. Each gives a
 #: case for the whole stream and one per forwarded lower layer (`-S<n>`).
 VP9_SVC_MODES = {"L2T1": 2, "L3T1": 3, "L2T1_KEY": 2, "L3T1_KEY": 3}
 for _mode, _layers in VP9_SVC_MODES.items():
-    CASES[f"vp9-{_mode}"] = ("vp9", ["--scalability", _mode])
-    for _s in range(_layers - 1):
-        CASES[f"vp9-{_mode}-S{_s}"] = ("vp9", ["--scalability", _mode])
+    for _delay, _params in (("", []), ("-delay", ["--param", "structure.delay_frames=1"])):
+        for _view in ("", *(f"-S{_s}" for _s in range(_layers - 1))):
+            CASES[f"vp9-{_mode}{_view}{_delay}"] = ("vp9", ["--scalability", _mode, *_params])
+#: The upper layer in every second unit. In pairs, a picture between then refreshes the slot
+#: the upper layer reads it from, which a receiver must know (`crates/nc-rtp/src/vp9_pair.rs`).
+DECIMATED = "-decimated"
+for _delay, _params in (("", []), ("-delay", ["--param", "structure.delay_frames=1",
+                                               "--param", "structure.pattern=4"])):
+    CASES[f"vp9-L2T1{DECIMATED}{_delay}"] = (
+        "vp9", ["--scalability", "L2T1", "--param", "spatial.enhancement_interval=2", *_params])
 CHROME_FLAGS = [
     "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
     "--autoplay-policy=no-user-gesture-required", "--mute-audio",
@@ -74,25 +91,47 @@ def reference_hashes(stream, width, height):
     return [hashlib.sha256(data[i:i + size]).hexdigest() for i in range(0, len(data), size)]
 
 
-def vpxdec_hashes(stream, width, height):
-    """SHA-256 of each picture vpxdec shows (one per unit: libvpx, as
-    Chrome's VP9 decoder, outputs a superframe's last frame)."""
-    data = subprocess.run([VPXDEC, "--codec=vp9", "--i420", "--rawvideo", "-o", "-", str(stream)],
-                          capture_output=True, check=True).stdout
-    size = width * height * 3 // 2
-    return [hashlib.sha256(data[i:i + size]).hexdigest() for i in range(0, len(data), size)]
+def vpxdec_pictures(stream, work):
+    """The size, and the SHA-256 of the I420 planes, of each picture vpxdec shows (one per
+    unit: libvpx, as Chrome's VP9 decoder, outputs a superframe's last frame)."""
+    folder = work / f"{stream.stem}-pictures"
+    folder.mkdir()
+    run([VPXDEC, "--codec=vp9", "--i420", "-o", folder / "%5-%wx%h", stream])
+    pictures = sorted(folder.iterdir())
+    sizes = [picture.name.partition("-")[2] for picture in pictures]
+    hashes = [hashlib.sha256(picture.read_bytes()).hexdigest() for picture in pictures]
+    shutil.rmtree(folder)
+    return sizes, hashes
+
+
+#: Longer than any unit of headers alone that shows a pair's second picture in up to
+#: three layers, and shorter than any unit of these clips with a coded picture.
+HEADERS_ONLY_BYTES = 24
+
+
+def reordered_units(stream):
+    """How many units of an AV1 or VP9 stream (IVF) only show pictures coded earlier."""
+    data, at, count = Path(stream).read_bytes(), 32, 0
+    while at < len(data):
+        size = int.from_bytes(data[at:at + 4], "little")
+        count += size <= HEADERS_ONLY_BYTES
+        at += 12 + size
+    return count
 
 
 def vp9_svc_reference(name, nc, stream, capture, work):
     """The capture to send and Chrome's expected pictures for a VP9 SVC case:
     the whole stream, or the packets forwarded to spatial layer S (`-S<n>`)."""
-    mode, _, forward = name.removeprefix("vp9-").partition("-S")
+    whole_name = name.removeprefix("vp9-").removesuffix("-delay")
+    mode, _, forward = whole_name.removesuffix(DECIMATED).partition("-S")
     layers = VP9_SVC_MODES[mode]
     spatial = int(forward) if forward else layers - 1
-    scale = 1 << (layers - 1 - spatial)
-    width, height = WIDTH // scale, HEIGHT // scale
     if not forward:
-        return capture, vpxdec_hashes(stream, width, height)
+        sizes, hashes = vpxdec_pictures(stream, work)
+        expected_sizes = 2 if whole_name.endswith(DECIMATED) else 1
+        if len(set(sizes)) != expected_sizes or len(hashes) != FRAMES:
+            raise ValueError(f"{len(hashes)} pictures of sizes {sorted(set(sizes))} coded")
+        return capture, hashes
     sent = work / f"{name}-forwarded.rtp"
     key_only = ["--inter-layer", "key"] if mode.endswith("_KEY") else []
     run([nc, "depacketize", "--codec", "vp9", "--input", capture, "--layers", f"{spatial}:0",
@@ -100,7 +139,7 @@ def vp9_svc_reference(name, nc, stream, capture, work):
     expected = work / f"{name}-extract.ivf"
     run([nc, "extract", "--codec", "vp9", "--input", stream,
          "--operating-point", layers - 1 - spatial, "--output", expected])
-    return sent, vpxdec_hashes(expected, width, height)
+    return sent, vpxdec_pictures(expected, work)[1]
 
 
 def h264_fmtp(stream):
@@ -119,6 +158,8 @@ def check_case(name, nc, pion, chrome, work):
     run([nc, "encode", "--codec", codec, "--input", work / "source.yuv", "--width", WIDTH,
          "--height", HEIGHT, "--fps", FPS, "--frames", FRAMES, "--qp", QP,
          "--intra-period", KEY_INTERVAL, *extra, "--output", stream, "--rtp", capture])
+    if "structure.delay_frames=1" in extra and not reordered_units(stream):
+        return False, "no picture was coded out of order: nothing was checked"
     if "--scalability" in extra and codec == "vp9":
         capture, reference = vp9_svc_reference(name, nc, stream, capture, work)
     else:

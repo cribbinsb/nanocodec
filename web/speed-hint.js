@@ -46,7 +46,7 @@ import { RESOLUTIONS } from './view-settings.js';
  * 600 kbit/s; neither measured in WASM yet).
  */
 export const PRESET_COST = {
-  h264: { slower: 1.74, slow: 1.31, medium: 1, fast: 0.67, faster: 0.53, veryfast: 0.45 },
+  h264: { slow: 1.31, medium: 1, fast: 0.67, faster: 0.53, veryfast: 0.45 },
   hevc: { veryslow: 4.44, slower: 2.29, slow: 1.34, medium: 1, fast: 0.68, faster: 0.47 },
   av1: { slower: 3.0, slow: 1.48, medium: 1, fast: 0.71, faster: 0.49, veryfast: 0.38 },
   vvc: { veryslow: 3.14, slower: 1.88, slow: 1.35, medium: 1, fast: 0.63, faster: 0.55 },

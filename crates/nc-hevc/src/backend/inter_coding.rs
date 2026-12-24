@@ -36,13 +36,7 @@ impl HevcBackend {
     /// Consume only a matching exact luma prediction. The one-reference frame
     /// contract guarantees its reference pixels stay unchanged until this CU.
     pub(super) fn predict_inter_cu(&mut self, block: &Block, mv: Mv, reference: &Picture) {
-        let motion = Motion::uni(mv, self.active_ref);
-        let reuse_luma = self.cached_luma.take().is_some_and(|cached| {
-            cached.block == *block
-                && cached.motion == motion
-                && cached.filter == nc_dsp::Filter::HevcLuma
-                && cached.frame_index == self.frame_index
-        });
+        let reuse_luma = self.take_cached_luma(block, Motion::uni(mv, self.active_ref));
         predict_cu(
             &self.dsp,
             block,
@@ -51,6 +45,17 @@ impl HevcBackend {
             &mut self.inter_pred,
             reuse_luma,
         );
+    }
+
+    /// Whether `inter_pred` holds the luma prediction of `block` at `motion`
+    /// from its ranking, which is forgotten.
+    fn take_cached_luma(&mut self, block: &Block, motion: Motion) -> bool {
+        self.cached_luma.take().is_some_and(|cached| {
+            cached.block == *block
+                && cached.motion == motion
+                && cached.filter == nc_dsp::Filter::HevcLuma
+                && cached.frame_index == self.frame_index
+        })
     }
 
     /// The uni-directional prediction of `planes` of `block` at `mv`
@@ -160,10 +165,11 @@ impl HevcBackend {
             .current
             .get(block, motion.ref_idx)
             .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
+        let reuse_luma = self.take_cached_luma(block, motion);
         predict_bi_cu(
             &self.dsp,
             block,
-            motion,
+            (motion, reuse_luma),
             references,
             (&mut self.bi_first, &mut self.inter_pred),
         );
@@ -234,10 +240,12 @@ impl HevcBackend {
             Some(merge_idx) if !residual => CuKind::Skip { merge_idx },
             Some(merge_idx) => CuKind::Merge { merge_idx },
             None => {
-                let l0 = self.amvp_choice(motion.mv, motion.ref_idx, &predictors.amvp);
+                let l0_ref = (self.reference_list.count() > 1).then_some(motion.ref_idx);
+                let l0 = amvp_choice(motion.mv, l0_ref, &predictors.amvp);
                 let l1 = motion.l1.map(|l1| {
                     let candidates = self.l1_amvp(block, l1.ref_idx);
-                    self.amvp_choice(l1.mv, l1.ref_idx, &candidates)
+                    let l1_ref = self.codes_ref_idx_l1().then_some(l1.ref_idx);
+                    amvp_choice(l1.mv, l1_ref, &candidates)
                 });
                 CuKind::Amvp { l0, l1 }
             }
@@ -252,23 +260,6 @@ impl HevcBackend {
         };
         self.record_cu(block, cell, tus.as_slice());
         self.push_cu(block, kind, tus.as_slice());
-    }
-
-    /// One list's AMVP syntax for `mv` into reference `ref_idx`: the
-    /// candidate of `candidates` with the cheapest difference.
-    fn amvp_choice(&self, mv: Mv, ref_idx: u8, candidates: &[Mv]) -> AmvpList {
-        let (mvp_idx, pred) = candidates
-            .iter()
-            .copied()
-            .enumerate()
-            .min_by(|a, b| mvd_bits(mv, a.1).total_cmp(&mvd_bits(mv, b.1)))
-            .expect("two AMVP candidates");
-        AmvpList {
-            mv,
-            ref_idx: (self.reference_list.count() > 1).then_some(ref_idx),
-            pred,
-            mvp_idx,
-        }
     }
 
     /// Copy the inter prediction of `block` (all planes) into `recon`.
@@ -410,6 +401,24 @@ impl HevcBackend {
     }
 }
 
+/// One list's AMVP syntax for `mv`, naming its reference by `ref_idx` where
+/// the list has more than one: the candidate of `candidates` with the
+/// cheapest difference.
+fn amvp_choice(mv: Mv, ref_idx: Option<u8>, candidates: &[Mv]) -> AmvpList {
+    let (mvp_idx, pred) = candidates
+        .iter()
+        .copied()
+        .enumerate()
+        .min_by(|a, b| mvd_bits(mv, a.1).total_cmp(&mvd_bits(mv, b.1)))
+        .expect("two AMVP candidates");
+    AmvpList {
+        mv,
+        ref_idx,
+        pred,
+        mvp_idx,
+    }
+}
+
 /// One `N`x`N` copy through `nc_dsp::copy_square`: a single range check,
 /// then one fixed-size row move per row (the per-row slice checks here
 /// cost about as much as the copies; HEVC Faster x86 callgrind).
@@ -512,13 +521,14 @@ pub(super) fn bi_motion(first_mv: Mv, (mv, ref_idx): (Mv, u8)) -> Motion {
 fn predict_bi_cu(
     dsp: &Dsp,
     block: &Block,
-    motion: Motion,
+    (motion, reuse_luma): (Motion, bool),
     references: [&Picture; 2],
     (first, planes): (&mut Vec<i16>, &mut [Vec<u8>; 3]),
 ) {
     let l1 = motion.l1.expect("bi-predicted motion");
     let kernels = dsp.at(nc_common::BitDepth::EIGHT);
-    for (plane, pred) in PlaneIndex::ALL.into_iter().zip(planes) {
+    let planes = PlaneIndex::ALL.into_iter().zip(planes);
+    for (plane, pred) in planes.skip(usize::from(reuse_luma)) {
         let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
         let component = if plane == PlaneIndex::Y {
             Component::Luma

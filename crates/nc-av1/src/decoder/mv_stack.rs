@@ -11,8 +11,8 @@ use super::availability::TileBounds;
 use super::block_size::BlockSize;
 use super::frame_header::{GlobalMotion, TOTAL_REFS, WARPEDMODEL_PREC_BITS, WarpType};
 use super::motion::{INTRA_FRAME, MotionCell, MotionGrid};
-use super::motion_field::{MotionField, ProjectedMv, project_mv};
 use crate::backend::Av1Mv;
+use crate::motion_field::{MotionField, ProjectedMv, project_mv};
 use crate::mvref::{MAX_REF_MV_STACK_SIZE, REF_CAT_LEVEL};
 /// `MVREF_ROW_COLS`: outer rows and columns scanned (at -1, -3, -5).
 const MVREF_ROW_COLS: i32 = 3;
@@ -186,11 +186,7 @@ fn lower_precision(frame: &MvFrame, mv: Av1Mv) -> Av1Mv {
     if frame.allow_high_precision_mv {
         return mv;
     }
-    let even = |v: i16| if v & 1 == 0 { v } else { v - v.signum() };
-    Av1Mv {
-        row: even(mv.row),
-        col: even(mv.col),
-    }
+    crate::mvref::quarter_precision(mv)
 }
 
 /// A vector pair as one integer, so a stack search compares each entry

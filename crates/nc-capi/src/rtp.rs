@@ -89,7 +89,7 @@ impl Sender {
         } else {
             self.packetizer.packetize(
                 &coded.data,
-                rtp_timestamp(coded.metadata.timestamp_us),
+                rtp_timestamp(coded.shows.timestamp_us),
                 Some(UnitLayers {
                     structure: &structure,
                     frames: &frames,

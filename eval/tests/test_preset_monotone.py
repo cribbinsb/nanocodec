@@ -43,6 +43,13 @@ def test_monotone_patterns():
     assert not check.monotone(("a", "b", "a"))
 
 
+def test_a_removed_rung_leaves_the_others_pattern_an_old_one():
+    before = (("fast", 0.0), ("medium", 1.0), ("slow", 0.0), ("slower", 1.0))
+    assert check.untouched(before[:3], before)
+    assert not check.untouched((("fast", 0.0), ("medium", 2.0), ("slow", 0.0)), before)
+    assert not check.untouched(before, None)
+
+
 def test_pins_see_a_justification_in_their_comment_block():
     text = "# Non-monotone: x.y measured +0.5 / +0.6\nx.y = 1\n\nz.w = 2\n"
     assert check.pins(text) == {"x.y": (1.0, True), "z.w": (2.0, False)}

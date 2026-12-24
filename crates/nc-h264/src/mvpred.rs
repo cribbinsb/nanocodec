@@ -2,7 +2,8 @@
 //! the `P_Skip` vector (§8.4.1.1). Every partition of a macroblock uses the
 //! macroblock's one reference index (`MbInfo::ref_idx`; 0 unless the slice
 //! has the engine's second reference), so a neighbour's index is its
-//! macroblock's.
+//! macroblock's. In a B slice each list is predicted by itself, from the
+//! neighbours' motion in that list (`LIST`; P slices have list 0 alone).
 //!
 //! Partitions are at least 8x8 (no sub-8x8 shapes), so neighbouring
 //! partitions are located at 8x8 granularity: quadrant `(qx, qy)` of the
@@ -11,29 +12,26 @@
 
 use nc_encoder::Mv;
 
-use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
+use crate::mbinfo::{ListMotion, MbInfo, MbPartition, Neighbours};
 
 /// A neighbouring partition as seen by MV prediction (§8.4.1.3.2), in the
-/// spec's form: `mvL0N` and `refIdxL0N`, both zero / -1 for an intra or
+/// spec's form: `mvLXN` and `refIdxLXN`, both zero / -1 for an intra or
 /// absent (outside the picture, or not yet decoded) partition, plus whether
 /// it is available, which only the rules of §6.4.11.7 and §8.4.1.3.1 read.
 /// Plain fields rather than an enum: prediction runs for most macroblocks,
 /// and comparing enum variants cost more than the median itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Neighbour {
+pub(crate) struct Neighbour {
     mv: Mv,
-    /// `refIdxL0N`: -1 for intra and absent partitions.
+    /// `refIdxLXN`: -1 for partitions not using the list and absent ones.
     ref_idx: i16,
     available: bool,
 }
 
-/// `refIdxL0N` of an intra or absent partition.
-const NO_REFERENCE: i16 = -1;
-
 impl Neighbour {
     const UNAVAILABLE: Self = Self {
         mv: Mv::ZERO,
-        ref_idx: NO_REFERENCE,
+        ref_idx: ListMotion::NO_REFERENCE as i16,
         available: false,
     };
 
@@ -46,19 +44,25 @@ impl Neighbour {
         }
     }
 
-    /// Quadrant `(qx, qy)` of a neighbouring macroblock.
-    fn of(mb: Option<&MbInfo>, qx: usize, qy: usize) -> Self {
-        match mb {
-            None => Self::UNAVAILABLE,
-            Some(mb) if mb.is_intra() => Self {
+    /// Quadrant `(qx, qy)` of a neighbouring macroblock in list `LIST` (an
+    /// intra one has no reference and zero vectors in either).
+    fn of<const LIST: usize>(mb: Option<&MbInfo>, qx: usize, qy: usize) -> Self {
+        mb.map_or(Self::UNAVAILABLE, |mb| {
+            let motion = &mb.motion[LIST];
+            Self {
+                mv: motion.mvs[qy * 2 + qx],
+                ref_idx: i16::from(motion.ref_idx),
                 available: true,
-                ..Self::UNAVAILABLE
-            },
-            Some(mb) => Self::inter(mb.mvs[qy * 2 + qx], mb.ref_idx),
-        }
+            }
+        })
     }
 
-    /// Whether `refIdxL0N` equals `ref_idx`.
+    /// Whether the partition predicts from the list.
+    pub(crate) fn uses_list(self) -> bool {
+        self.ref_idx >= 0
+    }
+
+    /// Whether `refIdxLXN` equals `ref_idx`.
     fn has_ref(self, ref_idx: u8) -> bool {
         self.ref_idx == i16::from(ref_idx)
     }
@@ -67,7 +71,7 @@ impl Neighbour {
 /// The partition covering quadrant `(qx, qy)` relative to the current
 /// macroblock, whose quadrants decoded so far have the vectors in `own`
 /// and reference index `ref_idx`.
-fn neighbour_at(
+fn neighbour_at<const LIST: usize>(
     nb: &Neighbours<'_>,
     own: &[Option<Mv>; 4],
     ref_idx: u8,
@@ -77,10 +81,10 @@ fn neighbour_at(
     match (qx, qy) {
         (0..=1, 0..=1) => own[(qy * 2 + qx) as usize]
             .map_or(Neighbour::UNAVAILABLE, |mv| Neighbour::inter(mv, ref_idx)),
-        (-1, 0..=1) => Neighbour::of(nb.left, 1, qy as usize),
-        (0..=1, -1) => Neighbour::of(nb.above, qx as usize, 1),
-        (2, -1) => Neighbour::of(nb.above_right, 0, 1),
-        (-1, -1) => Neighbour::of(nb.above_left, 1, 1),
+        (-1, 0..=1) => Neighbour::of::<LIST>(nb.left, 1, qy as usize),
+        (0..=1, -1) => Neighbour::of::<LIST>(nb.above, qx as usize, 1),
+        (2, -1) => Neighbour::of::<LIST>(nb.above_right, 0, 1),
+        (-1, -1) => Neighbour::of::<LIST>(nb.above_left, 1, 1),
         // To the right of the macroblock: not decoded yet.
         _ => Neighbour::UNAVAILABLE,
     }
@@ -90,11 +94,11 @@ fn median(a: i16, b: i16, c: i16) -> i16 {
     a.max(b).min(a.min(b).max(c))
 }
 
-/// The predicted vector `mvpL0` of partition `part` of a macroblock of
+/// The predicted vector `mvpLX` (X: `LIST`) of partition `part` of a macroblock of
 /// shape `shape` predicting from reference index `ref_idx` (§8.4.1.3),
 /// given the vectors of the quadrants of this macroblock decoded so far
 /// (`own`, `None` where not yet decoded).
-pub fn predict_mv(
+pub fn predict_mv<const LIST: usize>(
     nb: &Neighbours<'_>,
     own: &[Option<Mv>; 4],
     shape: MbPartition,
@@ -103,7 +107,7 @@ pub fn predict_mv(
 ) -> Mv {
     let (x8, y8, w8, _) = shape.rect(part);
     let (x8, y8, w8) = (x8 as isize, y8 as isize, w8 as isize);
-    let at = |qx, qy| neighbour_at(nb, own, ref_idx, qx, qy);
+    let at = |qx, qy| neighbour_at::<LIST>(nb, own, ref_idx, qx, qy);
     let a = at(x8 - 1, y8);
     let b = at(x8, y8 - 1);
     // C is replaced by D when C is not available (§6.4.11.7).
@@ -121,29 +125,35 @@ pub fn predict_mv(
     if let Some(n) = directional.filter(|n| n.has_ref(ref_idx)) {
         return n.mv;
     }
-    median_prediction(a, b, c, ref_idx)
+    median_prediction([a, b, c], ref_idx)
 }
 
-/// The predicted vector of a `P_L0_16x16` partition predicting from
-/// `ref_idx`: [`predict_mv`] for that shape, with its neighbours A (left),
-/// B (above) and C (above right, else D above left) read straight from the
-/// neighbouring macroblocks. Mode decision asks for it for most
-/// macroblocks; the general form spent most of its time locating the
+/// The predicted vector of a 16x16 partition predicting from `ref_idx` in
+/// list `LIST`: [`predict_mv`] for that shape, with its neighbours read
+/// straight from the neighbouring macroblocks. Mode decision asks for it for
+/// most macroblocks; the general form spent most of its time locating the
 /// neighbours.
-pub fn predict_16x16(nb: &Neighbours<'_>, ref_idx: u8) -> Mv {
-    let a = Neighbour::of(nb.left, 1, 0);
-    let b = Neighbour::of(nb.above, 0, 1);
-    let c = match nb.above_right {
-        Some(_) => Neighbour::of(nb.above_right, 0, 1),
-        None => Neighbour::of(nb.above_left, 1, 1),
-    };
-    median_prediction(a, b, c, ref_idx)
+pub fn predict_16x16<const LIST: usize>(nb: &Neighbours<'_>, ref_idx: u8) -> Mv {
+    median_prediction(neighbours_16x16::<LIST>(nb), ref_idx)
+}
+
+/// Neighbours A (left), B (above) and C (above right, else D above left) of
+/// the macroblock as one partition, in list `LIST` (§8.4.1.3.2).
+pub(crate) fn neighbours_16x16<const LIST: usize>(nb: &Neighbours<'_>) -> [Neighbour; 3] {
+    [
+        Neighbour::of::<LIST>(nb.left, 1, 0),
+        Neighbour::of::<LIST>(nb.above, 0, 1),
+        match nb.above_right {
+            Some(_) => Neighbour::of::<LIST>(nb.above_right, 0, 1),
+            None => Neighbour::of::<LIST>(nb.above_left, 1, 1),
+        },
+    ]
 }
 
 /// The prediction from neighbours A, B and C once no directional rule
 /// applies (§8.4.1.3, §8.4.1.3.1): the one neighbour using `ref_idx` if
 /// exactly one does, otherwise the component-wise median.
-fn median_prediction(a: Neighbour, mut b: Neighbour, mut c: Neighbour, ref_idx: u8) -> Mv {
+pub(crate) fn median_prediction([a, mut b, mut c]: [Neighbour; 3], ref_idx: u8) -> Mv {
     // Only A available: B and C take A's values (§8.4.1.3.1).
     if !b.available && !c.available && a.available {
         b = a;
@@ -168,15 +178,15 @@ fn median_prediction(a: Neighbour, mut b: Neighbour, mut c: Neighbour, ref_idx: 
 /// 16x16 predicted vector.
 #[cfg(test)]
 pub fn skip_mv(nb: &Neighbours<'_>) -> Mv {
-    skip_mv_from(nb, || predict_16x16(nb, 0))
+    skip_mv_from(nb, || predict_16x16::<0>(nb, 0))
 }
 
 /// [`skip_mv`] with the 16x16 predicted vector supplied by `mvp16`, called
 /// only when the skip vector is that prediction (not zero), so an encoder
 /// can compute and keep it lazily.
 pub fn skip_mv_from(nb: &Neighbours<'_>, mvp16: impl FnOnce() -> Mv) -> Mv {
-    let a = Neighbour::of(nb.left, 1, 0);
-    let b = Neighbour::of(nb.above, 0, 1);
+    let a = Neighbour::of::<0>(nb.left, 1, 0);
+    let b = Neighbour::of::<0>(nb.above, 0, 1);
     if !a.available || !b.available {
         return Mv::ZERO;
     }
@@ -201,19 +211,20 @@ mod tests {
             luma_coded: 0,
             chroma_dc_coded: [false; 2],
             chroma_ac_coded: [0; 2],
-            mvs: [mv; 4],
-            abs_mvd: [[0; 2]; 4],
+            motion: [ListMotion::new(0, [mv; 4]), ListMotion::UNUSED],
             transform_8x8: false,
             chroma_pred_mode: crate::predict::ChromaMode::Dc,
             intra_modes: [2; 16],
             qp: 0,
-            ref_idx: 0,
         }
     }
 
     fn predict_16x16(nb: &Neighbours<'_>) -> Mv {
-        let mv = super::predict_16x16(nb, 0);
-        assert_eq!(mv, predict_mv(nb, &[None; 4], MbPartition::P16x16, 0, 0));
+        let mv = super::predict_16x16::<0>(nb, 0);
+        assert_eq!(
+            mv,
+            predict_mv::<0>(nb, &[None; 4], MbPartition::P16x16, 0, 0)
+        );
         mv
     }
 
@@ -248,6 +259,7 @@ mod tests {
     fn single_inter_neighbour_is_taken_directly() {
         let mut intra = inter(Mv::ZERO);
         intra.kind = MbKind::Intra16x16;
+        intra.motion = [ListMotion::UNUSED; 2];
         let b = inter(Mv { x: -6, y: 2 });
         let nb = Neighbours {
             left: Some(&intra),
@@ -268,17 +280,17 @@ mod tests {
         };
         // 16x8: top from B, bottom from A.
         assert_eq!(
-            predict_mv(&nb, &[None; 4], MbPartition::P16x8, 0, 0),
+            predict_mv::<0>(&nb, &[None; 4], MbPartition::P16x8, 0, 0),
             Mv { x: 0, y: 8 }
         );
         let own = [Some(Mv { x: 0, y: 8 }), Some(Mv { x: 0, y: 8 }), None, None];
         assert_eq!(
-            predict_mv(&nb, &own, MbPartition::P16x8, 1, 0),
+            predict_mv::<0>(&nb, &own, MbPartition::P16x8, 1, 0),
             Mv { x: 4, y: 0 }
         );
         // 8x16: left from A; right from C, here unavailable, so D (above).
         assert_eq!(
-            predict_mv(&nb, &[None; 4], MbPartition::P8x16, 0, 0),
+            predict_mv::<0>(&nb, &[None; 4], MbPartition::P8x16, 0, 0),
             Mv { x: 4, y: 0 }
         );
     }
@@ -287,7 +299,7 @@ mod tests {
     fn neighbours_with_another_reference_index_are_not_taken_directly() {
         let a = inter(Mv { x: 4, y: 0 });
         let mut b = inter(Mv { x: 20, y: 8 });
-        b.ref_idx = 1;
+        b.motion[0].ref_idx = 1;
         let c = inter(Mv { x: 8, y: 4 });
         let nb = Neighbours {
             left: Some(&a),
@@ -297,7 +309,7 @@ mod tests {
         };
         // Index 1: only B uses it, so its vector is the prediction.
         assert_eq!(
-            predict_mv(&nb, &[None; 4], MbPartition::P16x16, 0, 1),
+            predict_mv::<0>(&nb, &[None; 4], MbPartition::P16x16, 0, 1),
             Mv { x: 20, y: 8 }
         );
         // Index 0: two neighbours use it, so the median of all three.
@@ -312,9 +324,12 @@ mod tests {
             let mut m = inter(mv);
             match k {
                 0 => return None,
-                1 => m.kind = MbKind::Intra16x16,
+                1 => {
+                    m.kind = MbKind::Intra16x16;
+                    m.motion = [ListMotion::UNUSED; 2];
+                }
                 2 => {}
-                _ => m.ref_idx = 1,
+                _ => m.motion[0].ref_idx = 1,
             }
             Some(m)
         };
@@ -338,8 +353,8 @@ mod tests {
             };
             for ref_idx in 0..2 {
                 assert_eq!(
-                    super::predict_16x16(&nb, ref_idx),
-                    predict_mv(&nb, &[None; 4], MbPartition::P16x16, 0, ref_idx),
+                    super::predict_16x16::<0>(&nb, ref_idx),
+                    predict_mv::<0>(&nb, &[None; 4], MbPartition::P16x16, 0, ref_idx),
                     "neighbour kinds {code:o}, ref_idx {ref_idx}"
                 );
             }

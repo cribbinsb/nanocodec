@@ -79,21 +79,44 @@ impl FrameReader {
         timestamp_us: Option<i64>,
     ) -> Result<Option<EncodedFrame>, String> {
         let size = (encoder.config().width, encoder.config().height);
-        let bytes = frame_bytes(size);
-        let next = match &mut self.input {
-            Input::Mapped(mapped) => mapped.next_frame(bytes)?,
-            Input::Streamed(streamed) => streamed.next_frame(bytes)?,
-        };
-        let Some(data) = next else {
+        let Some(frame) = self.next_frame(size)? else {
             return Ok(None);
         };
-        let frame = packed_frame(self.format, data, size)?;
         match timestamp_us {
             Some(t) => encoder.encode_raw_at(&frame, t),
             None => encoder.encode_raw(&frame),
         }
         .map(Some)
         .map_err(|e| e.to_string())
+    }
+
+    /// Read the next frame and give it to an encoder with a frame
+    /// of delay ([`Encoder::encode_delayed`]): the picture that coded, if one,
+    /// into `coded`. False at the end of the input.
+    pub fn encode_next_delayed<B: CodecBackend>(
+        &mut self,
+        encoder: &mut Encoder<B>,
+        timestamp_us: Option<i64>,
+        coded: &mut Option<EncodedFrame>,
+    ) -> Result<bool, String> {
+        let Some(frame) = self.next_frame(encoder.input_size())? else {
+            return Ok(false);
+        };
+        *coded = encoder
+            .encode_delayed(&frame, timestamp_us)
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    /// The next frame, of `size`, or `None` at the end of the input.
+    fn next_frame(&mut self, size: (usize, usize)) -> Result<Option<RawFrame<'_>>, String> {
+        let bytes = frame_bytes(size);
+        let next = match &mut self.input {
+            Input::Mapped(mapped) => mapped.next_frame(bytes)?,
+            Input::Streamed(streamed) => streamed.next_frame(bytes)?,
+        };
+        next.map(|data| packed_frame(self.format, data, size))
+            .transpose()
     }
 
     /// Hand the second frame to `encoder` before the first is encoded

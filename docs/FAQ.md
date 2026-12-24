@@ -361,8 +361,8 @@ except where a cell says otherwise.
   VVdeC-based players skip the first refresh sweep after a stream start (they withhold the first GDR
   picture's recovering pictures even after an IDR picture); the stream is spec-conformant per H.266
   §8.1.1/§8.1.2, and FFmpeg and our decoder show every frame.
-- Not combined: intra refresh with spatial layers (SVC) or with an explicit second reference
-  (`refs.second` 1).
+- Not combined: intra refresh with spatial layers (SVC), with an explicit second reference
+  (`refs.second` 1) or, in AV1, with an LTR.
 
 ## What is not done
 

@@ -3,7 +3,7 @@
 //! placement and luma reconstruction.
 
 use super::VvcBackend;
-use super::references::merge_position;
+use super::references::{CachedMotion, PRIMARY_REF_IDX, merge_position};
 use crate::coding_tree::{Allowed, TreeSplit};
 use crate::motion::{Motion, Mv16};
 use crate::{VvcParams, recon, syntax, transform_tree};
@@ -31,7 +31,127 @@ impl Rounding {
     }
 }
 
+/// An intra CU's modes, and its luma where sub-partitions have already coded
+/// it.
+#[derive(Debug)]
+pub(super) struct IntraCoding {
+    pub(super) mode: u8,
+    pub(super) chroma_mode: u8,
+    pub(super) isp: Option<(crate::isp::Split, Vec<i32>)>,
+}
+
+impl IntraCoding {
+    /// An inter CU's.
+    pub(super) const NONE: Self = Self {
+        mode: crate::intra::DC,
+        chroma_mode: crate::intra::DC,
+        isp: None,
+    };
+}
+
 impl VvcBackend {
+    /// Code CU `block` with its `motion` (inter), predicted from
+    /// `references` (the preceding and, for a pair, the following picture),
+    /// or its `intra` modes: every plane's prediction, residual and
+    /// reconstruction, then its record for the slice data.
+    pub(super) fn code_cu(
+        &mut self,
+        block: &Block,
+        (motion, intra): (Option<Motion>, IntraCoding),
+        (source, references): (&Source<'_>, [Option<&Picture>; 2]),
+        reconstruction: &mut Picture,
+    ) {
+        let IntraCoding {
+            mode: intra_mode,
+            mut chroma_mode,
+            mut isp,
+        } = intra;
+        let split = isp.as_ref().map(|&(split, _)| split);
+        let mut levels: [Vec<i32>; 3] = Default::default();
+        let max_tb_log2 = self.tools.max_tb_log2();
+        let count = transform_tree::count(block, max_tb_log2);
+        let quantizers = self.quantizers();
+        let mut unit_prediction = std::mem::take(&mut self.unit_prediction);
+        let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
+        let (mut mts, mut lfnst) = (0, 0);
+        let intra_direction = motion.is_none().then_some(intra_mode);
+        let search = self.transform_search(block, intra_direction);
+        for plane in PlaneIndex::ALL {
+            if plane == PlaneIndex::Y
+                && let Some((_, luma)) = isp.take()
+            {
+                levels[0] = luma;
+                continue;
+            }
+            if plane == PlaneIndex::U && motion.is_none() {
+                let modes = (crate::mip::as_direction(intra_mode), chroma_mode);
+                chroma_mode = self.choose_cclm(source, reconstruction, block, modes);
+            }
+            let shift = usize::from(plane != PlaneIndex::Y);
+            let mut buffer = std::mem::take(&mut self.inter_predictions[plane as usize]);
+            let inter_prediction = motion.map(|motion| {
+                self.inter_prediction(block, &motion, plane, references, &mut buffer);
+                &buffer
+            });
+            let mut quant = quantizers.plane(plane, motion.is_none());
+            quant.lfnst_zero_out = plane != PlaneIndex::Y && lfnst != 0;
+            // Implicit MTS leaves a MIP CU the DCT-II (§8.7.4.1).
+            if crate::mip::Mip::of(intra_mode).is_some() && motion.is_none() {
+                quant.transform = crate::mts::Selection::Dct2;
+            }
+            let searched = plane == PlaneIndex::Y && (search.mts || search.lfnst);
+            let direction = [intra_mode, chroma_mode][shift];
+            for (index, tu) in transform_tree::units(block, max_tb_log2).enumerate() {
+                let prediction = match &inter_prediction {
+                    Some(prediction) if tu == *block => prediction,
+                    Some(prediction) => {
+                        transform_tree::extract(
+                            prediction,
+                            block,
+                            &tu,
+                            shift,
+                            &mut unit_prediction,
+                        );
+                        &unit_prediction
+                    }
+                    None => {
+                        let unit = (&tu, block);
+                        let mode = (plane, direction);
+                        self.intra_prediction(reconstruction, unit, mode, &mut unit_prediction);
+                        &unit_prediction
+                    }
+                };
+                let unit = (tu.x >> shift, tu.y >> shift, tu.width() >> shift);
+                let (level, unit_mts, unit_lfnst) = self.code_unit(
+                    (source, reconstruction),
+                    (block, plane, intra_direction, searched.then_some(search)),
+                    (unit, prediction),
+                    (quant, lambdas),
+                );
+                mts = mts.max(unit_mts);
+                lfnst = lfnst.max(unit_lfnst);
+                transform_tree::place(&mut levels[plane as usize], count, index, level);
+            }
+            self.inter_predictions[plane as usize] = buffer;
+        }
+        self.unit_prediction = unit_prediction;
+        let residual =
+            transform_tree::coded_units(block, split, &levels, self.tools.max_tb_log2()).any();
+        let qp_delta = self.end_block_qp(block, residual);
+        self.push_leaf(
+            block,
+            motion,
+            levels,
+            (intra_mode, chroma_mode, split),
+            qp_delta,
+            (mts, lfnst),
+        );
+        self.forget_predictors();
+        self.repeat_block = None;
+        // The next CU's decision starts from the previous picture.
+        self.active_ref = PRIMARY_REF_IDX;
+    }
+
     /// Record coded CU `block` (its `levels` and directions) for the slice
     /// data and in the neighbour grid.
     pub(super) fn push_leaf(
@@ -48,7 +168,12 @@ impl VvcBackend {
         let inter = motion.map(|motion| syntax::Inter {
             motion,
             ref_idx,
-            syntax: self.inter_syntax(block, &p, motion, ref_idx),
+            syntax: match motion {
+                Motion::Pair(mvs) => self.pair_syntax(block, mvs).0,
+                Motion::Vector(_) | Motion::Affine(_) => {
+                    self.inter_syntax(block, &p, motion, ref_idx)
+                }
+            },
         });
         let coded = transform_tree::coded_units(block, isp, &levels, self.tools.max_tb_log2());
         let merged = inter.is_some_and(|i| {
@@ -59,7 +184,8 @@ impl VvcBackend {
         });
         let skip = merged && !coded.any();
         // The kept coding's facts, from the CU's motion (one vector into
-        // reference 0, the primary; an affine model is not a translation)
+        // reference 0, the primary; an affine model is not a translation,
+        // a pair not one vector)
         // and its transform units' coded planes.
         let units = coded.as_slice();
         let kept = nc_encoder::KeptLeaf {
@@ -71,6 +197,10 @@ impl VvcBackend {
                 Motion::Affine(model) => nc_encoder::KeptInter {
                     primary: false,
                     mv: kept_engine_mv(model.cp[0]),
+                },
+                Motion::Pair([mv, _]) => nc_encoder::KeptInter {
+                    primary: false,
+                    mv: kept_engine_mv(*mv),
                 },
             }),
             luma_residual: units.iter().any(|(_, planes)| planes[0]),
@@ -113,20 +243,20 @@ impl VvcBackend {
                     return syntax::InterSyntax::Merge(index);
                 }
                 let amvp = &p.amvp;
-                let (amvr, mvp, _) = syntax::AmvpRates::new(&self.contexts).vector_coding(amvp, mv);
+                let (amvr, mvp, _) = self.amvp_rates.vector_coding(amvp, mv);
                 syntax::InterSyntax::Amvp {
                     mvp,
                     amvr,
                     mvd: syntax::mvd_of(mv, amvp[amvr as usize][mvp], amvr),
                 }
             }
+            Motion::Pair(_) => unreachable!("a pair's syntax is `pair_syntax`"),
             Motion::Affine(model) => {
                 if let Some(index) = self.subblock_merge_position(block, &model) {
                     return syntax::InterSyntax::SubblockMerge(index);
                 }
                 let preds = crate::affine_candidates::amvp_list(&self.motion, block, model.six);
-                let (mvp, mvd, _) =
-                    syntax::AmvpRates::new(&self.contexts).affine_coding(&preds, &model);
+                let (mvp, mvd, _) = self.amvp_rates.affine_coding(&preds, &model);
                 syntax::InterSyntax::AffineAmvp { mvp, mvd }
             }
         }
@@ -476,10 +606,15 @@ impl VvcBackend {
         }
     }
 
-    /// Copy the engine's cached luma prediction of `block` at `mv` into
-    /// `out` if there is one; the cache is consumed either way.
-    pub(super) fn take_cached_luma(&mut self, block: &Block, mv: Mv, out: &mut [u8]) -> bool {
-        let hit = self.cached_luma.take() == Some((*block, mv, self.active_ref));
+    /// Copy the engine's cached luma prediction of `block` at `motion`
+    /// into `out` if there is one; the cache is consumed either way.
+    pub(super) fn take_cached_luma(
+        &mut self,
+        block: &Block,
+        motion: CachedMotion,
+        out: &mut [u8],
+    ) -> bool {
+        let hit = self.cached_luma.take() == Some((*block, motion));
         if hit {
             out.copy_from_slice(&self.cached_luma_samples);
         }

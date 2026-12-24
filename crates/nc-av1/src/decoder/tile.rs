@@ -13,13 +13,12 @@ use super::coefficients::{CoefficientBuffer, Steps};
 use super::deblock::{self, EdgeBlock, EdgeMap, LevelTable};
 use super::frame_header::{INTRA_FRAME, TOTAL_REFS, TileInfo};
 use super::motion::{MotionCell, MotionGrid};
-use super::motion_field::MAX_PROJECTION_DISTANCE;
-use super::motion_field::{SavedMotion, TemporalField};
 use super::mv_stack::MvFrame;
 use super::subset::{ForcedSyntax, FrameParameters, Segments};
 use crate::backend::mode_syntax::{HORZ_ALIKE, VERT_ALIKE, gather};
 use crate::backend::{Dsp, FrameKind, PlaneIndex};
 use crate::decoder_range::SymbolReader;
+use crate::motion_field::{MAX_PROJECTION_DISTANCE, SavedMotion, SavedMv, TemporalField};
 use crate::segment_id::{MAX_SEGMENTS, SegmentMap, neg_deinterleave};
 use crate::tables::Partition;
 use crate::tables::{
@@ -1179,7 +1178,8 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
         self.maps.motion.fill::<T>(at, cell);
         if let (Some(saved), Some(sides)) = (&mut self.saved_motion, &self.inter_tools.saved_sides)
         {
-            saved.record(at, &cell, *sides);
+            let kept = SavedMv::of(cell.refs, cell.mv, *sides);
+            saved.record(at, (cell.width_mi(), cell.height_mi()), kept);
         }
     }
     /// `read_cdef()` (§5.11.56) of a non-skipped block of `w4` x `h4`

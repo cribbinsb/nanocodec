@@ -26,7 +26,7 @@ from pathlib import Path
 
 RECORD = Path(__file__).resolve().parents[2] / "docs" / "benchmark-fairness.toml"
 #: The charted families and their template values (BP-2 section 2).
-OURS_RUNGS = {"h264": ("veryfast", "faster", "fast", "medium", "slow", "slower"),
+OURS_RUNGS = {"h264": ("veryfast", "faster", "fast", "medium", "slow"),
               "hevc": ("faster", "fast", "medium", "slow", "slower", "veryslow"),
               "vvc": ("faster", "fast", "medium", "slow", "slower", "veryslow"),
               "av1": ("veryfast", "faster", "fast", "medium", "slow", "slower"),

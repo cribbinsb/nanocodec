@@ -21,8 +21,7 @@ use crate::entropy::Writer;
 use crate::interp_filter::{FilterSymbols, FrameFilter};
 use crate::intra_edges::IntraPredictor;
 use crate::intra_modes::{self, Mode};
-use crate::motion::MvPrecision;
-use crate::mv_refs::{self, BlockMotion, Candidates, InterMode, ListConfig};
+use crate::mv_refs::{self, Candidates, ListConfig};
 use crate::partition::PartitionWriter;
 use crate::pre_tx_skip::PreTxSkip;
 use crate::prediction::InterpFilter;
@@ -43,15 +42,19 @@ mod leaf_choices;
 pub use leaf_choices::Av2LeafChoices;
 mod armed_skip;
 mod flex_mv;
+mod inter_block;
 mod inter_coding;
 mod inter_prediction;
 mod inter_search;
 mod intra_coding;
 mod intra_search;
 mod node_trial;
+mod pair;
 mod pixels;
 mod quantizer;
 pub(crate) use flex_mv::{FlexMvSearch, WholeSamplePredictors};
+pub(crate) use inter_block::choose_signalling;
+use inter_block::{InterBlock, Signal, codable_pair, is_quarter_sample};
 pub(crate) use pixels::{plane_origin, store};
 pub use quantizer::PlaneRounding;
 
@@ -269,6 +272,9 @@ pub(crate) struct CoderOptions {
     /// ranking this many leading entries of its skip-mode list; `None`
     /// when the frame does not enable it.
     pub skip_mode: Option<usize>,
+    /// Blocks may average the frame's two references, which lie on either
+    /// side of it (`reference_select`, [`pair`]).
+    pub compound: bool,
     /// How a switchable frame's blocks choose their filter.
     pub filter_search: FilterSearch,
     /// How intra modes and layouts are searched.
@@ -625,6 +631,10 @@ pub(crate) struct BlockCoder {
     /// block predicts from ([`Self::select_reference`]).
     reference: u8,
     cached_luma_samples: Vec<u8>,
+    /// The engine's exact luma average of the pair it is about to code, held
+    /// in `cached_luma_samples` in place of `cached_luma`'s
+    /// ([`Self::cache_pair_luma`]).
+    cached_pair: Option<pair::CachedPair>,
     /// One filter candidate's luma prediction ([`Self::choose_filter`]).
     filter_trial: Vec<u8>,
     /// Fixed probabilities of the per-block filter symbol.
@@ -682,6 +692,9 @@ pub(crate) struct BlockCoder {
     armed_skip: Option<((usize, usize), (i32, i32))>,
     /// The tile's coded and skipped units so far, for its skip share.
     units: UnitCount,
+    /// The prices of the current block's vector pairs, once one was asked
+    /// for ([`Self::pair_bits`]).
+    pair_prices: Option<pair::PairPrices>,
 }
 
 /// Coded 8x8 units of a tile and those whose block skipped its residual
@@ -775,6 +788,7 @@ impl BlockCoder {
             skip_second: Vec::new(),
             compound: crate::prediction::CompoundScratch::default(),
             cached_luma: None,
+            cached_pair: None,
             planned_luma: None,
             reference: 0,
             cached_luma_samples: Vec::with_capacity(MAX_PLANE_AREA),
@@ -804,6 +818,7 @@ impl BlockCoder {
             kept_leaf: None,
             armed_skip: None,
             units: UnitCount::default(),
+            pair_prices: None,
         })
     }
 
@@ -831,6 +846,9 @@ impl BlockCoder {
     /// `intra_inter`, plus DC modes for an intra block, or the reference
     /// symbol of an inter block in a two-reference frame.
     pub fn prediction_type_bits(&self, x: usize, y: usize, size: usize, is_inter: bool) -> f32 {
+        if is_inter && self.options.compound {
+            return self.single_type_bits((x, y), size);
+        }
         let context = self.state.intra_inter_context(x, y, size);
         let mut bits = symbol_bits(&IS_INTER[context], usize::from(is_inter));
         if !is_inter {
@@ -1232,6 +1250,7 @@ impl BlockCoder {
         self.units.coded += units;
         self.units.skipped += if info.skip { units } else { 0 };
         self.state.record(x, y, size, info);
+        self.pair_prices = None;
     }
 
     /// Finish the tile's entropy coding, with the CDEF strength indices
@@ -1289,57 +1308,6 @@ pub struct FinishedTile {
     pub skip_share: f32,
 }
 
-/// An inter block's signalling, fixed before residual trials.
-#[derive(Debug, Clone, Copy)]
-struct InterBlock {
-    x: usize,
-    y: usize,
-    size: usize,
-    /// The block's interpolation filter.
-    filter: InterpFilter,
-    /// The reference rank it predicts from (0 in skip mode).
-    reference: u8,
-    signal: Signal,
-}
-
-/// How an inter block's prediction is signalled.
-#[derive(Debug, Clone, Copy)]
-enum Signal {
-    /// A single-reference vector.
-    Single {
-        mv: (i32, i32),
-        mode: InterMode,
-        index: usize,
-        candidates: Candidates,
-        /// The context its filter symbol is coded in; `None` when it codes
-        /// none (a fixed-filter frame, or a mode that codes no filter).
-        filter_context: Option<usize>,
-        /// The precision a NEWMV difference is coded at (the frame's,
-        /// quarter samples, for every other mode).
-        precision: MvPrecision,
-    },
-    /// Skip mode: entry `index` of the skip-mode list.
-    Skip {
-        index: usize,
-        pair: mv_refs::Pair,
-        max_drl_bits: u8,
-    },
-}
-
-impl InterBlock {
-    /// The motion the block leaves for later reference lists.
-    fn motion(&self) -> BlockMotion {
-        match self.signal {
-            Signal::Single { mv, mode, .. } => BlockMotion::Single {
-                vector: mv,
-                is_new: mode == InterMode::New,
-                reference: self.reference,
-            },
-            Signal::Skip { pair, .. } => BlockMotion::Compound(pair),
-        }
-    }
-}
-
 /// The transforms a skipped inter block implies: the largest of the block
 /// (AVM `tx_size_from_tx_mode`), or 4×4 when lossless (`read_tx_size`).
 pub(crate) fn skipped_layout(block_log2: u32, lossless: bool) -> Layout {
@@ -1368,64 +1336,6 @@ pub(crate) fn block_edges(
         luma_qindex: qindex.luma.ac,
         chroma_qindex: qindex.chroma.ac,
     }
-}
-
-/// The cheapest way to signal `mv`: NEARMV when it is a DRL candidate,
-/// GLOBALMV for zero, otherwise NEWMV from the nearest candidate.
-pub(crate) fn choose_signalling(
-    candidates: Candidates,
-    mv: (i32, i32),
-) -> Option<(InterMode, usize)> {
-    // A vector beyond the stored range (a clamped list entry in a very wide
-    // picture, `mv_refs::is_storable`) cannot be coded.
-    if !mv_refs::is_storable(mv) {
-        return None;
-    }
-    let mut best = if mv == (0, 0) {
-        Some((InterMode::Global, 0))
-    } else {
-        None
-    };
-    for (index, &vector) in candidates.derived().iter().enumerate() {
-        if vector == mv {
-            let near = (InterMode::Near, index);
-            best = Some(match best {
-                Some(current)
-                    if mv_refs::mode_bits(candidates, current.0, current.1)
-                        <= mv_refs::mode_bits(candidates, near.0, near.1) =>
-                {
-                    current
-                }
-                _ => near,
-            });
-        }
-    }
-    if best.is_some() {
-        return best;
-    }
-    // A NEWMV difference is coded in quarter samples, so its predictor
-    // must be quarter-sample too: a vector projected from the other
-    // reference may not be (`mv_refs`), and is passed over. Every list
-    // holds the zero vector unless projected vectors fill it.
-    (0..candidates.derived().len())
-        .filter(|&i| is_quarter_sample(candidates.vectors[i]))
-        .min_by_key(|&i| {
-            let v = candidates.vectors[i];
-            (mv.0 - v.0).abs() + (mv.1 - v.1).abs()
-        })
-        .map(|index| (InterMode::New, index))
-}
-
-/// Whether skip mode can code `pair`: both vectors within the stored range
-/// (`mv_refs::is_storable`).
-fn codable_pair(pair: mv_refs::Pair) -> bool {
-    mv_refs::is_storable(pair.0) && mv_refs::is_storable(pair.1)
-}
-
-/// Whether both components of an eighth-sample vector are whole quarter
-/// samples.
-fn is_quarter_sample((row, col): (i32, i32)) -> bool {
-    row % 2 == 0 && col % 2 == 0
 }
 
 /// Quantizer step in reconstructed-sample units (AV2 transforms carry an

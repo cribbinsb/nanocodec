@@ -140,6 +140,12 @@ pub struct TileCdfs {
     pub single_ref: [[Cdf<2>; 6]; 3],
     /// AVM `default_inter_single_mode_cdf[a]` (q selected at construction; a/b are array axes).
     pub inter_mode: [Cdf<3>; 5],
+    /// AVM `default_comp_inter_cdf[a]` (q selected at construction; a/b are array axes).
+    pub compound: [Cdf<2>; 5],
+    /// AVM `default_inter_compound_mode_is_joint_cdf[a]` (q selected at construction; a/b are array axes).
+    pub compound_joint: [Cdf<2>; 2],
+    /// AVM `default_inter_compound_mode_non_joint_type_cdf[a]` (q selected at construction; a/b are array axes).
+    pub compound_mode: [Cdf<5>; 5],
     /// AVM `default_drl_cdf[a][b]` (q selected at construction; a/b are array axes).
     pub drl: [[Cdf<2>; 5]; 3],
     /// AVM `default_nmv_context.joint_shell_set_cdf` (q selected at construction; a/b are array axes).
@@ -148,6 +154,22 @@ pub struct TileCdfs {
     pub mv_class_low: Cdf<8>,
     /// AVM `default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_QTR_PEL]` (q selected at construction; a/b are array axes).
     pub mv_class_high: Cdf<8>,
+    /// AVM `default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_ONE_PEL]` (q selected at construction; a/b are array axes).
+    pub mv_class_low_integer: Cdf<7>,
+    /// AVM `default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_ONE_PEL]` (q selected at construction; a/b are array axes).
+    pub mv_class_high_integer: Cdf<7>,
+    /// AVM `default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_FOUR_PEL]` (q selected at construction; a/b are array axes).
+    pub mv_class_low_four: Cdf<6>,
+    /// AVM `default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_FOUR_PEL]` (q selected at construction; a/b are array axes).
+    pub mv_class_high_four: Cdf<6>,
+    /// AVM `default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_8_PEL]` (q selected at construction; a/b are array axes).
+    pub mv_class_low_eight: Cdf<5>,
+    /// AVM `default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_8_PEL]` (q selected at construction; a/b are array axes).
+    pub mv_class_high_eight: Cdf<6>,
+    /// AVM `default_pb_mv_most_probable_precision_cdf[a]` (q selected at construction; a/b are array axes).
+    pub mv_precision_default: [Cdf<2>; 3],
+    /// AVM `default_pb_mv_precision_cdf[a][MV_PRECISION_QTR_PEL - MV_PRECISION_HALF_PEL]` (q selected at construction; a/b are array axes).
+    pub mv_precision_reduced: [Cdf<3>; 2],
     /// AVM `default_nmv_context.shell_offset_low_class_cdf[a]` (q selected at construction; a/b are array axes).
     pub mv_low_offset: [Cdf<2>; 2],
     /// AVM `default_nmv_context.shell_offset_class2_cdf` (q selected at construction; a/b are array axes).
@@ -158,22 +180,6 @@ pub struct TileCdfs {
     pub mv_col_greater: [Cdf<2>; 2],
     /// AVM `default_nmv_context.col_mv_index_cdf[a]` (q selected at construction; a/b are array axes).
     pub mv_col_index: [Cdf<2>; 4],
-    /// AVM `default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_ONE_PEL]` (flexible MV resolution's whole-sample differences).
-    pub mv_class_low_integer: Cdf<7>,
-    /// AVM `default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_ONE_PEL]`.
-    pub mv_class_high_integer: Cdf<7>,
-    /// AVM `default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_FOUR_PEL]` (other encoders' four-sample differences).
-    pub mv_class_low_four: Cdf<6>,
-    /// AVM `default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_FOUR_PEL]`.
-    pub mv_class_high_four: Cdf<6>,
-    /// AVM `default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_8_PEL]` (other encoders' eight-sample differences).
-    pub mv_class_low_eight: Cdf<5>,
-    /// AVM `default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_8_PEL]`.
-    pub mv_class_high_eight: Cdf<6>,
-    /// AVM `default_pb_mv_most_probable_precision_cdf[a]`: whether a NEWMV block keeps the frame's precision.
-    pub mv_precision_default: [Cdf<2>; 3],
-    /// AVM `default_pb_mv_precision_cdf[a][MV_PRECISION_QTR_PEL - MV_PRECISION_HALF_PEL]`: a quarter-sample frame's reduced precision.
-    pub mv_precision_reduced: [Cdf<3>; 2],
     /// AVM `default_cdef_strength_index0_cdf[a]` (q selected at construction; a/b are array axes).
     pub cdef_index0: [Cdf<2>; 4],
     /// AVM `default_ccso_cdf[a][b]` (q selected at construction; a/b are array axes).
@@ -181,7 +187,7 @@ pub struct TileCdfs {
     /// AVM `default_delta_q_cdf` (q selected at construction; a/b are array axes).
     pub delta_q: Cdf<8>,
     /// AVM `default_switchable_interp_cdf[a]` (q selected at construction; a/b are array axes).
-    pub switchable_interp: [Cdf<3>; 4],
+    pub switchable_interp: [Cdf<3>; 8],
     /// AVM `default_cdef_cdf[0]` (q selected at construction; a/b are array axes).
     pub cdef_index3: Cdf<2>,
     /// AVM `default_cdef_cdf[1]` (q selected at construction; a/b are array axes).
@@ -287,15 +293,13 @@ impl TileCdfs {
             is_inter: defaults::IS_INTER.map(Initial::build),
             single_ref: defaults::SINGLE_REF.map(|value| value.map(Initial::build)),
             inter_mode: defaults::INTER_MODE.map(Initial::build),
+            compound: defaults::COMPOUND.map(Initial::build),
+            compound_joint: defaults::COMPOUND_JOINT.map(Initial::build),
+            compound_mode: defaults::COMPOUND_MODE.map(Initial::build),
             drl: defaults::DRL.map(|value| value.map(Initial::build)),
             mv_set: defaults::MV_SET.build(),
             mv_class_low: defaults::MV_CLASS_LOW.build(),
             mv_class_high: defaults::MV_CLASS_HIGH.build(),
-            mv_low_offset: defaults::MV_LOW_OFFSET.map(Initial::build),
-            mv_class2_offset: defaults::MV_CLASS2_OFFSET.build(),
-            mv_offset: defaults::MV_OFFSET.map(Initial::build),
-            mv_col_greater: defaults::MV_COL_GREATER.map(Initial::build),
-            mv_col_index: defaults::MV_COL_INDEX.map(Initial::build),
             mv_class_low_integer: defaults::MV_CLASS_LOW_INTEGER.build(),
             mv_class_high_integer: defaults::MV_CLASS_HIGH_INTEGER.build(),
             mv_class_low_four: defaults::MV_CLASS_LOW_FOUR.build(),
@@ -304,6 +308,11 @@ impl TileCdfs {
             mv_class_high_eight: defaults::MV_CLASS_HIGH_EIGHT.build(),
             mv_precision_default: defaults::MV_PRECISION_DEFAULT.map(Initial::build),
             mv_precision_reduced: defaults::MV_PRECISION_REDUCED.map(Initial::build),
+            mv_low_offset: defaults::MV_LOW_OFFSET.map(Initial::build),
+            mv_class2_offset: defaults::MV_CLASS2_OFFSET.build(),
+            mv_offset: defaults::MV_OFFSET.map(Initial::build),
+            mv_col_greater: defaults::MV_COL_GREATER.map(Initial::build),
+            mv_col_index: defaults::MV_COL_INDEX.map(Initial::build),
             cdef_index0: defaults::CDEF_INDEX0.map(Initial::build),
             ccso: defaults::CCSO.map(|value| value.map(Initial::build)),
             delta_q: defaults::DELTA_Q.build(),
@@ -502,6 +511,15 @@ impl TileCdfs {
         for v0 in &mut self.inter_mode {
             v0.restart_adaptation();
         }
+        for v0 in &mut self.compound {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.compound_joint {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.compound_mode {
+            v0.restart_adaptation();
+        }
         for v0 in &mut self.drl {
             for v1 in v0 {
                 v1.restart_adaptation();
@@ -510,6 +528,18 @@ impl TileCdfs {
         self.mv_set.restart_adaptation();
         self.mv_class_low.restart_adaptation();
         self.mv_class_high.restart_adaptation();
+        self.mv_class_low_integer.restart_adaptation();
+        self.mv_class_high_integer.restart_adaptation();
+        self.mv_class_low_four.restart_adaptation();
+        self.mv_class_high_four.restart_adaptation();
+        self.mv_class_low_eight.restart_adaptation();
+        self.mv_class_high_eight.restart_adaptation();
+        for v0 in &mut self.mv_precision_default {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.mv_precision_reduced {
+            v0.restart_adaptation();
+        }
         for v0 in &mut self.mv_low_offset {
             v0.restart_adaptation();
         }
@@ -521,18 +551,6 @@ impl TileCdfs {
             v0.restart_adaptation();
         }
         for v0 in &mut self.mv_col_index {
-            v0.restart_adaptation();
-        }
-        self.mv_class_low_integer.restart_adaptation();
-        self.mv_class_high_integer.restart_adaptation();
-        self.mv_class_low_four.restart_adaptation();
-        self.mv_class_high_four.restart_adaptation();
-        self.mv_class_low_eight.restart_adaptation();
-        self.mv_class_high_eight.restart_adaptation();
-        for v0 in &mut self.mv_precision_default {
-            v0.restart_adaptation();
-        }
-        for v0 in &mut self.mv_precision_reduced {
             v0.restart_adaptation();
         }
         for v0 in &mut self.cdef_index0 {
@@ -745,6 +763,15 @@ mod tests {
             for v0 in &mut models.inter_mode {
                 trace(v0, &mut hash);
             }
+            for v0 in &mut models.compound {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.compound_joint {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.compound_mode {
+                trace(v0, &mut hash);
+            }
             for v0 in &mut models.drl {
                 for v1 in v0 {
                     trace(v1, &mut hash);
@@ -753,6 +780,18 @@ mod tests {
             trace(&mut models.mv_set, &mut hash);
             trace(&mut models.mv_class_low, &mut hash);
             trace(&mut models.mv_class_high, &mut hash);
+            trace(&mut models.mv_class_low_integer, &mut hash);
+            trace(&mut models.mv_class_high_integer, &mut hash);
+            trace(&mut models.mv_class_low_four, &mut hash);
+            trace(&mut models.mv_class_high_four, &mut hash);
+            trace(&mut models.mv_class_low_eight, &mut hash);
+            trace(&mut models.mv_class_high_eight, &mut hash);
+            for v0 in &mut models.mv_precision_default {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.mv_precision_reduced {
+                trace(v0, &mut hash);
+            }
             for v0 in &mut models.mv_low_offset {
                 trace(v0, &mut hash);
             }

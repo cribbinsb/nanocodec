@@ -71,8 +71,9 @@ const KEYFRAME_FLAG: u8 = 0x80;
 /// The track number as a `SimpleBlock` writes it (variable-size integer 1).
 const TRACK_ONE: u8 = 0x81;
 /// A cluster ends before a block would sit this far (ms) past its start:
-/// block times are signed 16-bit offsets.
-const MAX_CLUSTER_SPAN_MS: u64 = 30_000;
+/// block times are signed 16-bit offsets. (A block further before the start than
+/// those reach, after a gap in capture, opens one too.)
+const MAX_CLUSTER_SPAN_MS: i64 = 30_000;
 /// Bytes reserved after the segment start for the `SeekHead` (three
 /// entries take 68).
 const SEEK_HEAD_SPACE: usize = 100;
@@ -216,20 +217,21 @@ impl<W: Write + Seek> MkvWriter<W> {
             self.start(&config)?;
         }
         let ms = self.track.time_base.millis(pts);
-        let new_cluster = match &self.cluster {
-            None => true,
-            Some((start, _)) => key || ms >= start + MAX_CLUSTER_SPAN_MS,
+        let fits = |start: u64| {
+            // Signed: a B frame is stored after the picture shown after it.
+            let relative = i16::try_from(ms.cast_signed() - start.cast_signed()).ok()?;
+            (i64::from(relative) < MAX_CLUSTER_SPAN_MS).then_some(relative)
         };
-        if new_cluster {
+        let open = self.cluster.as_ref().filter(|_| !key);
+        let relative = if let Some(relative) = open.and_then(|(start, _)| fits(*start)) {
+            relative
+        } else {
             self.flush_cluster()?;
             self.cluster = Some((ms, Vec::new()));
-        }
+            0
+        };
         let sample = codec_config::sample(self.track.codec, unit)?;
-        let (start, blocks) = self.cluster.as_mut().expect("a cluster is open");
-        let relative = ms
-            .checked_sub(*start)
-            .and_then(|relative| i16::try_from(relative).ok())
-            .ok_or_else(|| invalid("block time (timestamps must not go backwards)"))?;
+        let (_, blocks) = self.cluster.as_mut().expect("a cluster is open");
         let mut block = vec![TRACK_ONE];
         block.extend_from_slice(&relative.to_be_bytes());
         block.push(if key { KEYFRAME_FLAG } else { 0 });
@@ -258,6 +260,8 @@ impl<W: Write + Seek> MkvWriter<W> {
         }
         self.flush_cluster()?;
         let cues_position = self.position()? - self.segment_start;
+        // In time order, which a cluster after a gap may not be stored in.
+        self.cues.sort_unstable();
         let cues: Vec<u8> = self
             .cues
             .iter()
@@ -329,6 +333,44 @@ mod tests {
             colour: ColourInfo::default(),
             time_base: TimeBase::frames(FrameRate { num: 30, den: 1 }),
         }
+    }
+
+    /// A key at 0, then across a gap of 40 s the picture after it, stored first, and
+    /// the one before it: neither block time reaches the other's cluster.
+    #[test]
+    fn pictures_across_a_long_gap_get_clusters_of_their_own() {
+        let mut writer = MkvWriter::new(Cursor::new(Vec::new()), vp9_track(), true);
+        writer.write_frame(&[0x82, 0x49], 0, true).unwrap();
+        for pts in [1202, 1, 1203] {
+            writer.write_frame(&[0x86, 0x00], pts, false).unwrap();
+        }
+        let bytes = writer.finish(1204).unwrap().into_inner();
+        let clusters: Vec<&[u8]> = bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, id)| *id == CLUSTER.to_be_bytes())
+            .map(|(at, _)| &bytes[at..])
+            .collect();
+        let timestamps = [0, 40_067, 33, 40_100].map(|ms| uint(TIMESTAMP, ms));
+        assert_eq!(clusters.len(), timestamps.len());
+        for (cluster, timestamp) in clusters.iter().zip(&timestamps) {
+            // After the ID (four bytes) and the size (at most eight).
+            let mut head = cluster[4..16].windows(timestamp.len());
+            assert!(head.any(|bytes| bytes == timestamp), "{timestamp:?}");
+        }
+        let cue_times = [0, 33, 40_067, 40_100].map(|ms| uint(CUE_TIME, ms));
+        let places = cue_times.map(|cue| bytes.windows(cue.len()).rposition(|w| w == cue).unwrap());
+        assert!(places.is_sorted(), "{places:?}");
+    }
+
+    #[test]
+    fn one_picture_lasts_one_interval() {
+        let mut writer = MkvWriter::new(Cursor::new(Vec::new()), vp9_track(), true);
+        writer.write_frame(&[0x82, 0x49], 0, true).unwrap();
+        let duration_at = writer.duration_at as usize;
+        let bytes = writer.finish(1).unwrap().into_inner();
+        let duration = f64::from_be_bytes(bytes[duration_at..duration_at + 8].try_into().unwrap());
+        assert!((duration - 33.).abs() < 1., "{duration}");
     }
 
     #[test]
