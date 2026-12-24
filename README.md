@@ -10,6 +10,8 @@ using the same JavaScript API. All six decoders also run natively.
 
 For live video from drones, robots and cameras, one encoder engine shares motion search, rate control
 and block decisions across the six formats. It targets limited bandwidth and a single CPU core.
+By default it never waits for a future frame. You can also let it wait for exactly [one frame](#one-frame-of-delay),
+which lets it use B-frames for better compression.
 
 Experimental software, written by [AI coding agents under one person's direction](#how-it-was-built).
 
@@ -17,6 +19,7 @@ Experimental software, written by [AI coding agents under one person's direction
 
 The demo compares a pre-encoded x264 clip with nanocodec H.264 running live. Choose **Blocks & PSNR map**
 to see motion vectors, or **Packet loss + LTR** to watch the receiver recover after losing packets.
+**One frame of delay** runs AV1 with and without B-frames side by side.
 You can also try your webcam. All six formats encode and decode locally in WebAssembly.
 
 ## Encoding performance
@@ -26,6 +29,7 @@ We tested one thread, no B-frames or lookahead, and constant bitrate with a one-
 Rates ranged from 300 to 1200 kbps at 720p30, scaled for each clip.
 The chart shows nanocodec 0.13.0 on AWS Graviton 4 across 92 held-out camera clips.
 <!-- /readme_chart.py -->
+The optional frame of delay is off in the chart.
 
 We tuned nanocodec for the same objective metrics we report here (PSNR-YUV, VMAF and MS-SSIM).
 We score them on the GPU with [our fork of VMAFx](https://github.com/cribbinsb/vmafx), checked against libvmaf.
@@ -178,6 +182,24 @@ Pick a speed with `--preset`: `veryfast`, `faster`, `fast`, `medium` (the defaul
 [results](https://cribbinsb.github.io/nanocodec/results/) show what each one measures. Spatial SVC for AV1 and VP9:
 `--scalability L2T1` or `L3T1`.
 
+## One frame of delay
+
+By default every frame is coded as soon as it arrives, from earlier frames only. With one frame of delay the encoder may see
+the next frame first, so it can use B-frames, which predict from both sides:
+
+```sh
+nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 \
+  --fps 30 --frames 150 --bitrate 600 --param structure.delay_frames=1 --output video.ivf
+```
+
+- **Delay:** every frame leaves exactly one frame interval later (33 ms at 30 fps), never more.
+- **When to use B-frames** is the encoder's choice, made again and again from recent frames.
+- **Gain:** at `medium`, 4.2% (VVC) to 7.1% (AV1) fewer bits at equivalent measured quality, averaged over 33 held-out clips.
+  Some fast scenes get worse, the worst by about 15%.
+- **CPU:** with B-frames throughout, HEVC took 9–13% more CPU time and AV1 7–12% more on two Arm machines. We counted
+  instructions only for the others: from 9% fewer (VVC) to 14% more (H.264).
+- **Formats:** all six in the CLI, Rust and the browser, and the C API's four (H.264, HEVC, AV1 and VP9). H.264 with B-frames does not play in Chrome's WebRTC.
+
 ## Architecture
 
 The shared engine calls each format through the [`CodecBackend` trait](crates/nc-encoder/src/backend.rs).
@@ -197,7 +219,7 @@ implementations. See the [architecture notes](docs/ARCHITECTURE.md) for details.
 
 | Feature | Support |
 |---|---|
-| Encoder | 8-bit 4:2:0, single-threaded, forward prediction, no lookahead |
+| Encoder | 8-bit 4:2:0, single-threaded. A choice of no lookahead (forward prediction only, the default) or [one frame of delay](#one-frame-of-delay) with B-frames |
 | Scalable video | AV1 and VP9 spatial and temporal layers, including K-SVC |
 | Transport | [RTP packetisation and depacketisation](crates/nc-rtp/src/lib.rs) for H.264, HEVC, VVC, AV1 and VP9. H.264 with a frame of delay (`structure.delay_frames=1`) does not play in Chrome's WebRTC: leave the delay off there (AV1 and VP9 play with it; HEVC is untested) |
 | Loss recovery | Key frames on request and long-term references in all six formats. Intra refresh in H.264, HEVC, VVC and AV1 |

@@ -1,5 +1,5 @@
-//! nanocodec: low-latency (no B-frames, no lookahead) video encoders and
-//! matching decoders for H.264, HEVC, VVC, AV1, VP9 and AV2, built on one
+//! nanocodec: low-latency (no lookahead, or one frame of delay with B-frames)
+//! video encoders and matching decoders for H.264, HEVC, VVC, AV1, VP9 and AV2, built on one
 //! shared engine.
 //!
 //! This crate is the front door of the workspace. It contains no codec

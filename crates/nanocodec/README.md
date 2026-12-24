@@ -1,6 +1,7 @@
 # nanocodec
 
-Low-latency (no B-frames, no lookahead) video encoders and matching decoders for H.264, HEVC, VVC, AV1, VP9 and AV2 on one shared engine.
+Low-latency (no lookahead, or one frame of delay with B-frames) video encoders and matching decoders for H.264, HEVC, VVC, AV1, VP9 and AV2 on one shared engine.
+The delay is off by default: set the parameter `structure.delay_frames=1`.
 
 Add it with `cargo add nanocodec`. Each codec is a cargo
 feature (`h264`, `hevc`, `vvc`, `av1`, `vp9`, `av2`; all on by default):

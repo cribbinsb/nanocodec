@@ -14,8 +14,9 @@ on small edge devices and decodes it anywhere, especially in a web page.
 - **Real time on one core.** One Cortex-A78AE core (Jetson Orin Nano class)
   must encode the stream; x86 (AVX2) is the second platform. Single-threaded
   today, but thread-ready: no globals, per-row state.
-- **Low delay.** Forward prediction only (P frames, encode order = display
-  order), no lookahead, no B-frames.
+- **Low delay.** By default forward prediction only (P frames, encode order = display
+  order), no lookahead, no B-frames. Optionally one frame of constant delay, with B-frames
+  (`structure.delay_frames=1`; "B patterns" below).
 - **Low bitrate, real rate control.** Typical operating point 720p30 at a few
   hundred kbps. CBR within a 1 s buffer; the target is a ceiling (undershoot
   is allowed, padding never is), with a quality cap so easy scenes do not
@@ -208,7 +209,7 @@ Per frame:
 - `qp_cadence`: flat IPP streams still give every fourth frame "base"
   treatment, SVT's virtual three-layer allocation, changing only the frame
   quantizer, so the stream stays plain IPP.
-- **B patterns** (`structure.delay_frames` 1, experimental, off; HEVC, AV1, VP9;
+- **B patterns** (`structure.delay_frames` 1, off by default; all six codecs;
   [handoff/reordered-pairs.md](handoff/reordered-pairs.md)): the
   one exception to "earlier frames only". With one input of constant latency the temporal
   structure also offers pairs and layered pairs: the frame after next is coded first and the frame between

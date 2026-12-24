@@ -9,7 +9,7 @@ are not in the public repository. Keep them current: they are how work is handed
 
 Extreme-speed, low-latency video encoder for a constrained subset of
 H.264 / HEVC / AV1, with initial VP9 / AV2 support, plus matching subset decoders. Live camera content,
-low bitrate, forward prediction only. Full design: `docs/ARCHITECTURE.md`.
+low bitrate, forward prediction only by default (one frame of delay with B frames is an option). Full design: `docs/ARCHITECTURE.md`.
 
 ## Code quality is a hard requirement
 

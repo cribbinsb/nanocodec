@@ -73,6 +73,11 @@ AI-written; see "What do the benchmarks show" below for what it does and does no
 - **Every scored stream is decoded**, ours and the references' alike; no score is taken from an encoder's own
   reconstruction (details below).
 
+**Can it use B-frames or lookahead?** Since 0.15.0, yes, by one frame: with `structure.delay_frames=1` every frame leaves
+one frame interval later, and the encoder may use B-frames, choosing from recent frames when to. It is off by default and in
+the charts. At `medium` it saved 4.2 % (VVC) to 7.1 % (AV1) of the bits at equal BD-J on 33 held-out clips, CPU not
+counted; some fast scenes got worse, the worst by about 15 %. Nothing longer than one frame is offered.
+
 **Is the comparison fair to them?** It is one configuration: the one our use case needs (no B-frames, no
 lookahead, one thread, CBR with a 1 s buffer). Those projects are general-purpose and are usually run with more
 threads, lookahead or B-frames, where they will do better. openh264 is charted with CAVLC (Constrained Baseline)
