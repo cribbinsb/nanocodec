@@ -99,13 +99,14 @@ export class Panel {
     this.codec = $('.codec-picker'); this.codec.value = codec;
     this.advanced = new Advanced(letter, codec, changed, general);
     $('.picture-options').after(this.advanced.element);
+    $('.target-option').after(this.advanced.frameDelayControl);
     // How the encoder's packets reach the decoder: directly, or over RTP (link-panel.js).
     this.link = new LinkControls(letter, changed, this.advanced.temporalLayersControl);
     this.advanced.element.before(this.link.element);
     this.link.modeChanged = () => this.updateLink();
     this.monitor = new LinkMonitor();
     $('.metrics').after(this.monitor.element);
-    for (const control of [this.advanced.layers, this.advanced.secondRef, this.advanced.oneFrameDelayToggle, this.link.ltr, this.link.refresh]) control.addEventListener('change', () => this.updateLink());
+    for (const control of [this.advanced.layers, this.advanced.secondRef, this.advanced.frameDelay, this.link.ltr, this.link.refresh]) control.addEventListener('change', () => this.updateLink());
     this.effective = document.createElement('p'); this.effective.className = 'effective';
     this.advanced.element.append(this.effective);
     this.stillCamera = $('.still-camera');
@@ -383,6 +384,8 @@ export class Panel {
     if (link.codec in CODECS && this.codec.value !== link.codec) { this.codec.value = link.codec; this.updateCodec(); }
     this.spatialLayers.value = '1'; this.updateChoices();
     this.advanced.useOneFrameDelay(Boolean(link.oneFrameDelay)); this.updateChoices();
+    // The source's own key interval again (setSourceKind), not one kept from a matched stream: two linked views code keys alike.
+    this.gopSet = false;
     const preset = this.preset.querySelector(`option[value="${link.preset}"]`);
     if (preset && !preset.disabled) { this.preset.value = link.preset; this.updateChoices(); }
     this.updateCompareLink();

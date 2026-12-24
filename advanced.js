@@ -1,7 +1,8 @@
 // A live panel's collapsed "Advanced" section: the panel's general encoder
 // settings (rate control, peak rate, buffer, key interval, still-camera noise
 // handling; panel.js owns them), then curated toggles for what the selected
-// codec supports (film grain, persistence AQ, temporal layers, second reference)
+// codec supports (film grain, persistence AQ, temporal layers, second reference; the frame
+// delay, which the panel shows among its main settings)
 // and a free-form `name=value` editor checked against the engine's parameter
 // registry (options.js). Its settings apply over the panel's preset.
 import { ONE_FRAME_DELAY, loadOptions, PERSISTENCE_AQ, PRESET_LAYERS, SECOND_REFERENCE, layerRequest, settingLines } from './options.js';
@@ -12,8 +13,8 @@ const TIPS = {
   blockQp: 'Persistence AQ (persist.strength=2): finer block quantizers where past frames predict a block well, coarser where nothing does. Off by default: it lost on BD-rate overall. The reuse term (persist.reuse: still blocks refined to the quality their reuse warrants) is off too since 2026-12-11.',
   temporalLayers: 'Temporal layers (layers.count, fixed with layers.adaptive=0): a hierarchical-P structure whose upper layers a receiver may drop. Costs some compression; not with the second reference. "Preset\'s own" keeps the preset\'s structure, which may layer adaptively (H.264; AV1 and AV2 fast rungs).',
   secondReference: 'Second reference (refs.second=1): inter blocks may also predict from the last high-quality frame, at a second mode decision per block. Not with temporal layers.',
-  oneFrameDelay: 'One frame of delay (structure.delay_frames=1): the encoder may wait for the next frame before it codes this one. That lets it use B frames, pictures predicted from the one after them as well as the ones before; today it does so for all but repeated frames and around key frames. Usually fewer bits at the same quality, but fast or shaking scenes can get worse. Every view is shown one frame later (33 ms at 30 fps).',
-  layersOneFrameDelay: 'With one frame of delay the encoder chooses the order of its pictures itself, so no layer count can be fixed: turn the delay off first (Advanced)',
+  oneFrameDelay: 'One frame of delay (structure.delay_frames=1): the encoder may wait for the next frame before it codes this one. That lets it use B frames, pictures predicted from the one after them as well as the ones before; it chooses by itself, from the recent pictures, when to use them. Usually fewer bits at the same quality, but some fast scenes get worse. Every view is shown one frame later (33 ms at 30 fps).',
+  layersOneFrameDelay: 'With one frame of delay the encoder chooses the order of its pictures itself, so no layer count can be fixed: set Frame delay to None first',
 };
 
 export class Advanced {
@@ -29,7 +30,7 @@ export class Advanced {
         <label class="toggle" data-option="blockQp" title="${escapeHtml(TIPS.blockQp)}"><input class="persist-aq" type="checkbox">Persistence AQ</label>
         <label class="compact-control" data-option="temporalLayers" title="${escapeHtml(TIPS.temporalLayers)}">Temporal layers<select class="layers"><option value="preset" selected>Preset's own</option><option value="1">1 · flat</option><option value="2">2 · L1T2</option><option value="3">3 · L1T3</option></select></label>
         <label class="toggle" data-option="secondReference" title="${escapeHtml(TIPS.secondReference)}"><input class="second-ref" type="checkbox">Second reference</label>
-        <label class="toggle" data-option="oneFrameDelay" title="${escapeHtml(TIPS.oneFrameDelay)}"><input class="one-frame-delay" type="checkbox">One frame of delay</label>
+        <label class="compact-control live-only" data-option="oneFrameDelay" title="${escapeHtml(TIPS.oneFrameDelay)}">Frame delay<select class="one-frame-delay"><option value="0" selected>None</option><option value="1">1 frame · B frames</option></select></label>
       </div>
       <label class="param-label" for="params-${letter}">Parameter overrides <small>name=value per line, over the preset</small></label>
       <div class="param-find"><input class="param-search" list="param-names-${letter}" placeholder="Find a parameter…" aria-label="Find a parameter"><button type="button" class="param-add" disabled>Add</button></div>
@@ -39,12 +40,12 @@ export class Advanced {
       <ul class="param-errors" aria-live="polite"></ul>`;
     this.element.querySelector('summary').after(general);
     const $ = selector => this.element.querySelector(selector);
-    this.filmGrain = $('.film-grain'); this.persist = $('.persist-aq'); this.layers = $('.layers'); this.secondRef = $('.second-ref'); this.oneFrameDelayToggle = $('.one-frame-delay');
+    this.filmGrain = $('.film-grain'); this.persist = $('.persist-aq'); this.layers = $('.layers'); this.secondRef = $('.second-ref'); this.frameDelay = $('.one-frame-delay');
     this.search = $('.param-search'); this.addButton = $('.param-add'); this.names = $('datalist'); this.doc = $('.param-doc');
     this.text = $('.param-text'); this.errors = $('.param-errors');
     this.element.addEventListener('toggle', () => { if (this.element.open) this.load(); });
     this.syncToggles();
-    for (const control of [this.filmGrain, this.persist, this.layers, this.secondRef, this.oneFrameDelayToggle]) control.addEventListener('change', () => { this.syncToggles(); changed(); });
+    for (const control of [this.filmGrain, this.persist, this.layers, this.secondRef, this.frameDelay]) control.addEventListener('change', () => { this.syncToggles(); changed(); });
     this.search.addEventListener('input', () => this.describe());
     this.addButton.addEventListener('click', () => this.addSearched());
     this.text.addEventListener('change', () => { if (this.check()) changed(); });
@@ -75,6 +76,8 @@ export class Advanced {
   }
   /** The temporal-layer control (the panel shows it with the link's resilience options, link-panel.js). */
   get temporalLayersControl() { return this.element.querySelector('[data-option="temporalLayers"]'); }
+  /** The frame-delay control (the panel shows it among its main settings). */
+  get frameDelayControl() { return this.element.querySelector('[data-option="oneFrameDelay"]'); }
   /**
    * The temporal layer count the toggles fix (1 where the codec offers none or the preset's own
    * structure applies: the link treats that stream as one layer, as before 2026-12-05).
@@ -89,10 +92,10 @@ export class Advanced {
   /** Whether the second reference is asked for. */
   get secondReference() { return Boolean(this.supported?.secondReference && this.secondRef.checked); }
   /** Whether a frame of delay is asked for (offered, as layers are, before the codec's options have loaded). */
-  get oneFrameDelay() { return (this.supported === null || Boolean(this.supported.oneFrameDelay)) && this.oneFrameDelayToggle.checked; }
+  get oneFrameDelay() { return (this.supported === null || Boolean(this.supported.oneFrameDelay)) && this.frameDelay.value === '1'; }
   /** Turn the frame of delay on or off (a demo link). */
   useOneFrameDelay(on) {
-    this.oneFrameDelayToggle.checked = on;
+    this.frameDelay.value = on ? '1' : '0';
     this.syncToggles();
   }
   /**

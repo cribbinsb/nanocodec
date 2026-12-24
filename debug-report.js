@@ -115,7 +115,7 @@ export function formatReport(report) {
   const { build, page, source, state } = report;
   const lines = [
     '# nanocodec debug report', '',
-    `Schema \`${report.schema}\` · ${page.time} · demo commit \`${build.commit}\`${build.dirty ? ' (local changes)' : ''}`, '',
+    `Schema \`${report.schema}\` · ${page.time} · nanocodec ${build.version ?? 'unknown'} · demo commit \`${build.commit}\`${build.dirty ? ' (local changes)' : ''}`, '',
     'Reproduce: `python3 tools/web/replay-debug-report.py <this file>`', '',
     '## Build and browser', '',
     `- Page: ${page.url}`, `- Browser: ${page.userAgent}`, `- Logical processors: ${page.hardwareConcurrency}`,

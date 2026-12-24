@@ -214,10 +214,9 @@ are needed: each worker has its own ordinary WASM memory.
     (`persist.reuse`) is on by default.
   - **Temporal layers** 1–3 (`layers.count`) and **Second reference**
     (`refs.second=1`, H.264, AV1 and VP9; not with layers).
-  - **One frame of delay** (`structure.delay_frames=1`, every codec, off by default): the encoder may wait for
-    the next frame before it codes this one, which lets it use B frames. How it uses the delay is its own choice: today B
-    frames for all but repeated frames and around key frames. Usually fewer bits at the same quality; fast or shaking
-    scenes can get worse. Every view of the comparison is shown one frame later (33 ms at 30 fps), so the views stay on the
+  - **Frame delay** (among the view's main settings; `structure.delay_frames=1`, every codec, off by default): the encoder may wait for
+    the next frame before it codes this one, which lets it use B frames. It chooses by itself, from the recent pictures,
+    when to use them. Usually fewer bits at the same quality; some fast scenes get worse. Every view of the comparison is shown one frame later (33 ms at 30 fps), so the views stay on the
     same source picture (over a network, once the slowest packet has had time to arrive). Not combined with a
     fixed temporal layer count: that control says so while it is.
   - **Parameter overrides:** free-form `name=value` lines (the CLI's parameter-file
@@ -253,8 +252,8 @@ are needed: each worker has its own ordinary WASM memory.
   version choice; its "pin" kept the magnified region fixed while the pointer moved,
   which the zoom does by itself.)
 - **Showcases (`showcases.js`):** beside the title, one click sets up both views (and
-  analysis) for one thing the demo does: x264 against nanocodec, packet loss with
-  long-term-reference repair, AV1 spatial SVC, and the block and PSNR maps.
+  analysis) for one thing the demo does: x264 against nanocodec, AV1 with and
+  without a frame of delay, packet loss with long-term-reference repair, AV1 spatial SVC, and the block and PSNR maps.
 - **Comparing in one place (`mirror.js`, `deltas.js`):** hold 1 and both views show
   A, hold 2 and both show B (a quick tap keeps it until the next tap): flick to see
   what changes. Under B's metrics, how B compares with A ("vs A: −12 %", "1.4×

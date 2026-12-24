@@ -5,7 +5,7 @@
 // Demo:    ?codec=av1&preset=fast&size=1280x720&fps=30&kbps=600[&stream=ID][&clip=ID][&delay=1]
 //          view B runs live nanocodec at these settings; view A shows pre-encoded
 //          stream ID (a reference encoder's point), or else the original source.
-//          delay=1 gives B one frame of delay (Advanced); without it there is none.
+//          delay=1 gives B one frame of delay; without it there is none.
 //          ?scene=ID (alone or with the above): the source is test scene ID (scene.js).
 // Results: ?codec=av1&preset=fast   the overview filtered to that codec and preset,
 //          with that preset's point selected.
