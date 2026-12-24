@@ -12,7 +12,7 @@ let loading = null;
 
 /**
  * The codec module's option queries, once it has loaded (later calls resolve at once):
- * - `codecOptions(codec)`: `{ filmGrain, blockQp, temporalLayers, secondReference }`;
+ * - `codecOptions(codec)`: `{ filmGrain, blockQp, temporalLayers, secondReference, oneFrameDelay, ... }`;
  * - `parameterRegistry(codec)`: `[{ name, default, min, max, doc }]`, defaults being the codec's;
  * - `checkParameters(codec, text)`: the bad lines of `name=value` text, `[{ line, message }]`.
  * They are synchronous, so a codec change can re-check the settings before the restart reads them.
@@ -41,6 +41,14 @@ export function loadOptions() {
 // Persistence AQ: the probed setting of docs/handoff/block-aq.md (persist 2 + still 3).
 export const PERSISTENCE_AQ = ['persist.strength=2'];
 export const SECOND_REFERENCE = ['refs.second=1'];
+/** One frame of delay: every picture may leave one frame after its own (nc-encoder `delay.rs`). */
+const DELAY_FRAMES = 'structure.delay_frames';
+export const ONE_FRAME_DELAY = [`${DELAY_FRAMES}=1`];
+/** Whether an encoder with these override lines has a frame of delay (the last line that says so wins). */
+export function delaysOutput(overrides = '') {
+  const last = settingLines(overrides ?? '').map(line => line.split('=')).findLast(([name]) => name === DELAY_FRAMES);
+  return Boolean(last) && +last[1] >= 0.5;
+}
 /** The layer choice that keeps the preset's own temporal structure (possibly adaptive layers). */
 export const PRESET_LAYERS = 'preset';
 /**

@@ -124,7 +124,7 @@
     {"flag": "--developer", "value": "", "help": "Print the developer options instead: research and oracle options of the project's own tools."}]}]}
  ],
  "presets": {
-  "h264": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
+  "h264": ["veryfast", "faster", "fast", "medium", "slow"],
   "hevc": ["faster", "fast", "medium", "slow", "slower", "veryslow"],
   "vvc": ["faster", "fast", "medium", "slow", "slower", "veryslow"],
   "av1": ["veryfast", "faster", "fast", "medium", "slow", "slower"],

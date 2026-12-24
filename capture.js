@@ -206,6 +206,10 @@ export class FrameSource {
     await reached;
     return this.candidate?.tick ?? ticksOfFrame(this.presented.frame, this.fps)[0] + this.loopStart(this.presented.loop);
   }
+  /** Whether `tick` is past the end of a video that does not loop. */
+  ended(tick) {
+    return this.timed && !Number.isFinite(this.loopLength) && (frameAtTick(tick, this.fps) + FRAME_MIDPOINT) / this.fps >= this.video.duration;
+  }
   /** Stage the seeked-to frame if a step still waits for it (see advanceTo). */
   stageSeeked(target) {
     if (this.waiting?.target !== target) return;

@@ -24,7 +24,7 @@ self.onmessage = async ({ data: message }) => {
     await ready;
     const start = performance.now();
     const value = module.ms_ssim_luma(new Uint8Array(message.reference), new Uint8Array(message.distorted), message.width, message.height) ?? null;
-    self.postMessage({ type: 'scored', tick: message.tick, value, ms: performance.now() - start,
+    self.postMessage({ type: 'scored', tick: message.tick, pictureTick: message.pictureTick, value, ms: performance.now() - start,
       reference: message.reference, distorted: message.distorted }, [message.reference, message.distorted]);
   } catch (error) {
     self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });

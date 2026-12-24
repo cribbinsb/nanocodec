@@ -37,6 +37,8 @@ const TIPS = {
   refresh: 'Intra refresh: a column of intra blocks sweeps the picture every second, so there are no large key frames. Our decoders refuse a frame whose reference was lost, so after a loss the repair still comes from the long-term reference or a key frame (docs/FAQ.md).',
   refreshUnsupported: 'Refused for this codec: VP9\'s backward-adapted probabilities and previous-frame motion vectors, and AV2\'s primary_ref_frame, carry state a lost frame changes, so a sweep does not recover a standard decoder (docs/FAQ.md)',
   refreshSpatial: 'Intra refresh is not combined with spatial layers (docs/FAQ.md)',
+  ltrRefresh: 'This codec codes no long-term references with intra refresh: turn intra refresh off first',
+  refreshLtr: 'This codec codes no intra refresh with long-term references: turn the long-term reference off first. A loss is then repaired by a key frame on request.',
   refreshSecondRef: 'Intra refresh is not combined with the second reference (Advanced)',
   keyRequests: 'Key frame on request: when the receiver cannot decode (a loss with no long-term reference to repair from), it asks the encoder for a key frame (a PLI), repeated every round trip while the picture stays frozen. Off: the picture stays frozen until the next periodic key frame.',
   lossAwareRc: 'Loss-aware CBR (rate.loss_aware=1, CBR only; off by default): the encoder estimates packet loss from the receiver\'s feedback (and, over the lossy network, takes its loss setting as a hint, live), caps key and large inter frames so they are likely to arrive whole, shrinks key frames further after each lost key, and spends the bits a capped key saved on the frames after it (crates/nc-encoder/src/loss_rate.rs).',
@@ -139,7 +141,7 @@ export class LinkControls {
   }
   /**
    * The view now codes `codec` with `spatialLayers` spatial layers, `temporalLayers`
-   * temporal layers and the second reference on or off: offer what applies, with the
+   * temporal layers, and the second reference on or off: offer what applies, with the
    * reason on what does not. Loads the codec module's options once.
    */
   async update(codec, { spatialLayers, temporalLayers, secondReference }) {
@@ -155,10 +157,12 @@ export class LinkControls {
       button.title = rtpOff ?? TIPS[button.dataset.link];
     }
     if (rtpOff && this.mode !== LINK_MODES.bitstream) { this.setMode(LINK_MODES.bitstream); this.changed(); }
-    const ltrWhy = !s.longTermReference ? 'This codec has no long-term references' : spatialLayers > 1 ? TIPS.ltrSpatial : null;
+    // Where the two exclude each other the long-term reference, on by default, stays when both are on (a change of codec).
+    const eitherOr = s.longTermReference && s.intraRefresh && !s.intraRefreshWithLongTermReference;
+    const ltrWhy = !s.longTermReference ? 'This codec has no long-term references' : spatialLayers > 1 ? TIPS.ltrSpatial : eitherOr && this.refresh.checked && !this.ltr.checked ? TIPS.ltrRefresh : null;
     offer(this.element.querySelector('.ltr-option'), this.ltr, !ltrWhy, TIPS.ltr, ltrWhy);
     if (!ltrWhy && this.ltrWanted !== undefined) this.ltr.checked = this.ltrWanted;
-    const refreshWhy = !s.intraRefresh ? TIPS.refreshUnsupported : spatialLayers > 1 ? TIPS.refreshSpatial : secondReference ? TIPS.refreshSecondRef : null;
+    const refreshWhy = !s.intraRefresh ? TIPS.refreshUnsupported : spatialLayers > 1 ? TIPS.refreshSpatial : secondReference ? TIPS.refreshSecondRef : eitherOr && this.ltr.checked ? TIPS.refreshLtr : null;
     offer(this.element.querySelector('.refresh-option'), this.refresh, !refreshWhy, TIPS.refresh, refreshWhy);
     offer(this.element.querySelector('.loss-aware-option'), this.lossAware, spatialLayers <= 1, TIPS.lossAwareRc, TIPS.lossAwareSpatial);
     const fill = (select, count, name) => {

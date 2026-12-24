@@ -4,14 +4,16 @@
 // codec supports (film grain, persistence AQ, temporal layers, second reference)
 // and a free-form `name=value` editor checked against the engine's parameter
 // registry (options.js). Its settings apply over the panel's preset.
-import { loadOptions, PERSISTENCE_AQ, PRESET_LAYERS, SECOND_REFERENCE, layerRequest, settingLines } from './options.js';
-import { escapeHtml } from './html.js';
+import { ONE_FRAME_DELAY, loadOptions, PERSISTENCE_AQ, PRESET_LAYERS, SECOND_REFERENCE, layerRequest, settingLines } from './options.js';
+import { escapeHtml, inapplicable } from './html.js';
 
 const TIPS = {
   filmGrain: 'Experimental AV1 film grain synthesis: the encoder measures the texture that coding smoothed away and signals grain parameters; the decoder re-synthesizes the grain on its output. The WASM decoder\'s grain synthesis is still slow scalar code (no SIMD yet), so decode time rises, roughly doubling on textured clips. PSNR is measured on the grained output and drops by construction. Clean content is gated off and gets no grain.',
   blockQp: 'Persistence AQ (persist.strength=2): finer block quantizers where past frames predict a block well, coarser where nothing does. Off by default: it lost on BD-rate overall. The reuse term (persist.reuse: still blocks refined to the quality their reuse warrants) is off too since 2026-12-11.',
   temporalLayers: 'Temporal layers (layers.count, fixed with layers.adaptive=0): a hierarchical-P structure whose upper layers a receiver may drop. Costs some compression; not with the second reference. "Preset\'s own" keeps the preset\'s structure, which may layer adaptively (H.264; AV1 and AV2 fast rungs).',
   secondReference: 'Second reference (refs.second=1): inter blocks may also predict from the last high-quality frame, at a second mode decision per block. Not with temporal layers.',
+  oneFrameDelay: 'One frame of delay (structure.delay_frames=1): the encoder may wait for the next frame before it codes this one. That lets it use B frames, pictures predicted from the one after them as well as the ones before; today it does so for all but repeated frames and around key frames. Usually fewer bits at the same quality, but fast or shaking scenes can get worse. Every view is shown one frame later (33 ms at 30 fps).',
+  layersOneFrameDelay: 'With one frame of delay the encoder chooses the order of its pictures itself, so no layer count can be fixed: turn the delay off first (Advanced)',
 };
 
 export class Advanced {
@@ -27,6 +29,7 @@ export class Advanced {
         <label class="toggle" data-option="blockQp" title="${escapeHtml(TIPS.blockQp)}"><input class="persist-aq" type="checkbox">Persistence AQ</label>
         <label class="compact-control" data-option="temporalLayers" title="${escapeHtml(TIPS.temporalLayers)}">Temporal layers<select class="layers"><option value="preset" selected>Preset's own</option><option value="1">1 · flat</option><option value="2">2 · L1T2</option><option value="3">3 · L1T3</option></select></label>
         <label class="toggle" data-option="secondReference" title="${escapeHtml(TIPS.secondReference)}"><input class="second-ref" type="checkbox">Second reference</label>
+        <label class="toggle" data-option="oneFrameDelay" title="${escapeHtml(TIPS.oneFrameDelay)}"><input class="one-frame-delay" type="checkbox">One frame of delay</label>
       </div>
       <label class="param-label" for="params-${letter}">Parameter overrides <small>name=value per line, over the preset</small></label>
       <div class="param-find"><input class="param-search" list="param-names-${letter}" placeholder="Find a parameter…" aria-label="Find a parameter"><button type="button" class="param-add" disabled>Add</button></div>
@@ -36,11 +39,12 @@ export class Advanced {
       <ul class="param-errors" aria-live="polite"></ul>`;
     this.element.querySelector('summary').after(general);
     const $ = selector => this.element.querySelector(selector);
-    this.filmGrain = $('.film-grain'); this.persist = $('.persist-aq'); this.layers = $('.layers'); this.secondRef = $('.second-ref');
+    this.filmGrain = $('.film-grain'); this.persist = $('.persist-aq'); this.layers = $('.layers'); this.secondRef = $('.second-ref'); this.oneFrameDelayToggle = $('.one-frame-delay');
     this.search = $('.param-search'); this.addButton = $('.param-add'); this.names = $('datalist'); this.doc = $('.param-doc');
     this.text = $('.param-text'); this.errors = $('.param-errors');
     this.element.addEventListener('toggle', () => { if (this.element.open) this.load(); });
-    for (const control of [this.filmGrain, this.persist, this.layers, this.secondRef]) control.addEventListener('change', () => { this.syncToggles(); changed(); });
+    this.syncToggles();
+    for (const control of [this.filmGrain, this.persist, this.layers, this.secondRef, this.oneFrameDelayToggle]) control.addEventListener('change', () => { this.syncToggles(); changed(); });
     this.search.addEventListener('input', () => this.describe());
     this.addButton.addEventListener('click', () => this.addSearched());
     this.text.addEventListener('change', () => { if (this.check()) changed(); });
@@ -84,8 +88,23 @@ export class Advanced {
   get offersLayers() { return this.supported === null || Boolean(this.supported.temporalLayers); }
   /** Whether the second reference is asked for. */
   get secondReference() { return Boolean(this.supported?.secondReference && this.secondRef.checked); }
-  /** The engine refuses the second reference with temporal layers. */
+  /** Whether a frame of delay is asked for (offered, as layers are, before the codec's options have loaded). */
+  get oneFrameDelay() { return (this.supported === null || Boolean(this.supported.oneFrameDelay)) && this.oneFrameDelayToggle.checked; }
+  /** Turn the frame of delay on or off (a demo link). */
+  useOneFrameDelay(on) {
+    this.oneFrameDelayToggle.checked = on;
+    this.syncToggles();
+  }
+  /**
+   * The engine refuses the second reference with temporal layers. A fixed temporal layer
+   * count would have it code every picture in order, whatever the delay.
+   */
   syncToggles() {
+    if (this.oneFrameDelay) this.layers.value = PRESET_LAYERS;
+    // The control may stand among the link's options (temporalLayersControl), with their tooltip.
+    const layersBox = this.layers.closest('label');
+    this.layersTip ??= layersBox.title;
+    inapplicable(layersBox, [this.layers], this.oneFrameDelay, TIPS.layersOneFrameDelay, this.layersTip);
     const layered = +this.layers.value > 1;
     this.secondRef.disabled = layered;
     if (layered) this.secondRef.checked = false;
@@ -123,6 +142,7 @@ export class Advanced {
     const lines = [
       ...(offered.blockQp && this.persist.checked ? PERSISTENCE_AQ : []),
       ...(offered.secondReference && this.secondRef.checked ? SECOND_REFERENCE : []),
+      ...(this.oneFrameDelay ? ONE_FRAME_DELAY : []),
       ...settingLines(this.applied),
     ];
     return { filmGrain: !!offered.filmGrain && this.filmGrain.checked, overrides: lines.join('\n'),

@@ -383,8 +383,9 @@ export class BrowserDecoder {
      * Show the next picture the decoder has output but not shown yet
      * (H.264, HEVC and VVC show in output order, so one packet of a
      * stream that reorders can output several pictures, and
-     * [`Self::finish`] outputs the last ones); `false` when there is none,
-     * as for the other codecs, which show one picture per packet.
+     * [`Self::finish`] outputs the last ones, and an AV2 packet can show a
+     * picture twice); `false` when there is none, as for AV1 and VP9, which
+     * show one picture per packet.
      * # Errors
      * A deep picture without an even 4:2:0 window.
      * @returns {boolean}
@@ -837,6 +838,68 @@ export class BrowserDecoder {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
+    /**
+     * The pictures up to label `due` are due: if the decoder still holds one, for
+     * a picture before it that never came, it has waited long enough.
+     * # Errors
+     * As [`Self::finish`].
+     * @param {number} due
+     */
+    release_due(due) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.browserdecoder_release_due(retptr, this.__wbg_ptr, due);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The label of the picture [`Self::show_due`] put on display (-1 before any).
+     * @returns {number}
+     */
+    get shown_label() {
+        const ret = wasm.browserdecoder_shown_label(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Decode one packet of a stream with a frame of delay, which shows the
+     * picture `label` names (its source tick: labels order the pictures).
+     * [`Self::show_due`] puts it on display when its time comes.
+     * # Errors
+     * As [`Self::decode`].
+     * @param {Uint8Array} packet
+     * @param {number} label
+     */
+    decode_delayed(packet, label) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passArray8ToWasm0(packet, wasm.__wbindgen_export);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.browserdecoder_decode_delayed(retptr, this.__wbg_ptr, ptr0, len0, label);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Put the newest decoded picture labelled `due` or earlier on display;
+     * `false` when there is no new one: the display keeps its picture.
+     * @param {number} due
+     * @returns {boolean}
+     */
+    show_due(due) {
+        const ret = wasm.browserdecoder_show_due(this.__wbg_ptr, due);
+        return ret !== 0;
+    }
 }
 if (Symbol.dispose) BrowserDecoder.prototype[Symbol.dispose] = BrowserDecoder.prototype.free;
 
@@ -879,6 +942,79 @@ export class BrowserEncoder {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * The bytes that code the current picture. With a frame of delay AV1 and
+     * VP9 send a picture shown second in the packet of the one before it, so
+     * this can differ from the packet's size; over a stream the two sums agree.
+     * @returns {number}
+     */
+    get coded_bytes() {
+        const ret = wasm.browserencoder_coded_bytes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Which source frame the current picture shows: its place, from 0, among
+     * all given.
+     * @returns {number}
+     */
+    get input_index() {
+        const ret = wasm.browserencoder_input_index(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * The current picture's packet, handed over: empty when its input coded
+     * nothing ([`BrowserEncoder::repeat`]).
+     * @returns {Uint8Array}
+     */
+    take_packet() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.browserencoder_take_packet(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Hand over the next source frame of any stream, captured at
+     * `timestamp_us` if given (as [`BrowserEncoder::encode_at`]).
+     * [`BrowserEncoder::next_picture`] then has what is to be sent: one
+     * picture, or with a frame of delay none, one or two, each at most one
+     * input after its own.
+     * # Errors
+     * Rejects a frame of another size or colour than the configuration's.
+     * @param {SourceFrame} source
+     * @param {number | null} [timestamp_us]
+     */
+    encode_input(source, timestamp_us) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            _assertClass(source, SourceFrame);
+            wasm.browserencoder_encode_input(retptr, this.__wbg_ptr, source.__wbg_ptr, !isLikeNone(timestamp_us), isLikeNone(timestamp_us) ? 0 : timestamp_us);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Go on to the next picture to send, in the order a receiver takes them,
+     * which [`BrowserEncoder::take_packet`], [`BrowserEncoder::input_index`],
+     * [`BrowserEncoder::key`] and the other getters then describe; `false`
+     * when there is none.
+     * @returns {boolean}
+     */
+    next_picture() {
+        const ret = wasm.browserencoder_next_picture(this.__wbg_ptr);
+        return ret !== 0;
     }
     /**
      * Temporal layer (`0..=2`) of the last encoded packet (`0` on flat streams).
@@ -1013,8 +1149,8 @@ export class BrowserEncoder {
     /**
      * Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
      * `preset_name` is a rung of the speed ladder: "medium" (the codec's
-     * Default), "slow", "slower", "fast", "faster" (every codec), "veryslow"
-     * (HEVC and VVC) or "veryfast" (H.264, AV1 and VP9) ([`nc_encoder::speeds`]
+     * Default), "slow", "fast", "faster" (every codec), "slower" (every codec
+     * but H.264), "veryslow" (HEVC and VVC) or "veryfast" (H.264, AV1 and VP9) ([`nc_encoder::speeds`]
      * lists a codec's rungs); `spatial_layers` (optional, default 1) picks the
      * rung's file for two or three spatial layers (AV1 and VP9, at "medium"
      * and "fast");
@@ -1103,7 +1239,9 @@ export class BrowserEncoder {
      * Encode one source frame as an access unit / AV1 temporal unit:
      * empty when the input repeated the picture ([`BrowserEncoder::repeat`]).
      * # Errors
-     * Rejects a frame of another size or colour than the configuration's.
+     * Rejects a frame of another size or colour than the configuration's, and
+     * a stream with a frame of delay (`structure.delay_frames`), whose inputs
+     * give no packet or two ([`BrowserEncoder::encode_input`]).
      * @param {SourceFrame} source
      * @returns {Uint8Array}
      */
@@ -1127,6 +1265,13 @@ export class BrowserEncoder {
         }
     }
     /**
+     * The end of the stream: with a frame of delay
+     * [`BrowserEncoder::next_picture`] then has the last input's picture too.
+     */
+    finish() {
+        wasm.browserencoder_finish(this.__wbg_ptr);
+    }
+    /**
      * Whether the last input coded nothing (its packet is empty): it
      * repeated the picture (frame hold) or rate control dropped it. Send
      * nothing; the decoder keeps showing its last frame, which is the
@@ -1135,6 +1280,15 @@ export class BrowserEncoder {
      */
     get repeat() {
         const ret = wasm.browserencoder_repeat(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * Whether pictures leave one input after their own
+     * (`structure.delay_frames`): [`BrowserEncoder::encode_input`].
+     * @returns {boolean}
+     */
+    get delayed() {
+        const ret = wasm.browserencoder_delayed(this.__wbg_ptr);
         return ret !== 0;
     }
     /**

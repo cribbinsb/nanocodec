@@ -45,7 +45,7 @@ import { FrameSource } from './capture.js';
 import { ViewSources } from './exact-source.js';
 import { CLIPS, CLIP_GROUPS, DEFAULT_CLIP, clipById, clipUrl } from './clips.js';
 import { DEFAULT_SCENE, SCENES, sceneById } from './scene.js';
-import { SOURCE_FPS, commonStep, commonTickFrom, tickMs } from './timeline.js';
+import { SOURCE_FPS, commonStep, commonTickFrom, tickAt, tickMs } from './timeline.js';
 import { JUMP_FRAMES, SHORTCUTS, shortcutFor, shortcutHelp } from './shortcuts.js';
 import { matchingSettings } from './view-settings.js';
 import { parseDemoQuery, parseSceneQuery } from './deep-link.js';
@@ -180,8 +180,8 @@ async function downloadReport(includeStreams) {
       module: BUILD.name },
     page: { url: location.href, time: new Date().toISOString(), userAgent: navigator.userAgent, hardwareConcurrency: navigator.hardwareConcurrency },
     source: await sourceState(loopLength),
-    state: { playback: paused ? 'paused' : running ? 'playing' : preparing ? 'starting' : 'stopped', tick: lastTick,
-      clipSeconds: clipSeconds(lastTick, loopLength), loop: Number.isFinite(loopLength) ? Math.floor(lastTick / loopLength) : 0,
+    state: { playback: paused ? 'paused' : running ? 'playing' : preparing ? 'starting' : 'stopped', tick: shownTick(),
+      clipSeconds: clipSeconds(shownTick(), loopLength), loop: Number.isFinite(loopLength) ? Math.floor(shownTick() / loopLength) : 0,
       session: text('#session-stats'), runtime: text('#runtime-label'), notice: notice.hidden ? null : notice.textContent,
       viewNote: $('#view-note').hidden ? null : text('#view-note'), pipeline: comparison && delivered ? pipelineState() : null,
       delivered, analysis: analysis.debugState(), layout: layout.value, zoom: zoom.debugState() },
@@ -228,11 +228,13 @@ function showPlayback() {
   const [label, pressed, runtime] = seekTo !== null ? ['Resume', true, 'Seeking…'] : paused ? ['Resume', true, 'Paused'] : ['Pause', false, 'Encoding + decoding live'];
   setPauseButton(label, pressed); $('#runtime-label').textContent = runtime;
 }
+/** The newest tick the views show, or will once the captures in flight are done: the last captured, or one frame of delay behind it (pipeline.js). */
+const shownTick = () => (comparison?.delayTicks ? comparison.showing?.tick ?? -1 : lastTick);
 /** The tick the comparison is held at, or heading for, while paused, stepping or seeking; null while it plays. */
 function heldTick() {
   if (pendingSeek !== null) return pendingSeek;
   if (seekTo !== null) return seekTo;
-  return paused || pausing ? Math.max(lastTick, 0) : null;
+  return paused || pausing ? Math.max(shownTick(), 0) : null;
 }
 /** The step of the ticks every view codes. */
 const commonTickStep = () => commonStep(panels.map(p => p.current.step));
@@ -296,6 +298,12 @@ async function resume() {
 /** Play on from the instant on screen, held since `heldAt` (performance.now()). */
 async function play(heldAt) {
   const token = generation;
+  // At a sampled file's end the video element would start again from the beginning.
+  if (sampledEnded()) {
+    paused = false; pauseButton.disabled = false; setStepDisabled(false); showPlayback();
+    sourceEnded();
+    return;
+  }
   try {
     if (!exact && kind !== 'scene') await video.play();
     if (token !== generation) return;
@@ -365,7 +373,7 @@ async function pump(token) {
   try {
     while (mayCapture() && !comparison.full) {
       const tick = nextCodedTick(lastTick);
-      if (exact.ended(tick)) { videoEnded(); return; }
+      if (exact.ended(tick)) { sourceEnded(); return; }
       const due = clockOrigin + tickMs(tick), now = performance.now();
       // A seek runs unpaced: it only has to reach its tick.
       if (due > now && seekTo === null) { timer = setTimeout(() => pump(token), due - now); return; }
@@ -411,13 +419,14 @@ function stepBy(frames) {
  */
 function seek(target) {
   target = Math.max(firstInstant(), target);
-  trace('seek', target, lastTick);
-  if (pendingSeek === null && target > lastTick) {
+  const shown = shownTick();
+  trace('seek', target, shown);
+  if (pendingSeek === null && target > shown) {
     seekTo = target;
     if (paused) { paused = false; showPlayback(); scheduleFrame(generation); }
     return;
   }
-  if (pendingSeek === null && paused && target === lastTick) return;
+  if (pendingSeek === null && paused && target === shown) return;
   pendingSeek = target;
   showPlayback(); $('#runtime-label').textContent = 'Seeking…';
   scheduleRestart('seek');
@@ -428,8 +437,14 @@ async function stepLive(target) {
   const token = generation;
   stepping = true; setStepDisabled(true);
   try {
-    const shown = await frames.advanceTo(target);
-    if (token === generation) capture(shown);
+    // With a frame of delay the target shows only once a later frame is captured too.
+    for (let before = -1; token === generation && shownTick() < target && lastTick > before;) {
+      before = lastTick;
+      const wanted = Math.max(target, lastTick + 1);
+      if (comparison.draining || frames.ended(wanted)) { seekTo = target; paused = false; showPlayback(); sourceEnded(); break; }
+      const next = await frames.advanceTo(wanted);
+      if (token === generation) capture(next);
+    }
   } catch (error) { if (token === generation) fail(error); }
   stepping = false;
   if (token === generation && paused && !switchWanted) setStepDisabled(false);
@@ -460,6 +475,24 @@ function fail(error) {
 /** The comparison has stopped by itself: the Pause button, as `label`, starts it again. */
 function showEnded(label) {
   ended = true; pauseButton.disabled = false; setPauseButton(label, false);
+}
+/** Whether a local file sampled as it plays has reached its end, or the comparison already has. */
+const sampledEnded = () => kind === 'file' && !exact && (comparison.draining || video.ended);
+/**
+ * A local file has no more pictures. Its last ones are still to be shown, those in flight, those a frame of
+ * delay holds back and those on their way over a link: the comparison ends once they are (it comes back here), or
+ * holds on the last capture if that is the one sought, or a pause waits.
+ */
+function sourceEnded() {
+  if (pausing || seekTo !== null) {
+    comparison.drain(seekTo ?? lastTick);
+    // A view failed on what was shown just now.
+    if (!running) return;
+    pauseIfReached();
+    if (paused) return;
+  }
+  comparison.drain();
+  if (running && comparison.idle) videoEnded();
 }
 /** A local file reached its end. */
 function videoEnded() {
@@ -584,7 +617,8 @@ async function prepareSource(token) {
   } else {
     if (!file) throw new Error('Choose a video file first.');
     loadVideo(file, fileUrl);
-    if (video.ended) video.currentTime = 0;
+    // Stepped to its end, the element itself has not ended.
+    if (video.ended || frames.ended(tickAt(video.currentTime * 1000) + 1)) video.currentTime = 0;
   }
   await metadata();
   if (token !== generation) return;
@@ -648,6 +682,8 @@ async function start() {
     });
     comparison = new Comparison(panels, {
       onFrame: (results, originals, tick) => finishFrame(token, results, originals, tick),
+      onLate: (i, result, original, tick) => { try { showResult(i, result, original, tick); } catch (error) { fail(error); } },
+      onDrained: () => scheduleFrame(token),
       onError: error => { if (token === generation) fail(error); },
     });
     await comparison.start();
@@ -677,7 +713,7 @@ function sendFrame(token) {
 function captureNext(token) {
   if (token !== generation || !running || paused || ((switchWanted || switchBusy) && !pausing)) return;
   if (kind !== 'scene' && video.readyState < 2) { nextDeadline = performance.now() + NOT_READY_RETRY_MS; scheduleFrame(token); return; }
-  if (kind === 'file' && video.ended) { videoEnded(); return; }
+  if (sampledEnded()) { sourceEnded(); return; }
   nextDeadline = Math.max(nextDeadline + 1000 / SOURCE_FPS, performance.now());
   const tick = frames.nextTick(lastTick);
   if (tick !== null) capture(tick);
@@ -706,19 +742,26 @@ function send(tick, shots, coding = comparison.coding(tick)) {
     pendingRateChange = false;
   }
   comparison.send(tick, shots, coding);
-  if ((pausing || (seekTo !== null && tick >= seekTo)) && coding.every(Boolean)) enterPause();
+  pauseIfReached();
+}
+/** Pause, if a pause or a seek waits for it, on an instant every view codes: the one they show with what has been captured. */
+function pauseIfReached() {
+  const { showing } = comparison;
+  if (showing?.coding.every(Boolean) && (pausing || (seekTo !== null && showing.tick >= seekTo))) enterPause();
+}
+/** Show view `i`'s decoded result on `tick`; one held back (start-up lookahead, or nothing received yet) is shown with the next. */
+function showResult(i, result, original, tick) {
+  const panel = panels[i];
+  if (result.held) { panel.heldBack(result); return; }
+  const replaced = panel.frame(result, original, tick);
+  if (replaced) comparison.recycle(i, replaced);
+  zoom.frameShown(panel);
 }
 /** Every view that codes `tick` decoded it: show them and update the session line. */
 function finishFrame(token, results, originals, tick) {
   try {
-    panels.forEach((panel, i) => {
-      // A held frame 0 (start-up lookahead) is shown with the next result; a view
-      // that does not code this tick keeps its picture.
-      if (!results[i] || results[i].held) return;
-      const replaced = panel.frame(results[i], originals[i], tick);
-      if (replaced) comparison.recycle(i, replaced);
-      zoom.frameShown(panel);
-    });
+    // A view that does not code this tick keeps its picture.
+    results.forEach((result, i) => { if (result) showResult(i, result, originals[i], tick); });
   }
   catch (error) { fail(error); return; }
   switchDecodersWhenIdle();

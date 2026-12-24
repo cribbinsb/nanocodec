@@ -50,8 +50,9 @@ export class BrowserDecoder {
    * Show the next picture the decoder has output but not shown yet
    * (H.264, HEVC and VVC show in output order, so one packet of a
    * stream that reorders can output several pictures, and
-   * [`Self::finish`] outputs the last ones); `false` when there is none,
-   * as for the other codecs, which show one picture per packet.
+   * [`Self::finish`] outputs the last ones, and an AV2 packet can show a
+   * picture twice); `false` when there is none, as for AV1 and VP9, which
+   * show one picture per packet.
    * # Errors
    * A deep picture without an even 4:2:0 window.
    */
@@ -184,6 +185,26 @@ export class BrowserDecoder {
    */
   error_map(): number;
   /**
+   * The pictures up to label `due` are due: if the decoder still holds one, for
+   * a picture before it that never came, it has waited long enough.
+   * # Errors
+   * As [`Self::finish`].
+   */
+  release_due(due: number): void;
+  /**
+   * Decode one packet of a stream with a frame of delay, which shows the
+   * picture `label` names (its source tick: labels order the pictures).
+   * [`Self::show_due`] puts it on display when its time comes.
+   * # Errors
+   * As [`Self::decode`].
+   */
+  decode_delayed(packet: Uint8Array, label: number): void;
+  /**
+   * Put the newest decoded picture labelled `due` or earlier on display;
+   * `false` when there is no new one: the display keeps its picture.
+   */
+  show_due(due: number): boolean;
+  /**
    * The `spatial_id` (`0..=3`) of the latest shown AV1 or VP9 frame (`0` on
    * single-layer streams and other codecs).
    */
@@ -241,6 +262,10 @@ export class BrowserDecoder {
    * Bit depth of the native luma samples, or zero before the first frame.
    */
   readonly bit_depth: number;
+  /**
+   * The label of the picture [`Self::show_due`] put on display (-1 before any).
+   */
+  readonly shown_label: number;
 }
 /**
  * One browser encoder. A separate decoder instance consumes only its packets.
@@ -255,6 +280,28 @@ export class BrowserEncoder {
    * Rejects a frame of another size or colour than the configuration's.
    */
   look_ahead(source: SourceFrame): void;
+  /**
+   * The current picture's packet, handed over: empty when its input coded
+   * nothing ([`BrowserEncoder::repeat`]).
+   */
+  take_packet(): Uint8Array;
+  /**
+   * Hand over the next source frame of any stream, captured at
+   * `timestamp_us` if given (as [`BrowserEncoder::encode_at`]).
+   * [`BrowserEncoder::next_picture`] then has what is to be sent: one
+   * picture, or with a frame of delay none, one or two, each at most one
+   * input after its own.
+   * # Errors
+   * Rejects a frame of another size or colour than the configuration's.
+   */
+  encode_input(source: SourceFrame, timestamp_us?: number | null): void;
+  /**
+   * Go on to the next picture to send, in the order a receiver takes them,
+   * which [`BrowserEncoder::take_packet`], [`BrowserEncoder::input_index`],
+   * [`BrowserEncoder::key`] and the other getters then describe; `false`
+   * when there is none.
+   */
+  next_picture(): boolean;
   /**
    * Request a keyframe on the next input, preserving rate-control history.
    */
@@ -297,8 +344,8 @@ export class BrowserEncoder {
   /**
    * Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
    * `preset_name` is a rung of the speed ladder: "medium" (the codec's
-   * Default), "slow", "slower", "fast", "faster" (every codec), "veryslow"
-   * (HEVC and VVC) or "veryfast" (H.264, AV1 and VP9) ([`nc_encoder::speeds`]
+   * Default), "slow", "fast", "faster" (every codec), "slower" (every codec
+   * but H.264), "veryslow" (HEVC and VVC) or "veryfast" (H.264, AV1 and VP9) ([`nc_encoder::speeds`]
    * lists a codec's rungs); `spatial_layers` (optional, default 1) picks the
    * rung's file for two or three spatial layers (AV1 and VP9, at "medium"
    * and "fast");
@@ -329,9 +376,16 @@ export class BrowserEncoder {
    * Encode one source frame as an access unit / AV1 temporal unit:
    * empty when the input repeated the picture ([`BrowserEncoder::repeat`]).
    * # Errors
-   * Rejects a frame of another size or colour than the configuration's.
+   * Rejects a frame of another size or colour than the configuration's, and
+   * a stream with a frame of delay (`structure.delay_frames`), whose inputs
+   * give no packet or two ([`BrowserEncoder::encode_input`]).
    */
   encode(source: SourceFrame): Uint8Array;
+  /**
+   * The end of the stream: with a frame of delay
+   * [`BrowserEncoder::next_picture`] then has the last input's picture too.
+   */
+  finish(): void;
   /**
    * [`BrowserEncoder::encode`] for a frame captured at `timestamp_us`
    * (microseconds, any origin): a live source whose frames may be skipped.
@@ -341,6 +395,17 @@ export class BrowserEncoder {
    * As [`BrowserEncoder::encode`].
    */
   encode_at(source: SourceFrame, timestamp_us: number): Uint8Array;
+  /**
+   * The bytes that code the current picture. With a frame of delay AV1 and
+   * VP9 send a picture shown second in the packet of the one before it, so
+   * this can differ from the packet's size; over a stream the two sums agree.
+   */
+  readonly coded_bytes: number;
+  /**
+   * Which source frame the current picture shows: its place, from 0, among
+   * all given.
+   */
+  readonly input_index: number;
   /**
    * Temporal layer (`0..=2`) of the last encoded packet (`0` on flat streams).
    */
@@ -375,6 +440,11 @@ export class BrowserEncoder {
    * picture for this input.
    */
   readonly repeat: boolean;
+  /**
+   * Whether pictures leave one input after their own
+   * (`structure.delay_frames`): [`BrowserEncoder::encode_input`].
+   */
+  readonly delayed: boolean;
   /**
    * Quantizer reported for the latest frame, in the codec's native scale.
    */
@@ -604,6 +674,7 @@ export interface InitOutput {
   readonly browserdecoder_bit_depth: (a: number) => number;
   readonly browserdecoder_chroma_bit_depth: (a: number) => number;
   readonly browserdecoder_decode: (a: number, b: number, c: number, d: number) => void;
+  readonly browserdecoder_decode_delayed: (a: number, b: number, c: number, d: number, e: number) => void;
   readonly browserdecoder_decode_frame: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
   readonly browserdecoder_decoded_i420: (a: number, b: number) => void;
   readonly browserdecoder_decoded_i420_u16: (a: number, b: number) => void;
@@ -618,11 +689,14 @@ export interface InitOutput {
   readonly browserdecoder_new: (a: number, b: number, c: number) => void;
   readonly browserdecoder_next_frame: (a: number, b: number) => void;
   readonly browserdecoder_psnr: (a: number, b: number, c: number, d: number) => void;
+  readonly browserdecoder_release_due: (a: number, b: number, c: number) => void;
   readonly browserdecoder_rgba_frame: (a: number, b: number, c: number, d: number) => void;
   readonly browserdecoder_scored_luma: (a: number, b: number) => void;
   readonly browserdecoder_set_analysis: (a: number, b: number) => number;
   readonly browserdecoder_set_operating_point: (a: number, b: number, c: number) => void;
   readonly browserdecoder_set_stream_size: (a: number, b: number, c: number) => void;
+  readonly browserdecoder_show_due: (a: number, b: number) => number;
+  readonly browserdecoder_shown_label: (a: number) => number;
   readonly browserdecoder_spatial_id: (a: number) => number;
   readonly browserdecoder_stream_height: (a: number) => number;
   readonly browserdecoder_stream_width: (a: number) => number;
@@ -630,19 +704,26 @@ export interface InitOutput {
   readonly browserencoder_acknowledge_frame: (a: number, b: number, c: number) => void;
   readonly browserencoder_buffer_fullness: (a: number) => number;
   readonly browserencoder_buffer_overflows: (a: number) => number;
+  readonly browserencoder_coded_bytes: (a: number) => number;
   readonly browserencoder_colour: (a: number, b: number) => void;
+  readonly browserencoder_delayed: (a: number) => number;
   readonly browserencoder_disable_rate_control: (a: number) => void;
   readonly browserencoder_encode: (a: number, b: number, c: number) => void;
   readonly browserencoder_encode_at: (a: number, b: number, c: number, d: number) => void;
+  readonly browserencoder_encode_input: (a: number, b: number, c: number, d: number, e: number) => void;
+  readonly browserencoder_finish: (a: number) => void;
+  readonly browserencoder_input_index: (a: number) => number;
   readonly browserencoder_key: (a: number) => number;
   readonly browserencoder_look_ahead: (a: number, b: number, c: number) => void;
   readonly browserencoder_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number) => void;
+  readonly browserencoder_next_picture: (a: number) => number;
   readonly browserencoder_quantizer: (a: number) => number;
   readonly browserencoder_repeat: (a: number) => number;
   readonly browserencoder_report_lost_frame: (a: number, b: number, c: number) => void;
   readonly browserencoder_request_keyframe: (a: number) => void;
   readonly browserencoder_set_packet_loss_rate: (a: number, b: number) => void;
   readonly browserencoder_set_rate_control: (a: number, b: number, c: number, d: number, e: number) => void;
+  readonly browserencoder_take_packet: (a: number, b: number) => void;
   readonly browserencoder_temporal_layer: (a: number) => number;
   readonly browserencoder_wants_look_ahead: (a: number) => number;
   readonly check_parameters: (a: number, b: number, c: number, d: number, e: number) => void;

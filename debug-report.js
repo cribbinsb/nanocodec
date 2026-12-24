@@ -15,6 +15,7 @@
 // asked (`includeStreams`), base64, so the default report stays small. An
 // Original view codes nothing: its frames are the source pictures it showed,
 // hashed, so the replay checks them against the regenerated source.
+import { sentStream } from './streams.js';
 import { frameAtTick, tickMs } from './timeline.js';
 
 /** The report's schema name and version: the replay tool refuses others. */
@@ -84,7 +85,7 @@ export async function buildReport(page, views, { includeStreams = false } = {}) 
 function streamSinceKey(log) {
   const lastKey = log.findLastIndex(frame => frame.key);
   if (lastKey < 0) return { complete: false, note: 'no key frame in the kept history' };
-  const units = log.slice(lastKey).filter(frame => !frame.repeat);
+  const units = sentStream(log.slice(lastKey).filter(frame => !frame.repeat));
   const bytes = units.reduce((sum, frame) => sum + frame.packet.byteLength, 0);
   if (bytes > MAX_STREAM_BYTES) return { complete: false, note: `${bytes} bytes since the last key frame, over the ${MAX_STREAM_BYTES}-byte limit` };
   return { complete: true, firstTick: units[0].tick, units: units.map(frame => ({ tick: frame.tick, data: base64(frame.packet) })) };
@@ -105,7 +106,7 @@ function viewLine(view) {
   const c = view.config;
   if (c.source === 'original') return `original, uncompressed · ${c.width}×${c.height} · ${c.fps} fps${c.rendition ? ` · shows ${c.rendition}` : ''}`;
   const what = view.config.source === 'reference' ? `pre-encoded \`${view.streamId}\``
-    : `live nanocodec ${c.codec} ${c.preset}${c.spatialLayers > 1 ? ` · ${c.spatialLayers} spatial layers` : ''}${c.stillCamera ? ' + still-camera noise handling' : ''}${c.psyRd ? ` + psy-rd ${c.psyRd}` : ''}`;
+    : `live nanocodec ${c.codec} ${c.preset}${c.spatialLayers > 1 ? ` · ${c.spatialLayers} spatial layers` : ''}${c.stillCamera ? ' + still-camera noise handling' : ''}${c.psyRd ? ` + psy-rd ${c.psyRd}` : ''}${c.oneFrameDelay ? ' + one frame of delay' : ''}`;
   return `${what} · ${c.width}×${c.height} · ${c.fps} fps · ${c.rateMode === 'cbr' ? `target ${c.targetKbps} kbps` : `fixed quantizer ${c.qp}`}${c.rendition ? ` · codes ${c.rendition}` : ''}`;
 }
 

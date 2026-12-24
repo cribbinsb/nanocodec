@@ -94,7 +94,8 @@ typedef struct nc_frame {
 
 typedef struct nc_packet {
     const uint8_t *data; /* valid until the next call on this encoder; NULL if size 0 */
-    size_t size;         /* 0: frame dropped or held, send nothing */
+    size_t size;         /* 0: send nothing (frame dropped or held, or it waits:
+                            "A frame of delay" below) */
     uint64_t index;
     int64_t timestamp_us;
     uint8_t keyframe;
@@ -129,6 +130,41 @@ void nc_encoder_destroy(nc_encoder *encoder);
 /* Encode one frame; the packet is borrowed until the next call. */
 nc_status nc_encoder_encode(nc_encoder *encoder, const nc_frame *frame, nc_packet *packet);
 
+/*
+ * A frame of delay (B frames): off unless the nc_param "structure.delay_frames"
+ * is 1. Every picture is then shown one frame interval after its capture. What
+ * changes for the caller:
+ *
+ *  - A frame may give no packet (it waits for the next one: size 0, dropped 0)
+ *    or two. After every nc_encoder_encode fetch further ones with
+ *    nc_encoder_next_packet until size is 0, and send them in that order. Packets
+ *    not fetched yet come first out of the next call.
+ *  - A dropped picture may have no packet that says so. The timestamps do: a
+ *    packet has the timestamp_us of its own frame, and once the packets of a call
+ *    are fetched, an earlier frame whose timestamp has not come was dropped or held.
+ *    (The index does not tell: some of those frames take one and some do not.)
+ *  - At the end of the stream nc_encoder_flush gives the last ones.
+ *  - H.264 and HEVC packets come in decoding order: nc_packet.index and
+ *    timestamp_us are those of the picture the packet shows, and step back. A
+ *    container needs them as presentation times. AV1 and VP9 packets come in display
+ *    order, one picture shown in each; one may also carry the picture after it,
+ *    and nc_encoder_packet_references names packets, as nc_encoder_acknowledge
+ *    and nc_encoder_report_loss take them.
+ *  - The decoder needs no setting: see nc_decoder_next_picture.
+ *  - After nc_encoder_set_resolution frames have the new size at once. A frame of
+ *    the old size may still wait: its packet comes with the next frame's.
+ *  - For Chrome's own WebRTC receiver use AV1 or VP9 with the delay, or H.264 without
+ *    it: Chrome does not play H.264 with B frames (docs/handoff/rtp.md).
+ *  - Spatial layers (AV1, VP9): nc_encoder_packet_layers describes the packet's bytes
+ *    layer by layer, which may be two pictures of a layer, or a few bytes that show one
+ *    sent before.
+ *
+ * Without it every frame gives its packet at once, and the calls below nothing.
+ */
+
+/* The next packet ready to be sent (size 0: none), borrowed until the next call. */
+nc_status nc_encoder_next_packet(nc_encoder *encoder, nc_packet *packet);
+
 /* Spatial-layer sidecar entries of the latest encoded packet (0 on single-layer
  * streams); borrowed until the next call on this encoder. */
 nc_status nc_encoder_packet_layers(const nc_encoder *encoder,
@@ -149,12 +185,13 @@ nc_status nc_encoder_packet_references(const nc_encoder *encoder,
  * in order with nc_encoder_encode as usual. This costs one frame of start-up
  * latency and lets rate control give a moving scene a smaller first key
  * (about 4 dB less first-key quality jump on pans). Skipping it is always
- * valid; the encoder still never buffers frames.
+ * valid; the encoder does not keep the frame.
  */
 nc_status nc_encoder_wants_look_ahead(const nc_encoder *encoder, uint8_t *wants);
 nc_status nc_encoder_look_ahead(nc_encoder *encoder, const nc_frame *next);
 
-/* Never returns data (frames are never buffered); for callers written for buffering encoders. */
+/* End of the stream: the next packet still to be sent; call until size is 0. The
+ * first call already gives none unless the stream has a frame of delay. */
 nc_status nc_encoder_flush(nc_encoder *encoder, nc_packet *packet);
 
 nc_status nc_encoder_request_keyframe(nc_encoder *encoder);
@@ -232,6 +269,7 @@ typedef struct nc_picture {
     const uint8_t *planes[3]; /* Y, Cb, Cr (8-bit 4:2:0); valid until the next decoder call */
     size_t strides[3];
     uint32_t width, height;
+    uint64_t index; /* as given to nc_decoder_decode with its packet */
 } nc_picture;
 
 nc_status nc_decoder_create(uint32_t codec, nc_decoder **out);
@@ -240,14 +278,34 @@ void nc_decoder_destroy(nc_decoder *decoder);
 /* Select the operating point (0..31 on AV1, e.g. 0..8 in L3T3; 0..2 on VP9). */
 nc_status nc_decoder_set_operating_point(nc_decoder *decoder, uint8_t operating_point);
 
-/* Decode coded frame `index` (nc_packet.index); `references` may be NULL
- * when `reference_count` is 0. */
+/* Decode packet `index` (nc_packet.index); `references` may be NULL when
+ * `reference_count` is 0. A caller without the sender's index gives any number
+ * that rises in display order, such as the unwrapped RTP timestamp. */
 nc_status nc_decoder_decode(nc_decoder *decoder, const uint8_t *data, size_t size,
                             uint64_t index, const uint64_t *references,
                             size_t reference_count, nc_decode_result *result);
 
-/* The picture on screen; NC_ERROR_FRAME before the first decoded one. */
+/* The picture on screen, the newest one ready; NC_ERROR_FRAME before the first. In
+ * a stream without a frame of delay it is the last packet's. */
 nc_status nc_decoder_picture(const nc_decoder *decoder, nc_picture *picture);
+
+/*
+ * The pictures in display order, for streams with a frame of delay (and any
+ * other): after every nc_decoder_decode call this until picture->width is 0. A
+ * packet may make none ready (its picture is shown after one still to come) or
+ * several; those not fetched before the next decode call are gone. The stream
+ * itself says whether a picture waits.
+ *
+ * For an even display show each picture one frame interval after its capture, all
+ * through the stream: none is ready later than that unless a packet was lost
+ * or dropped. When a picture is due by the caller's clock and is not ready, call
+ * nc_decoder_release: what waits for the missing one becomes ready, so a loss
+ * never adds to the delay. A missing picture that arrives after all is not shown.
+ */
+nc_status nc_decoder_next_picture(nc_decoder *decoder, nc_picture *picture);
+
+/* Make every waiting picture ready: they are due, or the stream has ended. */
+nc_status nc_decoder_release(nc_decoder *decoder);
 
 /* Spatial layer id (0..2) of the picture currently on screen (0 on single-layer). */
 nc_status nc_decoder_spatial_id(const nc_decoder *decoder, uint8_t *spatial_id);
@@ -272,8 +330,11 @@ typedef struct nc_rtp_receiver nc_rtp_receiver;
 nc_status nc_rtp_sender_create(const nc_rtp_sender_config *config, nc_rtp_sender **out);
 void nc_rtp_sender_destroy(nc_rtp_sender *sender);
 
-/* Packetize the encoder's latest packet (after nc_encoder_encode); `*count`
- * packets follow (0 for a dropped frame). */
+/* Packetize the encoder's latest packet (after nc_encoder_encode,
+ * nc_encoder_next_packet or nc_encoder_flush); `*count` RTP packets follow (0
+ * for an empty one). With a frame of delay H.264 and HEVC RTP timestamps step
+ * back, as the RTP formats require; Chrome's own WebRTC receiver does not play
+ * such H.264 streams, but does play AV1 and VP9 ones (docs/handoff/rtp.md). */
 nc_status nc_rtp_sender_packetize(nc_rtp_sender *sender, const nc_encoder *encoder,
                                   size_t *count);
 
