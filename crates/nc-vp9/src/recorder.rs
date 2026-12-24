@@ -52,8 +52,10 @@ pub(crate) const SKIP_SLOT: usize = TX32_SLOT + 6;
 pub(crate) const INTER_MODE_SLOT: usize = SKIP_SLOT + 3;
 pub(crate) const SWITCHABLE_INTERP_SLOT: usize = INTER_MODE_SLOT + 21;
 pub(crate) const INTRA_INTER_SLOT: usize = SWITCHABLE_INTERP_SLOT + 8;
-const SINGLE_REF_SLOT: usize = INTRA_INTER_SLOT + 4;
-const Y_MODE_SLOT: usize = SINGLE_REF_SLOT + 10;
+pub(crate) const COMP_INTER_SLOT: usize = INTRA_INTER_SLOT + 4;
+pub(crate) const SINGLE_REF_SLOT: usize = COMP_INTER_SLOT + 5;
+pub(crate) const COMP_REF_SLOT: usize = SINGLE_REF_SLOT + 10;
+pub(crate) const Y_MODE_SLOT: usize = COMP_REF_SLOT + 5;
 const PARTITION_SLOT: usize = Y_MODE_SLOT + 36;
 pub(crate) const MV_JOINT_SLOT: usize = PARTITION_SLOT + 48;
 const MV_COMP_SLOT: usize = MV_JOINT_SLOT + 3;
@@ -124,6 +126,14 @@ pub(crate) fn intra_inter_slot(ctx: usize) -> usize {
     INTRA_INTER_SLOT + ctx
 }
 
+pub(crate) fn comp_inter_slot(ctx: usize) -> usize {
+    COMP_INTER_SLOT + ctx
+}
+
+pub(crate) fn comp_ref_slot(ctx: usize) -> usize {
+    COMP_REF_SLOT + ctx
+}
+
 pub(crate) fn single_ref_slot(ctx: usize, bit: usize) -> usize {
     SINGLE_REF_SLOT + ctx * 2 + bit
 }
@@ -164,6 +174,8 @@ fn visit_mode_slots(fc: &mut FrameContext, mut visit: impl FnMut(usize, &mut u8)
         run(switchable_interp_slot(ctx), probs);
     }
     run(INTRA_INTER_SLOT, &mut fc.intra_inter);
+    run(COMP_INTER_SLOT, &mut fc.comp_inter);
+    run(COMP_REF_SLOT, &mut fc.comp_ref);
     for (ctx, probs) in fc.single_ref.iter_mut().enumerate() {
         run(single_ref_slot(ctx, 0), &mut probs[..1]);
         run(single_ref_slot(ctx, 1), &mut probs[1..]);

@@ -21,8 +21,8 @@
 //!   H.264's Q3×Q3 bilinear interpolation with one final rounding:
 //!   `nc_dsp::Filter::H264Chroma` at eighth positions.
 //!
-//! Compound blocks (skip mode's two vectors on the one reference,
-//! [`predict_compound`]) predict each vector at compound precision
+//! Compound blocks ([`predict_compound`]; skip mode in a frame of one
+//! reference averages two vectors on it) predict each vector at compound precision
 //! (`ROUND0_BITS` 3, `COMPOUND_ROUND1_BITS` 7) and average the two with
 //! one rounding, AVM's `av2_highbd_dist_wtd_comp_avg` at equal weights
 //! with its offsets cancelled and dav2d's `prep` + `avg`: exactly AV1's
@@ -329,14 +329,14 @@ pub struct CompoundScratch {
 }
 
 /// Fill a raster `side`×`side` compound prediction: the rounded average of
-/// the block's predictions at `motions[0]` and `motions[1]` from the same
-/// `reference` plane (module docs). Arguments as for [`predict`].
+/// the block's predictions at `motions[0]` from `references[0]` and at
+/// `motions[1]` from `references[1]` (module docs). Arguments as for [`predict`].
 /// # Errors
 /// Rejects unsupported block sizes, precision, coordinates or vector ranges.
 pub fn predict_compound(
     dsp: &Dsp,
     filter: InterpFilter,
-    reference: &Plane,
+    references: [&Plane; 2],
     (x, y): (usize, usize),
     motions: [(i32, i32); 2],
     subsample: u8,
@@ -347,7 +347,7 @@ pub fn predict_compound(
     predict_compound_into(
         dsp,
         filter,
-        reference,
+        references,
         (x, y),
         motions,
         subsample,
@@ -362,7 +362,7 @@ pub fn predict_compound(
 pub fn predict_compound_into(
     dsp: &Dsp,
     filter: InterpFilter,
-    reference: &Plane,
+    references: [&Plane; 2],
     (x, y): (usize, usize),
     motions: [(i32, i32); 2],
     subsample: u8,
@@ -376,12 +376,13 @@ pub fn predict_compound_into(
     if BlockSize::new(side, side).is_none()
         || destination.height() != side
         || subsample > 1
-        || x >= reference.width()
-        || y >= reference.height()
+        || references
+            .iter()
+            .any(|plane| x >= plane.width() || y >= plane.height())
         || motions
             .iter()
             .flat_map(|&(row, col)| [row, col])
-            .any(|v| !(-MAX_COMPONENT..=MAX_COMPONENT).contains(&v) || v & 1 != 0)
+            .any(|v| !(-MAX_COMPONENT..=MAX_COMPONENT).contains(&v))
     {
         return Err(DecodeError::Malformed("AV2 compound prediction parameters"));
     }
@@ -392,7 +393,8 @@ pub fn predict_compound_into(
         predictions,
         window,
     } = scratch;
-    for (prediction, &(row, col)) in predictions.iter_mut().zip(&motions) {
+    let vectors = references.into_iter().zip(motions);
+    for (prediction, (reference, (row, col))) in predictions.iter_mut().zip(vectors) {
         prediction.resize(side * side, 0);
         let start_x = x as i32 + col.div_euclid(denominator) - AV1_FILTER_BEFORE as i32;
         let start_y = y as i32 + row.div_euclid(denominator) - AV1_FILTER_BEFORE as i32;

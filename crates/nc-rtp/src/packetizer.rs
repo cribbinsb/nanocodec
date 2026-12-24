@@ -16,6 +16,7 @@ use crate::nal::{self, h264::H264, hevc::Hevc, vvc::Vvc};
 use crate::packet::{self, Extension, FIXED_HEADER_BYTES, MAX_PAYLOAD_TYPE, RtpHeader};
 use crate::payload::OutPayload;
 use crate::vp9::{self, Descriptor, FrameToSend, Vp9Mode};
+use crate::vp9_pair;
 
 /// The RTP clock of every video payload format here.
 pub const CLOCK_RATE: u32 = 90_000;
@@ -319,6 +320,7 @@ impl Packetizer {
             return Ok(vec![FrameToSend {
                 data: unit,
                 index: 0,
+                second: None,
                 descriptor: Descriptor {
                     picture_id: Some(vp9::picture_id(picture)),
                     inter_picture: !vp9::is_key_frame(unit),
@@ -365,6 +367,8 @@ impl Packetizer {
             frames.push(FrameToSend {
                 data,
                 index,
+                second: (frame.range.as_ref())
+                    .and_then(|range| vp9_pair::second_frame(unit, range)),
                 descriptor: Descriptor {
                     picture_id: Some(vp9::picture_id(picture)),
                     inter_picture,

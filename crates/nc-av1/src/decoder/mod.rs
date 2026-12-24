@@ -40,11 +40,13 @@
 //! loss (`Encoder::report_layer_loss`) so the encoder emits an `S1` repair.
 use super::{Dsp, PlaneIndex, coeff_cdf_q_ctx};
 use crate::cdf::ResetCounters;
+use crate::motion_field::{
+    MotionField, ProjectionSource, SavedMotion, TemporalField, reference_sides,
+};
 use crate::segment_id::SegmentMap;
 use block_size::{BlockSize, MI_SIZE_LOG2};
 use cdf::Cdfs;
 use frame_header::{FrameHeader, NUM_REF_FRAMES, PRIMARY_REF_NONE, SlotHeader};
-use motion_field::{MotionField, ProjectionSource, SavedMotion, TemporalField};
 use nc_common::colour::matrix;
 use nc_common::decode::{BitReader, DecodeError};
 #[cfg(feature = "analysis")]
@@ -67,7 +69,6 @@ mod film_grain;
 mod frame_header;
 mod instance;
 mod motion;
-mod motion_field;
 mod mv_stack;
 mod obu;
 mod restoration;
@@ -199,12 +200,14 @@ fn temporal_field<'a, T: Pixel>(
             .as_ref()
             .filter(|_| header.use_ref_frame_mvs)
             .map(|saved| ProjectionSource {
-                header: &saved.header,
-                motion: &saved.motion,
+                order_hint: saved.header.order_hint,
+                ref_order_hints: &saved.header.ref_order_hints,
+                motion: (!saved.header.frame_type.is_intra()).then_some(&saved.motion),
             })
     });
     let mi = (header.size.mi_cols(), header.size.mi_rows());
-    TemporalField::new(field, seq, mi, header.order_hint, &sources)
+    field.resize(mi);
+    TemporalField::new(field, seq.order_hint_bits, mi, header.order_hint, &sources)
 }
 
 impl<T: Pixel> Core<T> {
@@ -695,7 +698,7 @@ impl<T: Pixel> Core<T> {
                 frame_header::relative_distance(seq, header.order_hint, header.order_hints[name])
             }),
             saved_sides: seq.enable_ref_frame_mvs.then(|| {
-                motion_field::reference_sides(seq, header.order_hint, &header.order_hints)
+                reference_sides(seq.order_hint_bits, header.order_hint, &header.order_hints)
             }),
             scales,
         })

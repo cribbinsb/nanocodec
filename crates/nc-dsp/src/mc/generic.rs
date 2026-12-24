@@ -308,16 +308,51 @@ fn av1_prep_taps<V: I16Lanes, F: Av1Family, const N: usize>(
     }
 }
 
-/// The rounded average of two compound predictions of a `w`x`h` block
-/// (AV1 §7.11.3.15 at equal weights: `Round2(p0 + p1, 5)`, clipped):
-/// `p0` and `p1` at `src_stride`, `dst` at `dst_stride`. Two predictions
-/// sum within 16 bits (each below `2^14` in magnitude).
+/// How a codec rounds the equal-weight average of two compound predictions to
+/// samples.
+pub(crate) trait AverageRounding {
+    /// The samples of `sum`, before the clip to 8 bits.
+    fn round<V: I16Lanes>(a: V, b: V) -> V;
+}
+
+/// AV1 §7.11.3.15 at equal weights: `Round2(p0 + p1, 5)`. Two predictions sum
+/// within 16 bits (each below `2^14` in magnitude).
+pub(crate) struct Av1Average;
+
+impl AverageRounding for Av1Average {
+    #[inline(always)]
+    fn round<V: I16Lanes>(a: V, b: V) -> V {
+        a.add(b).add(V::splat(16)).sra(5)
+    }
+}
+
+/// HEVC default bi-prediction (eq. 8-251 at 8-bit depth) of two centred
+/// predictions: `(a + b + 64 + 2 * 8192) >> 7` is
+/// `((a + b + 64) >> 7) + 128`. A sum past 16 bits saturates, which moves only
+/// samples the clip sets to 0 or 255 anyway.
+pub(crate) struct HevcAverage;
+
+/// What centring two HEVC predictions takes off their average.
+const HEVC_AVERAGE_CENTRE: i16 = ((2 * super::HEVC_PREP_OFFSET as i32) >> HEVC_BI_SHIFT) as i16;
+
+impl AverageRounding for HevcAverage {
+    #[inline(always)]
+    fn round<V: I16Lanes>(a: V, b: V) -> V {
+        a.add_sat(b)
+            .add_sat(V::splat(HEVC_BI_ROUND))
+            .sra(HEVC_BI_SHIFT)
+            .add(V::splat(HEVC_AVERAGE_CENTRE))
+    }
+}
+
+/// The rounded average of two compound predictions of a `w`x`h` block, clipped:
+/// `p0` and `p1` at `src_stride`, `dst` at `dst_stride`.
 ///
 /// # Safety
 ///
 /// `V`'s ISA must be available.
 #[inline(always)]
-pub(crate) unsafe fn av1_average<V: I16Lanes>(
+pub(crate) unsafe fn compound_average<V: I16Lanes, R: AverageRounding>(
     p0: &[i16],
     p1: &[i16],
     src_stride: usize,
@@ -338,10 +373,7 @@ pub(crate) unsafe fn av1_average<V: I16Lanes>(
             unsafe {
                 let a = core::slice::from_raw_parts(p0.as_ptr().add(at), V::LANES);
                 let b = core::slice::from_raw_parts(p1.as_ptr().add(at), V::LANES);
-                V::load(a)
-                    .add(V::load(b))
-                    .add(V::splat(16))
-                    .sra(5)
+                R::round(V::load(a), V::load(b))
                     .store_u8_sat_at(dst.as_mut_ptr().add(r * dst_stride + c0));
             }
         }
@@ -620,7 +652,9 @@ pub(crate) unsafe fn hevc_prep<V: I16Lanes, const N: usize>(
 /// `first + 8192 + 64`, with the first prediction centred: the bias of
 /// HEVC default bi-prediction (HEVC eq. 8-251 at 8-bit depth: `shift2 = 7`,
 /// `offset2 = 64`) once the centring offset is restored.
-const HEVC_BI_BIAS: i16 = super::HEVC_PREP_OFFSET + 64;
+const HEVC_BI_BIAS: i16 = super::HEVC_PREP_OFFSET + HEVC_BI_ROUND;
+/// `offset2` of default bi-prediction.
+const HEVC_BI_ROUND: i16 = 64;
 /// `shift2` of default bi-prediction.
 const HEVC_BI_SHIFT: u32 = 7;
 
@@ -941,7 +975,8 @@ pub(crate) use h264_chroma_classes;
 /// Defines one ISA's width kernels that every SIMD tier spells the same
 /// way: the HEVC compound-precision (`hevc_prep_w4`..`w64`) and default
 /// bi-prediction (`hevc_bi_*`) kernels, the AV1 compound average
-/// (`average_*`) and H.264 chroma (`h264_chroma_*`), each the generic
+/// (`average_*`), HEVC's default bi-prediction of two made predictions
+/// (`hevc_average_*`) and H.264 chroma (`h264_chroma_*`), each the generic
 /// kernel above on `$four` lanes for 4-wide blocks, `$eight` for 8-wide
 /// and `$wide` otherwise, in a function carrying the ISA's attributes
 /// (`#[target_feature(enable = "avx2")]`; none for SIMD128, which the whole
@@ -973,18 +1008,18 @@ macro_rules! isa_width_kernels {
         }
 
         $crate::mc::generic::isa_width_kernels!(@width $(#[$isa])*; $four, 4,
-            average_w4, hevc_prep_w4, hevc_bi_w4, h264_chroma_w4);
+            average_w4, hevc_average_w4, hevc_prep_w4, hevc_bi_w4, h264_chroma_w4);
         $crate::mc::generic::isa_width_kernels!(@width $(#[$isa])*; $eight, 8,
-            average_w8, hevc_prep_w8, hevc_bi_w8, h264_chroma_w8);
+            average_w8, hevc_average_w8, hevc_prep_w8, hevc_bi_w8, h264_chroma_w8);
         $crate::mc::generic::isa_width_kernels!(@width $(#[$isa])*; $wide, 16,
-            average_w16, hevc_prep_w16, hevc_bi_w16, h264_chroma_w16);
+            average_w16, hevc_average_w16, hevc_prep_w16, hevc_bi_w16, h264_chroma_w16);
         $crate::mc::generic::isa_width_kernels!(@width $(#[$isa])*; $wide, 32,
-            average_w32, hevc_prep_w32, hevc_bi_w32, h264_chroma_w32);
+            average_w32, hevc_average_w32, hevc_prep_w32, hevc_bi_w32, h264_chroma_w32);
         $crate::mc::generic::isa_width_kernels!(@width $(#[$isa])*; $wide, 64,
-            average_w64, hevc_prep_w64, hevc_bi_w64, h264_chroma_w64);
+            average_w64, hevc_average_w64, hevc_prep_w64, hevc_bi_w64, h264_chroma_w64);
     };
-    (@width $(#[$isa:meta])*; $lanes:ty, $width:literal, $average:ident, $hevc_prep:ident,
-        $hevc_bi:ident, $h264_chroma:ident) => {
+    (@width $(#[$isa:meta])*; $lanes:ty, $width:literal, $average:ident,
+        $hevc_average:ident, $hevc_prep:ident, $hevc_bi:ident, $h264_chroma:ident) => {
         $(#[$isa])*
         unsafe fn $hevc_prep<T: SeparableTaps<N>, const N: usize>(
             src: &[u8],
@@ -1008,7 +1043,28 @@ macro_rules! isa_width_kernels {
         $(#[$isa])*
         unsafe fn $average(p0: &[i16], p1: &[i16], ss: usize, dst: &mut [u8], ds: usize, h: usize) {
             // SAFETY: the ISA is enabled for this function.
-            unsafe { $crate::mc::generic::av1_average::<$lanes>(p0, p1, ss, dst, ds, $width, h) }
+            unsafe {
+                $crate::mc::generic::compound_average::<$lanes, $crate::mc::generic::Av1Average>(
+                    p0, p1, ss, dst, ds, $width, h,
+                )
+            }
+        }
+
+        $(#[$isa])*
+        unsafe fn $hevc_average(
+            p0: &[i16],
+            p1: &[i16],
+            ss: usize,
+            dst: &mut [u8],
+            ds: usize,
+            h: usize,
+        ) {
+            // SAFETY: the ISA is enabled for this function.
+            unsafe {
+                $crate::mc::generic::compound_average::<$lanes, $crate::mc::generic::HevcAverage>(
+                    p0, p1, ss, dst, ds, $width, h,
+                )
+            }
         }
 
         $(#[$isa])*

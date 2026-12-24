@@ -150,6 +150,7 @@ impl SnapshotTrials for VvcBackend {
         if let Some(block_qp) = self.block_qp.as_mut() {
             block_qp.map.restore(&block, &snapshot.qp_cells);
         }
+        self.forget_predictors();
         self.current = snapshot.current;
         if let Some(search) = snapshot.inter_intra {
             self.inter_intra_search = search;
@@ -236,6 +237,7 @@ impl VvcBackend {
         contexts: &mut Contexts,
     ) -> f32 {
         let mut bits = BitCost::default();
+        let slice = self.slice_syntax();
         for item in items {
             match item {
                 &syntax::Item::Split {
@@ -255,14 +257,7 @@ impl VvcBackend {
                 syntax::Item::Leaf {
                     contexts: neighbours,
                     coding,
-                } => syntax::block(
-                    &mut bits,
-                    contexts,
-                    &self.dsp,
-                    (self.inter, self.references.syntax.active, self.tools),
-                    neighbours,
-                    coding,
-                ),
+                } => syntax::block(&mut bits, contexts, &self.dsp, slice, neighbours, coding),
                 syntax::Item::Ctu { .. } => {}
             }
         }

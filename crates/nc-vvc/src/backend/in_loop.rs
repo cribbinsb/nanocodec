@@ -24,7 +24,6 @@ use nc_common::{Picture, SourceFetch};
 use nc_encoder::RowFilter;
 
 use super::VvcBackend;
-use crate::contexts::Contexts;
 use crate::sao::{SaoModels, SaoRows};
 
 /// One coding pass's SAO, decided and applied row by row.
@@ -136,7 +135,7 @@ impl VvcBackend {
             row_step: self.sao_search.row_step,
             band: self.sao_search.band,
         };
-        let models = SaoModels::of(&Contexts::new(self.qp, self.inter));
+        let models = SaoModels::of(&self.slice_contexts());
         self.in_loop = InLoopRows {
             decision: Some(nc_encoder::sao::RowDecision::new(settings, recon, models)),
             searched,

@@ -114,8 +114,15 @@ pub(super) const NAMES: [&str; INPUTS] = [
     // held: the model's own history (`structure_model.rs` fills them).
     "sf_previous_option",
     "sf_option_run",
+    // Of a stream with a frame of delay, read by its own table alone: the
+    // pattern coded before the decision (`TemporalPattern::code`: `sf_current`
+    // tells pairs from flat by nothing) and the superblocks' motion.
+    "sf_pattern",
+    "sf_block_motion",
+    "sf_motion_change",
+    "sf_uneven_motion",
 ];
-pub(super) const INPUTS: usize = 58;
+pub(super) const INPUTS: usize = 62;
 /// Codecs of the one-hot `sf_codec_*` inputs, in `rate.preset_codec` order.
 const CODECS: usize = 6;
 /// The first `sf_codec_*` input (in `rate.preset_codec` order, the
@@ -131,7 +138,10 @@ const RELIABILITY_FIRST: usize = ENTERING_FIRST + ENTERING;
 /// index, -1 for the encoder's own choice) and its run's, filled by the model.
 pub(super) const PREVIOUS_OPTION_INPUT: usize = RELIABILITY_FIRST + RELIABILITY;
 pub(super) const OPTION_RUN_INPUT: usize = PREVIOUS_OPTION_INPUT + 1;
-const _: () = assert!(OPTION_RUN_INPUT + 1 == INPUTS);
+/// The first input only a stream with a frame of delay has, and their count.
+const DELAY_FIRST: usize = OPTION_RUN_INPUT + 1;
+const DELAY_INPUTS: usize = 4;
+const _: () = assert!(DELAY_FIRST + DELAY_INPUTS == INPUTS);
 
 /// The rate controller's state as a decision reads it: the plan of the last
 /// picture planned and the buffer after it, the same values (and units) as
@@ -258,6 +268,8 @@ pub(super) struct StructureFeatures {
     new_section: bool,
     pending: Option<Pending>,
     last_key: u64,
+    /// The picture that started the scene, if one did ([`Self::scene_starts`]).
+    scene_start: Option<u64>,
     /// ln per-sample motion-compensated and zero-vector SAD over the
     /// reference's ln step, by reference distance bucket.
     error: [Average; 3],
@@ -324,6 +336,26 @@ impl StructureFeatures {
         }
     }
 
+    /// `picture` starts a scene (in a stream with a frame of delay, where the
+    /// encoder looks for them: `TemporalStructure::observe_prediction`): the
+    /// averages of the old one end, so that the next choice is made from the
+    /// new one and no lead foretold for the old outlives it.
+    fn scene_starts(&mut self, picture: u64) {
+        *self = Self {
+            preset: self.preset,
+            last_decision: self.last_decision,
+            new_section: self.new_section,
+            last_key: self.last_key,
+            held_inputs: self.held_inputs,
+            ln_interval: self.ln_interval,
+            current: self.current,
+            switch_rate: self.switch_rate,
+            last: self.last,
+            scene_start: Some(picture),
+            ..Self::default()
+        };
+    }
+
     /// The picture `frame` is planned. A coded repeat counts only as a held
     /// input: it is not planned (`Layer::compute`), so the size model's
     /// prediction and inputs it is kept against are the picture before's.
@@ -338,6 +370,9 @@ impl StructureFeatures {
         distance: Option<u64>,
     ) {
         let key = frame.kind == FrameKind::Key;
+        if frame.scene_change {
+            self.scene_starts(picture);
+        }
         self.held_inputs
             .add(f32::from(u8::from(frame.repeat)), WEIGHT);
         if key {
@@ -348,7 +383,10 @@ impl StructureFeatures {
             self.reliability.aged();
             return;
         }
-        self.pending = Some(Pending {
+        // Of the scene start itself, measured against the old scene, and of the
+        // picture shown before it nothing is learned.
+        let old_scene = self.scene_start.is_some_and(|start| picture <= start);
+        self.pending = (!old_scene || key).then_some(Pending {
             distance,
             key,
             ln_noise: frame
@@ -523,6 +561,12 @@ impl StructureFeatures {
             entering.debit_bits as f32,
         ]);
         vector[RELIABILITY_FIRST..PREVIOUS_OPTION_INPUT].copy_from_slice(&self.reliability.0);
+        vector[DELAY_FIRST..].copy_from_slice(&[
+            f32::from(options.current.code()),
+            fact(facts.block_motion),
+            fact(facts.motion_change),
+            fact(facts.uneven_motion_share),
+        ]);
         // Switches decay per section, as they count.
         if self.new_section {
             self.switch_rate.add(0., WEIGHT);
@@ -591,6 +635,31 @@ mod tests {
         assert_eq!(features.forecast_miss, miss);
         assert_eq!(features.error[0], error);
         assert!(features.held_inputs.value() > 0.);
+    }
+
+    /// The averages of the scene before a cut end at it, and neither the cut
+    /// nor the picture shown before it, coded after it, is learned from.
+    #[test]
+    fn a_scene_change_starts_the_averages_afresh() {
+        let mut features = StructureFeatures::new(&RateParams::from_overrides(
+            &crate::ParamOverrides::default(),
+        ));
+        features.computed(&inter(2, false), 2, Some(1));
+        features.kept(4_000, 2_000., INPUTS_SEEN);
+        assert!(features.error[0].0.is_some());
+        let cut = FrameParams {
+            scene_change: true,
+            ..inter(4, false)
+        };
+        for (frame, picture) in [(cut, 4), (inter(3, false), 3)] {
+            features.computed(&frame, picture, Some(1));
+            features.kept(9_000, 2_000., INPUTS_SEEN);
+            assert_eq!(features.error[0], Average::default());
+            assert_eq!(features.forecast_miss, Average::default());
+        }
+        features.computed(&inter(6, false), 6, Some(1));
+        features.kept(4_000, 2_000., INPUTS_SEEN);
+        assert_eq!(features.error[0].0, Some(1.));
     }
 
     /// The observation weights are recency (Gemini review 2026-12-11,

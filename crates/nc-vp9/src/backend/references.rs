@@ -3,8 +3,9 @@
 //! and the spatial layers' grids and held references.
 
 use super::inter::to_vp9_mv;
-use super::{Vp9Backend, coded_size};
+use super::{ContextUse, Vp9Backend, coded_size};
 use crate::contexts::EntropyContexts;
+use crate::display_order::DecoderState;
 use crate::header::FrameHeader;
 use crate::inter_pred::BlockPosition;
 use crate::mvref::MvRefs;
@@ -130,12 +131,12 @@ impl BackendSpatial {
     }
 }
 
-/// One block's reference vectors and inter reference bits under one
+/// One block's reference vectors and inter reference bits under each
 /// reference, cached for the mode decision's candidates.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BlockRefs {
-    /// `(row, col, size_log2, secondary reference)`.
-    pub(super) key: (usize, usize, u8, bool),
+    /// `(row, col, size_log2)`.
+    pub(super) key: (usize, usize, u8),
     pub(super) refs: MvRefs,
     /// [`Vp9Backend::reference_bits`].
     pub(super) reference_bits: f32,
@@ -228,60 +229,128 @@ impl Vp9Backend {
 
     /// The block's reference vectors, cached until it is coded.
     pub(super) fn refs_for(&mut self, block: &Block) -> MvRefs {
-        let key = self.refs_key(block);
-        if let Some(cached) = self.refs.filter(|r| r.key == key) {
+        self.refs_into(block, self.active_ref == ReferenceChoice::Secondary)
+    }
+
+    /// [`Self::refs_for`] into the `secondary` reference or the primary one.
+    pub(super) fn refs_into(&mut self, block: &Block, secondary: bool) -> MvRefs {
+        if let Some(cached) = self.cached_refs(block, secondary) {
             return cached.refs;
         }
-        let cached = BlockRefs {
-            key,
-            refs: self.find_refs(block),
-            reference_bits: self.reference_bits(block),
-        };
-        self.refs = Some(cached);
-        cached.refs
+        let found = self.block_refs(block, secondary);
+        self.refs[usize::from(secondary)] = Some(found);
+        found.refs
     }
 
-    /// The [`BlockRefs`] key of `block` under the active reference.
-    pub(super) fn refs_key(&self, block: &Block) -> (usize, usize, u8, bool) {
-        (
-            block.y >> MI_LOG2,
-            block.x >> MI_LOG2,
-            block.log2_size(),
-            self.active_ref == ReferenceChoice::Secondary,
-        )
+    /// The cached [`BlockRefs`] of `block` under the `secondary` reference or
+    /// the primary one.
+    pub(super) fn cached_refs(&self, block: &Block, secondary: bool) -> Option<BlockRefs> {
+        self.refs[usize::from(secondary)].filter(|r| r.key == refs_key(block))
     }
 
-    /// The reference vectors of `block` under the active reference
-    /// (`mvref::find`).
-    pub(super) fn find_refs(&self, block: &Block) -> MvRefs {
+    /// The [`BlockRefs`] of `block`, computed.
+    pub(super) fn block_refs(&self, block: &Block, secondary: bool) -> BlockRefs {
+        BlockRefs {
+            key: refs_key(block),
+            refs: self.find_refs(block, secondary),
+            reference_bits: self.reference_bits(block, secondary),
+        }
+    }
+
+    /// Which contexts the frame loads and saves, and whether it resets them and
+    /// reads no previous vectors.
+    pub(super) fn context_use(
+        &self,
+        key: bool,
+        references: &nc_encoder::FrameReferences,
+    ) -> ContextUse {
+        match (&self.spatial, &self.order) {
+            // Every spatial layer frame is shown (`superframe.rs`), so the
+            // frame decoded before it differs by receiver (the lower layer of
+            // the same unit, or the receiver's own layer of the unit before):
+            // `use_prev_frame_mvs` (VP9 §7.2) and the adapted contexts would
+            // too. Error resilience makes every frame decode the same on any
+            // receiver, as libvpx's SVC (`g_error_resilient`, which WebRTC
+            // sets for VP9 SVC) does.
+            //
+            // Not the picture between two anchors, which could not average them
+            // (`DecoderState::needs_reset`): it starts from context 0, the default
+            // since the frame before it reset them all, saves none, and no
+            // decoder reads previous vectors for it. The frame before is a
+            // hidden anchor of its own layer, or a lower layer's, of another size.
+            (Some(_), _) => ContextUse {
+                error_resilient: !references.secondary_follows(),
+                index: 0,
+                refresh: false,
+            },
+            // A frame that does not predict from the frame coded before it
+            // is error resilient: that frame may be one a receiver dropped
+            // (a higher temporal layer's, or a lost one), and without the
+            // flag this frame would read its vectors (`use_prev_frame_mvs`
+            // is derived, not signalled, VP9 §7.2) and the contexts it
+            // adapted. A frame at distance 1 needs no flag, layered or not:
+            // whoever decodes it decoded its reference, the frame before
+            // it, and the contexts it loads were last reset by an error
+            // resilient frame or written by frames between that one and
+            // this, each the reference of the next. A frame nothing
+            // references is always followed by an error resilient frame
+            // (the next one predicts from an older frame), which resets
+            // whatever it adapted. So a layered stream pays the reset on
+            // its base frames only, and the layers above stay droppable
+            // (landing conformance decodes every operating point).
+            //
+            // With a frame of delay pictures are not coded in the order they
+            // are shown, so the distance does not tell: `DecoderState` does.
+            (None, Some(order)) => ContextUse {
+                error_resilient: !key && order.needs_reset(references),
+                index: 0,
+                refresh: key || !DecoderState::is_apart(references),
+            },
+            (None, None) => ContextUse {
+                error_resilient: !key && references.reference.distance != 1,
+                index: 0,
+                refresh: true,
+            },
+        }
+    }
+
+    /// The reference vectors of `block` under one reference (`mvref::find`).
+    fn find_refs(&self, block: &Block, secondary: bool) -> MvRefs {
         mvref::find(
             &self.grids.grid,
             self.previous_vectors(),
             &self.position(block),
             block.log2_size(),
             self.header.allow_hp,
-            self.active_ref == ReferenceChoice::Secondary,
+            (secondary, self.header.between),
         )
     }
 
-    /// Bits of coding `block` as inter with the active reference: the
-    /// intra/inter flag and the single-reference bits (VP9 §6.4.17-18).
-    pub(super) fn reference_bits(&self, block: &Block) -> f32 {
+    /// Bits of coding `block` as inter with one reference: the
+    /// intra/inter flag, where blocks may average two the choice not to, and the
+    /// single-reference bits (VP9 §6.4.17-18).
+    fn reference_bits(&self, block: &Block, secondary: bool) -> f32 {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         let (fc, grid) = (&self.context, &self.grids.grid);
         let intra_inter = fc.intra_inter[contexts::intra_inter(grid, row, col)];
         let p1 = fc.single_ref[contexts::single_ref_p1(grid, row, col)][0];
-        let reference = if self.active_ref == ReferenceChoice::Secondary {
+        let reference = if secondary {
             let p2 = fc.single_ref[contexts::single_ref_p2(grid, row, col)][1];
             tree::bit_cost(true, p1) + tree::bit_cost(false, p2)
         } else {
             tree::bit_cost(false, p1)
         };
-        tree::bit_cost(true, intra_inter) + reference
+        let single = tree::bit_cost(true, intra_inter) + reference;
+        if self.header.between {
+            let one = fc.comp_inter[contexts::comp_inter(grid, row, col)];
+            single + tree::bit_cost(false, one)
+        } else {
+            single
+        }
     }
 
     /// The previous frame's mode info when this frame may read its
-    /// vectors (`use_prev_frame_mvs`: an inter frame after an inter frame).
+    /// vectors (`use_prev_frame_mvs`: an inter frame after a shown inter frame).
     fn previous_vectors(&self) -> Option<&ModeInfoGrid> {
         self.grids
             .previous
@@ -292,6 +361,12 @@ impl Vp9Backend {
                     && !self.header.key
                     && !self.header.error_resilient
                     && !self.grids.last_key
+                    && !self.order.as_ref().is_some_and(|order| order.last_hidden)
             })
     }
+}
+
+/// The [`BlockRefs`] key of `block`.
+fn refs_key(block: &Block) -> (usize, usize, u8) {
+    (block.y >> MI_LOG2, block.x >> MI_LOG2, block.log2_size())
 }

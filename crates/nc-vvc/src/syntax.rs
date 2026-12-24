@@ -6,7 +6,7 @@
 //! the largest transform (`transform_tree`).
 use crate::{
     coeff::Bins,
-    contexts::{Context, Contexts},
+    contexts::{Context, Contexts, SliceKind},
     motion::{AmvpLists, Amvr, Motion, Mv16},
     transform_tree,
 };
@@ -42,10 +42,18 @@ pub(crate) enum InterSyntax {
         amvr: Amvr,
         mvd: [i32; 2],
     },
+    /// AMVP in both lists of a B slice: each list's predictor index and MVD,
+    /// at one precision.
+    PairAmvp {
+        mvp: [usize; 2],
+        amvr: Amvr,
+        mvd: [[i32; 2]; 2],
+    },
 }
 
 /// A coded inter CU's motion, the reference it predicts from
-/// (`RefIdxL0`: signalled for AMVP, inherited by merge) and its signalling.
+/// (`RefIdxL0`: signalled for AMVP, inherited by merge; in a B slice the
+/// list, each of one active entry) and its signalling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Inter {
     pub motion: Motion,
@@ -96,16 +104,26 @@ pub(crate) enum Item {
     },
 }
 
-/// Coding unit `coding` in a picture with (`inter`) or without P slices
-/// of `references` active references, with the SPS's optional `tools`.
+/// The slice a coding unit is written in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Slice {
+    pub kind: SliceKind,
+    /// `NumRefIdxActive[0]`; a B slice's lists have one active entry each.
+    pub references: usize,
+    /// The SPS's optional tools.
+    pub tools: crate::headers::Tools,
+}
+
+/// Coding unit `coding` of `slice`.
 pub(crate) fn block(
     w: &mut impl Bins,
     c: &mut Contexts,
     dsp: &Dsp,
-    (inter, references, tools): (bool, usize, crate::headers::Tools),
+    slice: Slice,
     p: &crate::motion::CuContexts,
     coding: &Coding,
 ) {
+    let tools = slice.tools;
     let &Coding {
         inter: motion,
         cu,
@@ -120,7 +138,7 @@ pub(crate) fn block(
     } = coding;
     let mut qp_delta = qp_delta;
     let intra = motion.is_none();
-    if inter {
+    if slice.kind != SliceKind::Intra {
         put(w, &mut c.skip[p.skip_ctx], skip);
         if skip {
             let syntax = motion.expect("a skip CU merges").syntax;
@@ -138,7 +156,7 @@ pub(crate) fn block(
         if merged {
             merge_data(w, c, tools, p, &cu, motion.syntax);
         } else {
-            amvp_data(w, c, (references, tools), p, &cu, motion);
+            amvp_data(w, c, slice, p, &cu, motion);
             let present = levels.iter().flatten().any(|&v| v != 0);
             put(w, &mut c.root_cbf, present);
             if !present {
@@ -211,13 +229,13 @@ fn lfnst_index(
     }
 }
 
-/// §7.3.11.5 the motion of an AMVP CU `cu` (`inter` not a merge) in a
-/// slice of `references` active references: the affine flags,
-/// `ref_idx_l0`, the MVDs, `mvp_l0_flag` and the AMVR precision.
+/// §7.3.11.5 the motion of an AMVP CU `cu` (`inter` not a merge) in
+/// `slice`: `inter_pred_idc` (B slices), the affine flags, `ref_idx_l0`,
+/// each list's MVDs and `mvp_lX_flag`, and the AMVR precision.
 fn amvp_data(
     w: &mut impl Bins,
     c: &mut Contexts,
-    (references, tools): (usize, crate::headers::Tools),
+    slice: Slice,
     p: &crate::motion::CuContexts,
     cu: &nc_encoder::Block,
     inter: Inter,
@@ -227,19 +245,38 @@ fn amvp_data(
         ref_idx,
         syntax,
     } = inter;
+    let tools = slice.tools;
+    if slice.kind == SliceKind::Bi {
+        let direction = match motion {
+            Motion::Pair(_) => Direction::Both,
+            Motion::Vector(_) | Motion::Affine(_) => Direction::One(ref_idx),
+        };
+        inter_direction(w, c, cu, direction);
+    }
     if affine_signalled(tools, cu) {
         let model = match motion {
             Motion::Affine(model) => Some(model.six),
-            Motion::Vector(_) => None,
+            Motion::Vector(_) | Motion::Pair(_) => None,
         };
         affine_flags(w, c, tools, p.affine_ctx, model).expect("valid affine flags");
     }
-    ref_index(w, c, references, ref_idx).expect("an active reference");
+    if slice.kind == SliceKind::Predicted {
+        ref_index(w, c, slice.references, ref_idx).expect("an active reference");
+    }
     match syntax {
         InterSyntax::Amvp { mvp, amvr, mvd } => {
             write_mvd(w, c, mvd);
             put(w, &mut c.mvp, mvp != 0);
             if mvd != [0; 2] {
+                amvr_precision(w, c, amvr).expect("valid AMVR precision");
+            }
+        }
+        InterSyntax::PairAmvp { mvp, amvr, mvd } => {
+            for (delta, mvp) in mvd.into_iter().zip(mvp) {
+                write_mvd(w, c, delta);
+                put(w, &mut c.mvp, mvp != 0);
+            }
+            if mvd != [[0; 2]; 2] {
                 amvr_precision(w, c, amvr).expect("valid AMVR precision");
             }
         }
@@ -254,6 +291,56 @@ fn amvp_data(
         }
         InterSyntax::Merge(_) | InterSyntax::SubblockMerge(_) => {
             unreachable!("AMVP data of a merge CU")
+        }
+    }
+}
+
+/// The lists an AMVP CU of a B slice predicts from (`inter_pred_idc`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Direction {
+    /// `PRED_L0` or `PRED_L1`.
+    One(u8),
+    /// `PRED_BI`.
+    Both,
+}
+
+/// The `inter_direction` context of the bin choosing between the lists.
+const LIST_BIN_CONTEXT: usize = 5;
+
+/// §9.3.4.2.2 (Table 132): the context of `inter_pred_idc`'s first bin,
+/// whether both lists are used, by the CU's size.
+fn both_lists_context(cu: &nc_encoder::Block) -> usize {
+    // Units of 4x8 and 8x4 samples code no such bin; ours are 8x8 and up.
+    debug_assert!(cu.width() + cu.height() > 12);
+    7 - ((1 + usize::from(cu.log2_width) + usize::from(cu.log2_height)) >> 1)
+}
+
+/// §7.3.11.7 `inter_pred_idc` of CU `cu` (§9.3.3.9): whether both lists,
+/// then which one.
+fn inter_direction(
+    w: &mut impl Bins,
+    c: &mut Contexts,
+    cu: &nc_encoder::Block,
+    direction: Direction,
+) {
+    let both = &mut c.inter_direction[both_lists_context(cu)];
+    put(w, both, direction == Direction::Both);
+    if let Direction::One(list) = direction {
+        put(w, &mut c.inter_direction[LIST_BIN_CONTEXT], list != 0);
+    }
+}
+
+/// Estimated bits of [`inter_direction`], without changing state.
+pub(crate) fn inter_direction_bits(
+    c: &Contexts,
+    cu: &nc_encoder::Block,
+    direction: Direction,
+) -> f32 {
+    let both = c.inter_direction[both_lists_context(cu)];
+    match direction {
+        Direction::Both => both.bits(true),
+        Direction::One(list) => {
+            both.bits(false) + c.inter_direction[LIST_BIN_CONTEXT].bits(list != 0)
         }
     }
 }
@@ -557,6 +644,7 @@ const MVD_TAIL_BITS: [f32; MVD_LENGTHS] = {
 /// which are read once: pricing a vector is then a table lookup per MVD
 /// component. Set-up is a few vector instructions, so it pays from the
 /// first vector on (each is priced against two predictors or more).
+#[derive(Debug)]
 pub(crate) struct AmvpRates {
     /// One MVD component, by the bit length of its magnitude.
     component: [f32; MVD_LENGTHS],
@@ -619,6 +707,46 @@ impl AmvpRates {
                 if bits < best.2 {
                     best = (amvr, index, bits);
                 }
+            }
+        }
+        best
+    }
+
+    /// The cheapest way to code vectors `mvs` into both lists against each
+    /// list's predictors: the precision, one for both, each list's
+    /// predictor index, and the estimated bits. As [`Self::vector_coding`],
+    /// a coarser precision needs a nonzero MVD, in either list.
+    pub(crate) fn pair_coding(
+        &self,
+        amvp: &[AmvpLists; 2],
+        mvs: [Mv16; 2],
+    ) -> (Amvr, [usize; 2], f32) {
+        let mut best = (Amvr::Quarter, [0; 2], f32::INFINITY);
+        for amvr in Amvr::ALL
+            .into_iter()
+            .filter(|a| mvs.iter().all(|&mv| a.holds(mv)))
+        {
+            let mut zero = true;
+            let mut mvp = [0; 2];
+            let mut bits = 0.;
+            for list in 0..2 {
+                let priced = amvp[list][amvr as usize].map(|pred| {
+                    let delta = mvd_of(mvs[list], pred, amvr);
+                    (delta == [0; 2], self.mvd(delta))
+                });
+                let cost = [0, 1].map(|index| priced[index].1 + self.mvp[index]);
+                mvp[list] = usize::from(cost[1] < cost[0]);
+                zero &= priced[mvp[list]].0;
+                bits += cost[mvp[list]];
+            }
+            if zero && amvr != Amvr::Quarter {
+                continue;
+            }
+            if !zero {
+                bits += self.amvr[amvr as usize];
+            }
+            if bits < best.2 {
+                best = (amvr, mvp, bits);
             }
         }
         best

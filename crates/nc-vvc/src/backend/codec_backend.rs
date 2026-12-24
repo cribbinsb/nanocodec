@@ -3,9 +3,9 @@
 //! the coding modules beside this one.
 
 use super::alf_search::{AlfSearch, AlfSearchParams};
-use super::references::{PRIMARY_REF_IDX, sequence_tools};
+use super::references::{CachedMotion, PRIMARY_REF_IDX, sequence_tools};
 use super::sao_search::{SaoSearch, SaoSearchParams};
-use super::unit_coding::Rounding;
+use super::unit_coding::{IntraCoding, Rounding};
 use super::{
     ALF_APS_ID, DEFAULT_PARAMS, ItemPricing, KEY_QP_OFFSET_AT_REFERENCE, LAMBDA_AT_QP12,
     LEAF_SIZES, RATE_MODEL, VVC_LOOP_FILTER_REACH, VvcBackend, block_qp, check_config,
@@ -14,10 +14,11 @@ use super::{
 use crate::cabac::CabacWriter;
 use crate::chroma_qp::ChromaQpTable;
 use crate::coding_tree::TreeSplit;
-use crate::contexts::Contexts;
-use crate::motion::{MotionGrid, Mv16};
+use crate::contexts::{Contexts, SliceKind};
+use crate::motion::{Motion, MotionGrid, Mv16};
 use crate::recon::{ChromaLambdaScales, LevelTrim};
 use crate::references::References;
+use crate::syntax::AmvpRates;
 use crate::{VvcParams, headers, syntax, transform_tree};
 use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex};
@@ -30,6 +31,18 @@ use nc_encoder::{
 };
 
 impl CodecBackend for VvcBackend {
+    /// Pictures between two others are B slices over the preceding and the
+    /// following picture (`references.rs`, `motion/bi.rs`).
+    const OUTPUT_DELAY: nc_encoder::Support = nc_encoder::Support::Provided;
+    /// Any B pattern in any number of sub-layers: the picture between in the
+    /// highest, both anchors in the lowest (`nc-encoder` `structure.rs`).
+    const REORDERED_LAYERS: bool = true;
+    const STAND_IN_REPEATS_ANCHOR: bool = false;
+    const SPLIT_PAIR: Option<nc_encoder::PairSplitter> = None;
+    const SPATIAL_FRAMING: nc_encoder::SpatialFraming = nc_encoder::SpatialFraming::NONE;
+    const PAIR_SKIP: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the pair is offered as a merge candidate and decided with the others",
+    );
     const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "no entropy-context chain: CABAC restarts in every slice (H.266 §9.3.2.2), so there is no context to carry between pictures",
     );
@@ -40,9 +53,7 @@ impl CodecBackend for VvcBackend {
 
     type LeafChoices = ();
 
-    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "not implemented: bi-prediction from two reference pictures (H.266 §7.4.11.7 inter_pred_idc); codec-hook-inventory-2026-12-04.md tool families",
-    );
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Provided;
     const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "not implemented: generalised-B bi-prediction from one picture (H.266 §7.4.11.7); codec-hook-inventory-2026-12-04.md tool families",
     );
@@ -227,6 +238,8 @@ impl CodecBackend for VvcBackend {
         let geometry = headers::Geometry::new(config.width, config.height, ctu_log2)
             .with_partitioning(partitioning);
         let (long_term_slot, tools) = sequence_tools(&params, config);
+        // The long-term slot is the first one the structure does not use.
+        let structure_slots = nc_encoder::configured_long_term_slot(config);
         let trellis = crate::trellis::TrellisQuant::from_params(
             &nc_encoder::QuantParams::from_overrides(&config.params),
             params.trellis_round_up >= 0.5,
@@ -310,22 +323,27 @@ impl CodecBackend for VvcBackend {
             alf: crate::alf::Decision::default(),
             alf_search: AlfSearch::new(&AlfSearchParams::from_overrides(&config.params)),
             current: None,
+            current_both: None,
             cached_luma: None,
             cached_luma_samples: Vec::new(),
             inter_predictions: Default::default(),
+            pair_first: Vec::new(),
             unit_prediction: Vec::new(),
             cclm: crate::cclm::CclmScratch::default(),
             cclm_lambda_scale: params.cclm_lambda_scale,
             mip_rd_candidates: params.mip_rd_candidates.round() as usize,
             rd_prediction: std::cell::RefCell::default(),
             rd_best_prediction: std::cell::RefCell::default(),
+            amvp_rates: AmvpRates::new(&Contexts::new(config.quantizer, false)),
             contexts: Contexts::new(config.quantizer, false),
             inter: false,
             encoder_info: None,
             poc: 0,
             next_poc: 0,
+            key_index: 0,
             temporal_layers: config.temporal_layers,
-            references: References::new(config.temporal_layers, long_term_slot, &tools),
+            structure_slots,
+            references: References::new(structure_slots, long_term_slot, &tools),
             active_ref: PRIMARY_REF_IDX,
             lambda: 1.,
             headroom_step: 1.,
@@ -337,7 +355,7 @@ impl CodecBackend for VvcBackend {
                 ctu_log2,
                 tools.merge_candidates,
             )
-            .with_slots(nc_encoder::reference_slots(config.temporal_layers)),
+            .with_slots(structure_slots),
             block_qp: None,
             // pps_luma_beta_offset_div2 and pps_luma_tc_offset_div2
             // (§7.4.3.5): the encoder codes the standard filter strength.
@@ -417,9 +435,26 @@ impl CodecBackend for VvcBackend {
         if filter != Filter::HevcLuma {
             return;
         }
-        self.cached_luma_samples.clear();
-        self.cached_luma_samples.extend_from_slice(prediction);
-        self.cached_luma = Some((*block, mv, self.active_ref));
+        self.keep_luma(block, CachedMotion::Single(mv, self.active_ref), prediction);
+    }
+
+    /// Exact as one vector's: the ranking averages HEVC's compound samples with
+    /// HEVC's rounding, which [`inter::predict_pair_into`] does too, and the pairs
+    /// offered (`pair_merge_candidates`) are on the quarter-sample grid.
+    ///
+    /// [`inter::predict_pair_into`]: crate::inter::predict_pair_into
+    fn cache_pair_luma(
+        &mut self,
+        block: &Block,
+        first_mv: Mv,
+        second: ReferenceChoice,
+        prediction: &[u8],
+    ) {
+        // No other pair is offered (`supports_primary_pair`).
+        if let ReferenceChoice::Compound { secondary_mv } = second {
+            let motion = CachedMotion::Pair([first_mv, secondary_mv]);
+            self.keep_luma(block, motion, prediction);
+        }
     }
 
     fn lambda(&self) -> f32 {
@@ -712,6 +747,57 @@ impl CodecBackend for VvcBackend {
         self.set_active_ref(reference.single_index());
     }
 
+    /// In a B picture between its references a CU may average both
+    /// (`inter_pred_idc` `PRED_BI`, H.266 §8.5.6.6.2).
+    fn supports_compound_reference(&self) -> bool {
+        self.slice_kind() == SliceKind::Bi
+    }
+
+    /// Averages off the quarter-sample grid (pairwise ones) are not offered,
+    /// as in `mv_candidates`; each pair is offered once.
+    fn pair_merge_candidates(&mut self, block: &Block, out: &mut Vec<(Mv, ReferenceChoice)>) {
+        for [preceding, following] in self.both_predictors(block).merged_pairs() {
+            if let (Some(primary_mv), Some(secondary_mv)) =
+                (preceding.quarter(), following.quarter())
+            {
+                let pair = (primary_mv, ReferenceChoice::Compound { secondary_mv });
+                if !out.contains(&pair) {
+                    out.push(pair);
+                }
+            }
+        }
+    }
+
+    fn compound_mode_bits(&mut self, block: &Block, primary_mv: Mv, secondary_mv: Mv) -> f32 {
+        let mvs = [primary_mv, secondary_mv].map(Mv16::from_quarter);
+        self.pair_syntax(block, mvs).1
+    }
+
+    fn encode_compound_block(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &nc_common::Source<'_>,
+        primary_reference: &Picture,
+        secondary_reference: &Picture,
+        recon: &mut Picture,
+    ) {
+        let (PredictionMode::Inter(primary_mv), ReferenceChoice::Compound { secondary_mv }) =
+            (decision.mode, decision.reference)
+        else {
+            unreachable!("the engine averages the primary and the secondary reference here")
+        };
+        self.begin_block_qp(decision.qp_offset);
+        self.set_active_ref(PRIMARY_REF_IDX);
+        let motion = Motion::Pair([primary_mv, secondary_mv].map(Mv16::from_quarter));
+        self.code_cu(
+            block,
+            (Some(motion), IntraCoding::NONE),
+            (source, [Some(primary_reference), Some(secondary_reference)]),
+            recon,
+        );
+    }
+
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.rate_control = enabled;
     }
@@ -736,6 +822,8 @@ impl CodecBackend for VvcBackend {
             // Not taken: no VVC decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
             noise_sigma: _,
             refresh,
+            // Nothing to do: a picture parses whatever its references hold.
+            beside_refresh: _,
             chroma_error_ratio,
         } = context;
         self.psy_rd = *psy_rd;
@@ -775,29 +863,41 @@ impl CodecBackend for VvcBackend {
         self.alf = crate::alf::Decision::default();
         self.inter = plan.frame_type == FrameType::Inter;
         self.inter_intra_search.begin_picture();
-        self.poc = if self.inter { self.next_poc } else { 0 };
+        if !self.inter {
+            self.key_index = plan.index;
+        }
+        // Pictures coded in display order count themselves; else the POC is
+        // the display place, which leaves a place for the picture between.
+        self.poc = if self.tools.output_delay {
+            (plan.index - self.key_index) as u16
+        } else if self.inter {
+            self.next_poc
+        } else {
+            0
+        };
+        self.references.begin(plan.references, self.poc, self.inter);
         // Planned past QP 63 (`FramePlan::lambda_scale`): λ follows the
         // planned step, and residual is thinned and proven zero against it
         // (√ of the λ scale times the coded step), as HEVC does.
         self.lambda =
             LAMBDA_AT_QP12 * 2f32.det_powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
         self.headroom_step = plan.lambda_scale.sqrt();
-        self.contexts =
-            Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
+        self.contexts = self.slice_contexts();
+        self.amvp_rates = AmvpRates::new(&self.contexts);
         let decision =
             (self.tools.dep_quant && self.dep_quant_search.decide).then_some(&self.contexts.coeff);
         for scratch in &mut *self.quant_scratch {
             scratch.set_decision_contexts(decision);
         }
         self.begin_block_qp_frame();
-        self.references.begin(plan.references, self.poc, self.inter);
         self.motion.select_references(
-            plan.references.reference.slot,
+            self.references.plan.collocated_slot(),
             self.references.syntax.active_references(),
+            self.references.syntax.following,
         );
         self.active_ref = PRIMARY_REF_IDX;
         self.motion.reset(self.temporal_mvp());
-        self.current = None;
+        self.forget_predictors();
         self.cached_luma = None;
         // The engine codes every accepted static skip at once; a picture
         // starts with none pending and no intra screen of its own.
@@ -809,7 +909,7 @@ impl CodecBackend for VvcBackend {
         self.items.push(syntax::Item::Ctu { x, y });
         self.begin_quant_group(x, y);
         self.motion.begin_ctu(x);
-        self.current = None;
+        self.forget_predictors();
     }
 
     fn write_partition(&mut self, node: &Block, split: bool) {
@@ -884,104 +984,25 @@ impl CodecBackend for VvcBackend {
     ) {
         self.begin_block_qp(decision.qp_offset);
         self.set_active_ref(decision.reference.single_index());
-        let (mode, (intra_mode, mut chroma_mode, isp)) =
+        let (mode, (intra_mode, chroma_mode, isp)) =
             self.block_mode(block, decision, source, reference, reconstruction);
         let motion = self.block_motion(block, mode, source, reference);
         // A sub-partitioned luma quantised to nothing is coded whole instead.
-        let mut isp_luma = isp.and_then(|split| {
+        let isp_luma = isp.and_then(|split| {
             self.reconstruct_isp(block, split, intra_mode, source, reconstruction)
                 .map(|luma| (split, luma))
         });
-        let isp = isp_luma.as_ref().map(|&(split, _)| split);
-        let mut levels: [Vec<i32>; 3] = Default::default();
-        let max_tb_log2 = self.tools.max_tb_log2();
-        let count = transform_tree::count(block, max_tb_log2);
-        let quantizers = self.quantizers();
-        let mut unit_prediction = std::mem::take(&mut self.unit_prediction);
-        let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
-        let (mut mts, mut lfnst) = (0, 0);
-        let intra_direction = motion.is_none().then_some(intra_mode);
-        let search = self.transform_search(block, intra_direction);
-        for plane in PlaneIndex::ALL {
-            if plane == PlaneIndex::Y
-                && let Some((_, luma)) = isp_luma.take()
-            {
-                levels[0] = luma;
-                continue;
-            }
-            if plane == PlaneIndex::U && motion.is_none() {
-                let modes = (crate::mip::as_direction(intra_mode), chroma_mode);
-                chroma_mode = self.choose_cclm(source, reconstruction, block, modes);
-            }
-            let shift = usize::from(plane != PlaneIndex::Y);
-            let mut buffer = std::mem::take(&mut self.inter_predictions[plane as usize]);
-            let inter_prediction = motion.map(|motion| {
-                self.inter_prediction(
-                    block,
-                    &motion,
-                    plane,
-                    reference.expect("inter frame reference"),
-                    &mut buffer,
-                );
-                &buffer
-            });
-            let mut quant = quantizers.plane(plane, motion.is_none());
-            quant.lfnst_zero_out = plane != PlaneIndex::Y && lfnst != 0;
-            // Implicit MTS leaves a MIP CU the DCT-II (§8.7.4.1).
-            if crate::mip::Mip::of(intra_mode).is_some() && motion.is_none() {
-                quant.transform = crate::mts::Selection::Dct2;
-            }
-            let searched = plane == PlaneIndex::Y && (search.mts || search.lfnst);
-            let direction = [intra_mode, chroma_mode][shift];
-            for (index, tu) in transform_tree::units(block, max_tb_log2).enumerate() {
-                let prediction = match &inter_prediction {
-                    Some(prediction) if tu == *block => prediction,
-                    Some(prediction) => {
-                        transform_tree::extract(
-                            prediction,
-                            block,
-                            &tu,
-                            shift,
-                            &mut unit_prediction,
-                        );
-                        &unit_prediction
-                    }
-                    None => {
-                        let unit = (&tu, block);
-                        let mode = (plane, direction);
-                        self.intra_prediction(reconstruction, unit, mode, &mut unit_prediction);
-                        &unit_prediction
-                    }
-                };
-                let unit = (tu.x >> shift, tu.y >> shift, tu.width() >> shift);
-                let (level, unit_mts, unit_lfnst) = self.code_unit(
-                    (source, reconstruction),
-                    (block, plane, intra_direction, searched.then_some(search)),
-                    (unit, prediction),
-                    (quant, lambdas),
-                );
-                mts = mts.max(unit_mts);
-                lfnst = lfnst.max(unit_lfnst);
-                transform_tree::place(&mut levels[plane as usize], count, index, level);
-            }
-            self.inter_predictions[plane as usize] = buffer;
-        }
-        self.unit_prediction = unit_prediction;
-        let residual =
-            transform_tree::coded_units(block, isp, &levels, self.tools.max_tb_log2()).any();
-        let qp_delta = self.end_block_qp(block, residual);
-        self.push_leaf(
+        let intra = IntraCoding {
+            mode: intra_mode,
+            chroma_mode,
+            isp: isp_luma,
+        };
+        self.code_cu(
             block,
-            motion,
-            levels,
-            (intra_mode, chroma_mode, isp),
-            qp_delta,
-            (mts, lfnst),
+            (motion, intra),
+            (source, [reference, None]),
+            reconstruction,
         );
-        self.current = None;
-        self.repeat_block = None;
-        // The next CU's decision starts from the previous picture.
-        self.active_ref = PRIMARY_REF_IDX;
     }
 
     /// Deblocking and the SAO and ALF decisions run on every picture; an unread
@@ -1010,12 +1031,17 @@ impl CodecBackend for VvcBackend {
         self.filter_ctu_row(source, recon, row);
     }
 
+    /// Nothing: the anchor's own output order shows it (H.266 §C.5.2.3).
+    fn drop_between(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
     fn commit_frame(&mut self) {
         // Recode attempts and dropped frames must not advance the reference
         // POC or replace the collocated motion.
         self.next_poc = self.poc.wrapping_add(1);
         if self.tools.temporal_mvp {
-            for slot in 0..nc_encoder::reference_slots(self.temporal_layers) {
+            for slot in 0..self.structure_slots {
                 if self.references.plan.refresh.contains(slot) {
                     self.motion.store_motion_field(slot);
                 }
@@ -1038,8 +1064,8 @@ impl CodecBackend for VvcBackend {
         let alf_enabled = self.alf.ctbs.iter().any(Option::is_some);
         let signalled = self.alf.signalled.is_some();
         let mut cabac = CabacWriter::new();
-        let mut contexts =
-            Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
+        let mut contexts = self.slice_contexts();
+        let slice_syntax = self.slice_syntax();
         for item in &self.items {
             match item {
                 syntax::Item::Ctu { x, y } => {
@@ -1097,7 +1123,7 @@ impl CodecBackend for VvcBackend {
                         &mut cabac,
                         &mut contexts,
                         &self.dsp,
-                        (self.inter, self.references.syntax.active, self.tools),
+                        slice_syntax,
                         neighbours,
                         coding,
                     );
@@ -1117,19 +1143,20 @@ impl CodecBackend for VvcBackend {
                 headers::nal(headers::PREFIX_SEI_NUT, sei, &mut out);
             }
         }
+        let temporal_id = self.references.plan.temporal_id();
         // Each picture carries the bank it uses, so no picture depends on
         // another's APS (a lost picture never breaks a later one).
         if let Some(bank) = self.alf.signalled.as_ref().filter(|_| alf_enabled) {
             headers::temporal_nal(
                 headers::PREFIX_APS_NUT,
-                self.references.plan.position.layer,
+                temporal_id,
                 &bank.rbsp(ALF_APS_ID),
                 &mut out,
             );
         }
         headers::temporal_nal(
             self.picture_kind().nal_type(),
-            self.references.plan.position.layer,
+            temporal_id,
             &slice,
             &mut out,
         );

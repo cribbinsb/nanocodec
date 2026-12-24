@@ -362,7 +362,18 @@ impl Decoder {
         self.ready.pop_front()
     }
 
-    /// Make every pending picture due (end of stream).
+    /// Pictures decoded but not output yet: they wait for one that is shown
+    /// before them ([`Self::flush`] makes them due).
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        match &self.instance {
+            Instance::Eight(core) => core.queue.len(),
+            Instance::High(core) => core.queue.len(),
+        }
+    }
+
+    /// Make every pending picture due: at the end of the stream, or when their
+    /// time has come by the caller's clock and the one before them is missing.
     pub fn flush(&mut self) {
         // A last partitioned slice that fails drops its picture, as in
         // `push_nal`; the end of the stream has no error to report it by.

@@ -257,20 +257,51 @@ pub fn planes_within(
     source: &Source<'_>,
     prediction: &Picture,
     planes: SkipPlanes,
-    [luma_limit, block_limit, dc_limit]: [u32; 3],
+    limits: [u32; 3],
 ) -> Option<bool> {
     for &plane in planes.planes() {
         let pair = plane_pair(plane, block, source, prediction, Displacement::ZERO)?;
-        let passes = if plane == PlaneIndex::Y {
-            rows_within(dsp, &pair, luma_limit, None)
-        } else {
-            rows_within(dsp, &pair, block_limit, Some(dc_limit))
-        };
-        if !passes {
+        if !pair_within(dsp, plane, &pair, limits) {
             return Some(false);
         }
     }
     Some(true)
+}
+
+/// [`planes_within`] of one `plane` of `block`, `predicted` in the codec's own
+/// buffer. `None` where the source does not hold the block.
+#[must_use]
+pub fn plane_within(
+    dsp: &Dsp,
+    block: &Block,
+    source: &Source<'_>,
+    (plane, predicted): (PlaneIndex, &PlaneView<'_>),
+    limits: [u32; 3],
+) -> Option<bool> {
+    let shift = usize::from(plane != PlaneIndex::Y);
+    let (x, y) = (block.x >> shift, block.y >> shift);
+    let (width, height) = (block.width() >> shift, block.height() >> shift);
+    let src = source.plane(plane).region(x, y, width, height)?;
+    Some(pair_within(dsp, plane, &(src, *predicted), limits))
+}
+
+/// The SAD test of the plane `pair` of one block: a unit's by its own kernel,
+/// a larger one's by rows of cells.
+#[inline]
+fn pair_within(
+    dsp: &Dsp,
+    plane: PlaneIndex,
+    pair: &PlanePair<'_>,
+    [luma_limit, block_limit, dc_limit]: [u32; 3],
+) -> bool {
+    let (src, from) = pair;
+    let extent = (src.width(), src.height());
+    match (plane, extent) {
+        (PlaneIndex::Y, (UNIT, UNIT)) => dsp.macroblock_luma_within(src, from, luma_limit),
+        (PlaneIndex::Y, _) => rows_within(dsp, pair, luma_limit, None),
+        (_, (CELL, CELL)) => dsp.macroblock_chroma_within(src, from, (block_limit, dc_limit)),
+        _ => rows_within(dsp, pair, block_limit, Some(dc_limit)),
+    }
 }
 
 /// The 8x8 cells in a row of the widest block the test is offered: a

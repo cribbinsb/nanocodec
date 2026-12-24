@@ -6,7 +6,6 @@
 use super::Encoder;
 use super::FrameDecision;
 use super::construct::{max_quantizer, min_quantizer};
-use super::frame_schedule::cadence_motion_hint;
 use crate::aq::BlockAq;
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::in_frame_rate::{superblock_weights, watch_grid};
@@ -59,6 +58,9 @@ impl<B: CodecBackend> Encoder<B> {
                 .and_then(|a| a.pre().scene().static_share())
                 .is_some_and(|share| f64::from(share) >= DUPLICATE_STATIC_SHARE)
             && references.position.is_flat()
+            // A place passed on would put the pictures between on the
+            // anchors' places (`delay.rs`).
+            && references.reordered.is_none()
             // The encoder's own running stillness and cadence places, which
             // `passes_cadence_place` shifts.
             && self.plugged_in_motion()
@@ -109,7 +111,7 @@ impl<B: CodecBackend> Encoder<B> {
         // Scene: how does the picture move (the QP cadence's motion gate)?
         let cadence_motion = motion.zip(pre).and_then(|(motion, pre)| {
             let scene = motion.scene(pre);
-            cadence_motion_hint(scene, references.reference.distance, self.layer.width)
+            self.cadence_motion(scene, references.reference.distance)
         });
         let quantizer = if let Some(quantizer) = self.plugged_quantizer() {
             let forced = self.forced_quantizer.take();
@@ -141,12 +143,14 @@ impl<B: CodecBackend> Encoder<B> {
                     .map_or(0., f64::from),
                 cadence_motion,
             );
-            let step = self.quantizer_steps[self.config.quantizer as usize]
-                * step_ratio(
-                    self.layer
-                        .cadence
-                        .offset(index.saturating_sub(self.layer.cadence_origin), strength),
-                );
+            // The pictures no later mini-GOP predicts from stand outside the cadence.
+            let distance = index.saturating_sub(self.layer.cadence_origin);
+            let before_key = self.key_horizon(false) == Some(1);
+            let offset = self
+                .reordered_offsets
+                .of_picture(&references, distance, before_key)
+                .unwrap_or_else(|| self.layer.cadence.offset(distance, strength));
+            let step = self.quantizer_steps[self.config.quantizer as usize] * step_ratio(offset);
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
         } else {
             self.config.quantizer

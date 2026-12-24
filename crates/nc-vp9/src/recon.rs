@@ -172,6 +172,52 @@ pub(crate) fn predict_inter(
     }
 }
 
+/// The average of the predictions from `references` at `mvs` of every plane of a
+/// block into `packed`, laid out as [`predict_inter`]'s (VP9 §8.5.2,
+/// `isCompound`). Both references have the frame's size. `luma`, when given, is
+/// the block's luma average already made with `filter`.
+pub(crate) fn predict_average(
+    dsp: &nc_dsp::Dsp,
+    scratch: &mut InterScratch,
+    packed: &mut [u8],
+    (references, position): ([&Picture; 2], &BlockPosition),
+    (mvs, filter): ([Mv; 2], nc_dsp::Vp9Filter),
+    luma: Option<&[u8]>,
+) {
+    let mut offset = 0;
+    for plane in PlaneIndex::ALL {
+        let ss = usize::from(plane != PlaneIndex::Y);
+        let side = (position.size * MI_SIZE) >> ss;
+        let out = &mut packed[offset..offset + side * side];
+        offset += side * side;
+        if let (PlaneIndex::Y, Some(luma)) = (plane, luma) {
+            out.copy_from_slice(&luma[..side * side]);
+            continue;
+        }
+        let window = &mut scratch.window;
+        inter_pred::predict(
+            dsp,
+            references[0],
+            plane,
+            position,
+            mvs[0],
+            filter,
+            window,
+            out,
+        );
+        inter_pred::average(
+            dsp,
+            references[1],
+            plane,
+            position,
+            mvs[1],
+            filter,
+            window,
+            out,
+        );
+    }
+}
+
 fn write_block_const<const SIDE: usize>(
     recon: &mut Picture,
     plane: PlaneIndex,

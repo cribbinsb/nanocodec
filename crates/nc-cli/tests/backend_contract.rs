@@ -44,11 +44,11 @@
 //!   codes as in a stream without them where the syntax is per frame (AV1,
 //!   VP9, AV2), and AV1 codes fixed-QP keys with block offsets at either
 //!   end of its quantizer table.
-use nc_common::{Picture, PlaneIndex, Source};
+use nc_common::{Picture, PlaneIndex, RawFrame, Source};
 use nc_encoder::{
-    Block, BlockDecision, Codec, CodecBackend, ConfigError, Encoder, EncoderConfig, FramePlan,
-    FrameRate, FrameType, Mv, ParamError, ParamOverrides, ParamSpec, PredictionMode, RandomPaths,
-    StreamSignal, Support,
+    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncodedFrame, Encoder, EncoderConfig,
+    FramePlan, FrameRate, FrameType, Mv, ParamError, ParamOverrides, ParamSpec, PredictionMode,
+    RandomPaths, StreamSignal, Support,
 };
 
 const SIDE: usize = 64;
@@ -102,7 +102,7 @@ fn refuses_what_it_lacks<B: CodecBackend>(codec: Codec) {
     for need in nc_encoder::capability_needs::<B>() {
         let mut params = ParamOverrides::default();
         params.set(need.setting, need.on_from);
-        let built = Encoder::<B>::new(config(codec, params));
+        let built = Encoder::<B>::new_delayed(config(codec, params));
         match need.support {
             Support::Provided => assert!(built.is_ok(), "{codec:?} {}", need.setting),
             Support::Unsupported(reason) => assert!(
@@ -127,11 +127,22 @@ fn stress_paths<B: CodecBackend>(codec: Codec, extra: &[(&str, f32)]) -> RandomP
     for &(name, value) in extra {
         params.set(name, value);
     }
-    let mut encoder = Encoder::<B>::new(config(codec, params)).unwrap();
+    let mut encoder = Encoder::<B>::new_delayed(config(codec, params)).unwrap();
+    let mut coded = 0;
+    let mut note = |unit: Option<EncodedFrame>| {
+        let Some(unit) = unit else { return false };
+        assert_ne!(unit.data.len(), 0, "{codec:?} {extra:?} unit {coded}");
+        coded += 1;
+        true
+    };
     for index in 0..FRAMES {
-        let unit = encoder.encode(&frame(index)).data;
-        assert_ne!(unit.len(), 0, "{codec:?} {extra:?} frame {index}");
+        let picture = frame(index);
+        let raw = RawFrame::from_picture(&picture);
+        note(encoder.encode_delayed(&raw, None).unwrap());
+        while note(encoder.encode_waiting()) {}
     }
+    note(encoder.finish_delayed());
+    assert_eq!(coded, FRAMES, "{codec:?} {extra:?}");
     encoder.random_paths().expect("the stress test is on")
 }
 
@@ -141,6 +152,17 @@ fn stress_paths<B: CodecBackend>(codec: Codec, extra: &[(&str, f32)]) -> RandomP
 /// low-delay pair (`decision.bi_pair`), rectangular shapes (`vvc.mtt`).
 /// Counted, so an encode that silently takes none of them fails.
 fn codes_its_optional_paths<B: CodecBackend>(codec: Codec) {
+    if B::OUTPUT_DELAY.provided() {
+        // A picture between two others is coded from either and from both.
+        let pairs = stress_paths::<B>(
+            codec,
+            &[("structure.delay_frames", 1.), ("structure.pattern", 4.)],
+        );
+        assert!(
+            pairs.secondary > 0 && pairs.compound > 0,
+            "{codec:?} {pairs:?}"
+        );
+    }
     let plain = stress_paths::<B>(codec, &[("refs.second", 1.)]);
     assert!(
         plain.leaves > plain.intra && plain.intra > 0,
@@ -151,13 +173,18 @@ fn codes_its_optional_paths<B: CodecBackend>(codec: Codec) {
             let spatial = stress_paths::<B>(codec, &[("spatial.layers", 2.)]);
             assert!(spatial.secondary > 0, "{codec:?} {spatial:?}");
             // Pinned here, not read from the capability under test: AV1
-            // codes compound, VP9 has none.
+            // codes compound anywhere, VP9 only between references on either
+            // side of the picture (§6.3.12), so in a picture between two others.
             assert_eq!(
                 spatial.compound > 0,
                 codec == Codec::Av1,
                 "{codec:?} {spatial:?}"
             );
-            assert_eq!(B::COMPOUND.provided(), codec == Codec::Av1, "{codec:?}");
+            let pairs = stress_paths::<B>(
+                codec,
+                &[("structure.delay_frames", 1.), ("structure.pattern", 4.)],
+            );
+            assert!(pairs.compound > 0, "{codec:?} {pairs:?}");
         }
         Codec::Hevc => {
             let pair = stress_paths::<B>(codec, &[("decision.bi_pair", 1.)]);
@@ -167,8 +194,26 @@ fn codes_its_optional_paths<B: CodecBackend>(codec: Codec) {
             let shapes =
                 stress_paths::<B>(codec, &[("vvc.mtt", 2.), ("planner.inter_min_log2", 3.)]);
             assert!(shapes.shapes > 0, "{codec:?} {shapes:?}");
+            let pairs = stress_paths::<B>(
+                codec,
+                &[("structure.delay_frames", 1.), ("structure.pattern", 4.)],
+            );
+            assert!(
+                pairs.compound > 0 && pairs.secondary > 0,
+                "{codec:?} {pairs:?}"
+            );
         }
-        _ => {}
+        Codec::Av2 => {
+            let pairs = stress_paths::<B>(
+                codec,
+                &[("structure.delay_frames", 1.), ("structure.pattern", 4.)],
+            );
+            assert!(
+                pairs.compound > 0 && pairs.secondary > 0,
+                "{codec:?} {pairs:?}"
+            );
+        }
+        Codec::H264 => {}
     }
 }
 

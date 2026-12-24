@@ -10,6 +10,7 @@ macro_rules! inert_hooks {
     (families) => {
         const COMPOUND: $crate::Support = $crate::Support::Unsupported("test backend");
         const PRIMARY_PAIR: $crate::Support = $crate::Support::Unsupported("test backend");
+        const PAIR_SKIP: $crate::Support = $crate::Support::Unsupported("test backend");
         const CODED_COPIES: $crate::Support = $crate::Support::Unsupported("test backend");
     };
     (square) => {

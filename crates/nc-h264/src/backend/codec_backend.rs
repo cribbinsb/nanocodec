@@ -17,8 +17,8 @@ use crate::deblock::{DeblockControl, Deblocking, deblock_mb_row};
 use crate::macroblock::{MbQuantizers, Prediction, Residual, ResidualKind};
 use crate::mbqp::QpTracker;
 use crate::mc::McKernels;
-use crate::params::{Entropy, StreamParams, idr_slice_header, p_slice_header};
-use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
+use crate::params::{Entropy, StreamParams, idr_slice_header, inter_slice_header};
+use crate::references::{NAL_REF_IDC_IDR, StreamReferences};
 use crate::syntax::{CodedMb, write_skip_run};
 use crate::{H264Params, deblock};
 use core::cell::Cell;
@@ -29,10 +29,20 @@ use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, DecisionParams, EncoderConfig, FramePlan,
     FrameType, KeptInter, KeptLeaf, Mv, PredictionMode, QuantParams, ReferenceChoice, RowFilter,
-    long_term_slot, reference_slots, uses_long_term_slot,
+    configured_long_term_slot, delays_output, uses_long_term_slot,
 };
 
 impl CodecBackend for H264Backend {
+    /// B slices, picture order counts and the reordering in the VUI
+    /// (`backend/bidirectional.rs`, `references/reordered.rs`).
+    const OUTPUT_DELAY: nc_encoder::Support = nc_encoder::Support::Provided;
+    /// `nal_ref_idc` names a picture's layer in a B pattern as in any other.
+    const REORDERED_LAYERS: bool = true;
+    const STAND_IN_REPEATS_ANCHOR: bool = false;
+    const SPLIT_PAIR: Option<nc_encoder::PairSplitter> = None;
+    const SPATIAL_FRAMING: nc_encoder::SpatialFraming = nc_encoder::SpatialFraming::NONE;
+    /// `B_Skip` where spatial direct averages both lists (§8.4.1.2.2).
+    const PAIR_SKIP: nc_encoder::Support = nc_encoder::Support::Provided;
     const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "no entropy-context chain: CABAC and CAVLC restart in every slice (H.264 §9.3.1), so there is no context to carry between pictures",
     );
@@ -46,11 +56,10 @@ impl CodecBackend for H264Backend {
 
     type LeafChoices = ();
 
-    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "the subset codes P slices only: no B-slice bi-prediction (H.264 §7.4.3 slice_type)",
-    );
+    /// In B slices, between their two references.
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Provided;
     const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "the subset codes P slices only: no B-slice bi-prediction (H.264 §7.4.3 slice_type)",
+        "not implemented: B slices are coded only between two references, not with one picture in both lists (H.264 §8.2.4.2.3)",
     );
     /// The macroblock records (`mbs`) answer `coded_zero_copy`.
     const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Provided;
@@ -213,11 +222,13 @@ impl CodecBackend for H264Backend {
         let tuning = H264Params::from_overrides(&config.params);
         let (rd_lambda, satd_lambda) = frame_weights(qp);
         let long_term = uses_long_term_slot(&config.params);
+        // The long-term picture's slot follows the structure's.
+        let structure_slots = configured_long_term_slot(config);
+        let long_term_slot = long_term.then_some(structure_slots);
+        let reordering = delays_output(&config.params);
         let mut params = StreamParams::new(config.width, config.height, config.frame_rate)
-            .with_structure(
-                config.temporal_layers,
-                reference_slots(config.temporal_layers),
-            )
+            .with_structure(config.temporal_layers, structure_slots)
+            .with_reordering(reordering)
             .with_signal(config.signal);
         if long_term {
             params = params.with_long_term_reference();
@@ -263,10 +274,7 @@ impl CodecBackend for H264Backend {
                 tuning.scaling_list >= 0.5,
             ),
             slice: SliceKind::I,
-            references: ReferenceTracker::new(
-                long_term.then(|| long_term_slot(config.temporal_layers)),
-                reference_slots(config.temporal_layers),
-            ),
+            references: StreamReferences::new(reordering, long_term_slot, structure_slots),
             next_references: None,
             nal_ref_idc: NAL_REF_IDC_IDR,
             active_references: 1,
@@ -280,6 +288,7 @@ impl CodecBackend for H264Backend {
             encoder_info: None,
             sub_vectors: None,
             predicted: Cell::new(None),
+            b_slice: super::bidirectional::BSliceState::default(),
             residual: Box::new(Residual::empty(ResidualKind::Inter)),
             alt_residual: None,
             static_skip: None,
@@ -404,6 +413,65 @@ impl CodecBackend for H264Backend {
         true
     }
 
+    /// The average of a B slice's two references (`B_Bi_16x16`).
+    fn supports_compound_reference(&self) -> bool {
+        self.slice == SliceKind::B
+    }
+
+    /// The derived motion where it averages both references with one vector
+    /// each.
+    fn pair_merge_candidates(&mut self, block: &Block, out: &mut Vec<(Mv, ReferenceChoice)>) {
+        out.extend(self.direct_pair(block).map(|[first, second]| {
+            let second = ReferenceChoice::Compound {
+                secondary_mv: second,
+            };
+            (first, second)
+        }));
+    }
+
+    fn compound_mode_bits(&mut self, block: &Block, primary_mv: Mv, secondary_mv: Mv) -> f32 {
+        self.pair_bits(block, [primary_mv, secondary_mv])
+    }
+
+    fn encode_compound_block(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &nc_common::Source<'_>,
+        primary_reference: &Picture,
+        secondary_reference: &Picture,
+        recon: &mut Picture,
+    ) {
+        let (PredictionMode::Inter(first), ReferenceChoice::Compound { secondary_mv }) =
+            (decision.mode, decision.reference)
+        else {
+            unreachable!("the one two-reference choice of this codec is the compound")
+        };
+        self.sub_vectors = None;
+        self.begin_macroblock_qp(decision);
+        self.code_pair(
+            block,
+            [first, secondary_mv],
+            source,
+            [primary_reference, secondary_reference],
+            recon,
+        );
+        self.end_macroblock(block);
+    }
+
+    fn code_pair_skip(
+        &mut self,
+        block: &Block,
+        references: [&Picture; 2],
+        recon: &mut Picture,
+        accepts: &mut nc_encoder::PairTest<'_>,
+    ) -> Option<[Mv; 2]> {
+        if self.slice != SliceKind::B || self.random.is_some() {
+            return None;
+        }
+        self.code_direct_skip(block, references, recon, accepts)
+    }
+
     fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
         self.selected_ref = reference.single_index();
     }
@@ -451,6 +519,34 @@ impl CodecBackend for H264Backend {
             origin: (block.x, block.y),
             mv,
             ref_idx: self.selected_ref,
+            following: None,
+            pixels,
+        }));
+    }
+
+    /// Nothing: the anchor's own output order shows it (H.264 §C.4.5.3).
+    fn drop_between(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn cache_pair_luma(
+        &mut self,
+        block: &Block,
+        first_mv: Mv,
+        second: ReferenceChoice,
+        prediction: &[u8],
+    ) {
+        // The one pair H.264 offers: the pictures before and after.
+        let ReferenceChoice::Compound { secondary_mv } = second else {
+            return;
+        };
+        let mut pixels = [0; MB_SIZE * MB_SIZE];
+        pixels.copy_from_slice(prediction);
+        self.exact_luma.set(Some(ExactLuma {
+            origin: (block.x, block.y),
+            mv: first_mv,
+            ref_idx: 0,
+            following: Some(secondary_mv),
             pixels,
         }));
     }
@@ -504,6 +600,9 @@ impl CodecBackend for H264Backend {
     /// neighbour A is available with reference 0 and a zero vector. `None`
     /// where the selected reference does not allow `P_Skip`.
     fn skip_vector(&mut self, block: &Block, after_run: usize) -> Option<Mv> {
+        if self.slice == SliceKind::B {
+            return self.predicted_vectors(block).skip;
+        }
         if after_run > 0 {
             return self.usable_skip(Mv::ZERO);
         }
@@ -579,8 +678,10 @@ impl CodecBackend for H264Backend {
             .as_ref()
             .map_or_else(KeptLeaf::default, |mb| KeptLeaf {
                 inter: (!mb.is_intra()).then(|| KeptInter {
-                    primary: mb.ref_idx == 0 && mb.mvs.iter().all(|&mv| mv == mb.mvs[0]),
-                    mv: mb.mvs[0],
+                    primary: mb.motion[0].ref_idx == 0
+                        && !mb.motion[1].is_used()
+                        && mb.motion[0].is_uniform(),
+                    mv: mb.motion[0].mvs[0],
                 }),
                 luma_residual: mb.codes_luma_residual(),
                 chroma_residual: mb.cbp_chroma != 0,
@@ -618,7 +719,11 @@ impl CodecBackend for H264Backend {
         self.mbs[row * self.params.mb_cols + col]
             .as_ref()
             .is_some_and(|mb| {
-                !mb.is_intra() && mb.cbp_luma == 0 && mb.ref_idx == 0 && mb.mvs == [Mv::ZERO; 4]
+                let [list0, list1] = &mb.motion;
+                mb.cbp_luma == 0
+                    && list0.ref_idx == 0
+                    && list0.mvs == [Mv::ZERO; 4]
+                    && !list1.is_used()
             })
     }
 
@@ -732,6 +837,8 @@ impl CodecBackend for H264Backend {
             // Not taken: no H.264 decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
             noise_sigma: _,
             refresh,
+            // Nothing to do: a picture parses whatever its references hold.
+            beside_refresh: _,
             chroma_error_ratio,
         } = context;
         self.chroma_error_ratio = *chroma_error_ratio;
@@ -750,6 +857,7 @@ impl CodecBackend for H264Backend {
         self.static_skip = None;
         self.last_coded = None;
         self.screened_intra = None;
+        self.b_slice.begin_picture();
         self.base_qp = plan.quantizer as u8;
         self.qp = match plan.frame_type {
             FrameType::Key if !self.rate_control_enabled => nc_encoder::offset_key_quantizer(
@@ -790,6 +898,13 @@ impl CodecBackend for H264Backend {
         self.selected_ref = 0;
         self.next_references = Some(next_references);
         self.nal_ref_idc = refs.nal_ref_idc;
+        self.slice = match plan.frame_type {
+            FrameType::Key => SliceKind::I,
+            FrameType::Inter if plan.references.secondary_follows() => SliceKind::B,
+            FrameType::Inter => SliceKind::P,
+        };
+        self.b_slice
+            .set_place(plan.references.shown_later(), refs.following_is_short_term);
         let mut deblock = self.tuning.deblock_control(plan.frame_type);
         if let Some(random) = self.random.as_mut() {
             self.cabac_init_idc = random.cabac_init_idc();
@@ -800,22 +915,11 @@ impl CodecBackend for H264Backend {
         let header = match plan.frame_type {
             FrameType::Key => {
                 self.write_parameter_sets(entropy);
-                let header = idr_slice_header(
-                    pps,
-                    self.idr_pic_id,
-                    &refs.marking,
-                    self.qp,
-                    deblock,
-                    entropy,
-                );
-                self.slice = SliceKind::I;
-                header
+                idr_slice_header(pps, self.idr_pic_id, &refs, self.qp, deblock, entropy)
             }
             FrameType::Inter => {
                 let init_idc = (entropy == Entropy::Cabac).then_some(self.cabac_init_idc);
-                let header = p_slice_header(pps, &refs, self.qp, init_idc, deblock);
-                self.slice = SliceKind::P;
-                header
+                inter_slice_header(pps, self.slice, &refs, self.qp, init_idc, deblock)
             }
         };
         let cabac_out = match entropy {
@@ -856,16 +960,13 @@ impl CodecBackend for H264Backend {
     ) {
         debug_assert_eq!(block.log2_size(), MB_LOG2);
         let sub_vectors = self.sub_vectors.take();
-        let mb_qp = (i32::from(self.qp) + i32::from(decision.qp_offset)).clamp(0, QP_MAX as i32);
-        self.use_qp(mb_qp as u8);
+        self.begin_macroblock_qp(decision);
         self.selected_ref = decision.reference.single_index();
         self.code_macroblock(block, *decision, source, reference, recon, sub_vectors);
-        self.last_coded = Some(Self::mb_index(block));
         // The split override belongs to this macroblock: one the engine
         // reports no sub-block motion for (a still block's zero vector)
         // must not inherit it.
-        self.selected_ref = 0;
-        self.use_qp(self.qp);
+        self.end_macroblock(block);
     }
 
     // Intra prediction reads only the line above a macroblock, unfiltered
@@ -935,5 +1036,6 @@ impl CodecBackend for H264Backend {
         if self.slice == SliceKind::I {
             self.idr_pic_id ^= 1;
         }
+        self.b_slice.commit_picture(&self.mbs);
     }
 }

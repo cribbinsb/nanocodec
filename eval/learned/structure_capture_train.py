@@ -73,7 +73,7 @@ PARAMS = {"max_depth": 3, "eta": 0.08, "subsample": 0.8, "colsample_bytree": 0.8
           "lambda": 1.0, "objective": "reg:pseudohubererror", "huber_slope": 5.0, "base_score": 0.0,
           "seed": 1, "verbosity": 0, "nthread": 4}
 TREES = 120
-LADDER = {"h264": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
+LADDER = {"h264": ["veryfast", "faster", "fast", "medium", "slow"],
           "hevc": ["faster", "fast", "medium", "slow", "slower", "veryslow"],
           "vvc": ["faster", "fast", "medium", "slow", "slower", "veryslow"],
           "av1": ["veryfast", "faster", "fast", "medium", "slow", "slower"],

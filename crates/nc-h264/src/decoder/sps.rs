@@ -15,6 +15,7 @@ use super::reader::Reader;
 use super::scaling::{self, ScalingMatrix};
 use super::structure::Structure;
 use super::{DecodeError, Result};
+use crate::tables::LEVELS;
 
 /// Range of `bit_depth_luma_minus8` / `bit_depth_chroma_minus8`
 /// (§7.4.2.1.1: 14-bit samples at most, High 4:4:4 Predictive).
@@ -200,21 +201,12 @@ impl Sps {
 /// `MaxDpbMbs` of Table A-1 by `level_idc` (level 1b is `level_idc` 11 with
 /// `constraint_set3_flag`, or 9).
 fn max_dpb_mbs(level_idc: u32, constraint_set3: bool) -> usize {
-    match level_idc {
-        9 | 10 => 396,
-        11 if constraint_set3 => 396,
-        11 => 900,
-        12 | 13 | 20 => 2_376,
-        21 => 4_752,
-        22 | 30 => 8_100,
-        31 => 18_000,
-        32 => 20_480,
-        40 | 41 => 32_768,
-        42 => 34_816,
-        50 => 110_400,
-        51 | 52 => 184_320,
-        _ => 696_320,
-    }
+    let level_1b = level_idc == 9 || (level_idc == 11 && constraint_set3);
+    let listed = if level_1b { 10 } else { level_idc };
+    LEVELS
+        .iter()
+        .find(|l| u32::from(l.level_idc) == listed)
+        .map_or(LEVELS[LEVELS.len() - 1].max_dpb_mbs, |l| l.max_dpb_mbs) as usize
 }
 
 /// The fields only the High profiles' SPSs carry (§7.3.2.1.1).

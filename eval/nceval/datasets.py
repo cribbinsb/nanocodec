@@ -34,3 +34,7 @@ GATE_RECORDS = ROOT / "gate-records-2026-12-03"
 #: its leaf and split, AV1 medium / slow and HEVC medium at rung 800, 162 clips
 #: (`tools/dev/planner_capture.py`; docs/handoff/planner-fit.md).
 PLANNER_CAPTURE = ROOT / "planner-capture-2026-12-03"
+#: The structure choice's labels with a frame of delay: every temporal pattern coded from the same
+#: encoder state against pairs, 6,732 decisions, 181 dev-A clips, six codecs at three rungs each
+#: (`eval/learned/structure_joint.py` fits them; docs/handoff/structure-model.md).
+STRUCTURE_DELAY_LABELS = ROOT / "structure-delay-labels-20261223"

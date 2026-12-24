@@ -8,9 +8,11 @@ use crate::{
     decoder_blocks::{Geometry, Scaling},
     decoder_headers::{ReferenceEntry, Sequence, SliceHeader},
     decoder_metadata::FieldParity,
+    headers::IDR_N_LP,
 };
 use nc_common::{
-    ChromaFormat, OutputPicture, Picture, PictureRecycler, PlaneIndex, Sample, ShownPicture,
+    ChromaFormat, DisplayQueue, OutputPicture, Picture, PictureRecycler, PlaneIndex, Sample,
+    ShownPicture,
     decode::{DecodeError, Result},
 };
 
@@ -25,7 +27,7 @@ pub(crate) struct References<T: Sample = u8> {
     pictures: Vec<(i32, Arc<Picture<T>>, Geometry)>,
     current: Option<i32>,
     previous_tid0: Option<i32>,
-    pending_output: Vec<(i32, OutputPicture<T>, Option<FieldParity>)>,
+    pending_output: DisplayQueue<(OutputPicture<T>, Option<FieldParity>)>,
     pending_field: Option<(FieldParity, OutputPicture<T>)>,
     ready_output: std::collections::VecDeque<OutputPicture<T>>,
     in_flight: Vec<Arc<Picture<T>>>,
@@ -41,7 +43,7 @@ impl<T: Sample> Default for References<T> {
             pictures: Vec::new(),
             current: None,
             previous_tid0: None,
-            pending_output: Vec::new(),
+            pending_output: DisplayQueue::default(),
             pending_field: None,
             ready_output: std::collections::VecDeque::new(),
             in_flight: Vec::new(),
@@ -148,14 +150,7 @@ impl<T: Sample> References<T> {
         if let (Some(poc), Some((picture, geometry))) = (self.current, previous) {
             self.pictures.push((poc, picture, geometry));
         }
-        if matches!(kind, 7..=10) {
-            if header.no_prior_output {
-                self.pending_output.clear();
-                self.pending_field = None;
-            } else {
-                self.flush_output();
-            }
-        }
+        self.leave_for_sequence((kind, starts_sequence), header.no_prior_output);
         // An IDR picture, or an IRAP picture that starts a sequence
         // (`NoOutputBeforeRecoveryFlag`), marks every reference unused
         // (H.266 §8.3.2) and restarts the POC (§8.3.1).
@@ -194,6 +189,22 @@ impl<T: Sample> References<T> {
         self.output_enabled = header.picture.output;
         self.reorder = sequence.dpb.last().unwrap()[1] as usize;
         Ok((poc, retained))
+    }
+
+    /// The pictures waiting leave, or are discarded, before the first picture of a
+    /// sequence, and before no other (H.266 §C.5.2.2): at a CRA or GDR picture inside
+    /// one, pictures still to come may be shown before those waiting.
+    fn leave_for_sequence(&mut self, (kind, starts_sequence): (u8, bool), discard: bool) {
+        if !(matches!(kind, 7 | 8) || starts_sequence) {
+            return;
+        }
+        if discard {
+            self.pending_output.clear();
+            self.pending_field = None;
+        } else {
+            self.flush_output();
+        }
+        self.pending_output.start_sequence(kind == IDR_N_LP);
     }
 
     fn derive_poc(&self, sequence: &Sequence, header: &SliceHeader) -> Result<i32> {
@@ -289,23 +300,20 @@ impl<T: Sample> References<T> {
 
     pub fn queue_output(&mut self, output: OutputPicture<T>, field: Option<FieldParity>) {
         if self.output_enabled {
+            let order = i64::from(self.current.unwrap());
             self.pending_output
-                .push((self.current.unwrap(), output, field));
+                .push(order, self.reorder, (output, field));
+        } else {
+            self.pending_output.set_depth(self.reorder);
         }
-        while self.pending_output.len() > self.reorder {
-            self.bump_output();
+        while let Some((output, field)) = self.pending_output.next_due() {
+            self.output(output, field);
         }
     }
 
-    fn bump_output(&mut self) {
-        let index = self
-            .pending_output
-            .iter()
-            .enumerate()
-            .min_by_key(|(i, (poc, ..))| (*poc, *i))
-            .unwrap()
-            .0;
-        let (_, output, field) = self.pending_output.remove(index);
+    /// `output`, a frame or a `field` of one, takes its turn: a field waits for
+    /// the other one of its frame.
+    fn output(&mut self, output: OutputPicture<T>, field: Option<FieldParity>) {
         let Some(parity) = field else {
             self.pending_field = None;
             self.ready_output.push_back(output);
@@ -336,9 +344,14 @@ impl<T: Sample> References<T> {
     }
 
     pub fn flush_output(&mut self) {
-        while !self.pending_output.is_empty() {
-            self.bump_output();
+        for (output, field) in self.pending_output.release() {
+            self.output(output, field);
         }
+    }
+
+    /// Pictures waiting for their turn.
+    pub fn waiting(&self) -> usize {
+        self.pending_output.len()
     }
 
     pub fn record_motion(&mut self, field: crate::decoder_blocks::MotionField) {
@@ -432,36 +445,68 @@ mod tests {
     use super::*;
     use nc_common::BitDepths;
 
-    #[test]
-    fn streaming_b_pictures_are_bumped_in_display_order_and_flushed() {
-        let mut references = References::<u8> {
+    const CRA_NUT: u8 = 9;
+
+    /// The picture `poc`, whose samples say so, is decoded.
+    fn decoded(references: &mut References, poc: i32) {
+        let mut picture = Picture::new(2, 2, 0).unwrap();
+        picture.plane_mut(PlaneIndex::Y).view_mut().fill(poc as u8);
+        references.current = Some(poc);
+        let output = OutputPicture {
+            origin: (0, 0),
+            size: (2, 2),
+            picture: Arc::new(picture),
+            depths: BitDepths::EIGHT,
+        };
+        references.queue_output(output, None);
+    }
+
+    /// The pictures given out so far.
+    fn shown(references: &mut References) -> Vec<u8> {
+        let value = |p: OutputPicture| p.picture.plane(PlaneIndex::Y).view().row(0)[0];
+        std::iter::from_fn(|| references.next_output())
+            .map(value)
+            .collect()
+    }
+
+    fn reordering(depth: usize) -> References {
+        let mut references = References {
             output_enabled: true,
-            reorder: 1,
+            reorder: depth,
             ..References::default()
         };
+        references.pending_output.start_sequence(true);
+        references
+    }
+
+    #[test]
+    fn b_pictures_leave_in_display_order() {
+        let mut references = reordering(1);
         for poc in [0, 2, 1] {
-            let mut picture = Picture::new(2, 2, 0).unwrap();
-            picture
-                .plane_mut(nc_common::PlaneIndex::Y)
-                .view_mut()
-                .fill(poc as u8);
-            references.current = Some(poc);
-            references.queue_output(
-                OutputPicture {
-                    origin: (0, 0),
-                    size: (2, 2),
-                    picture: Arc::new(picture),
-                    depths: BitDepths::EIGHT,
-                },
-                None,
-            );
+            decoded(&mut references, poc);
         }
-        let value = |p: OutputPicture| p.picture.plane(nc_common::PlaneIndex::Y).view().row(0)[0];
-        assert_eq!(references.next_output().map(value), Some(0));
-        assert_eq!(references.next_output().map(value), Some(1));
-        assert!(references.next_output().is_none());
+        assert_eq!(shown(&mut references), [0, 1, 2]);
+    }
+
+    /// The RASL picture 6 of a CRA picture inside a sequence (12) is shown before 8,
+    /// decoded ahead of the CRA picture.
+    #[test]
+    fn a_cra_picture_inside_a_sequence_releases_nothing() {
+        let mut references = reordering(2);
+        for poc in [0, 4, 8] {
+            decoded(&mut references, poc);
+        }
+        references.leave_for_sequence((CRA_NUT, false), false);
+        for poc in [12, 6] {
+            decoded(&mut references, poc);
+        }
         references.flush_output();
-        assert_eq!(references.next_output().map(value), Some(2));
-        assert!(references.next_output().is_none());
+        assert_eq!(shown(&mut references), [0, 4, 6, 8, 12]);
+        // One that starts a sequence is preceded by everything waiting.
+        decoded(&mut references, 20);
+        references.leave_for_sequence((CRA_NUT, true), false);
+        decoded(&mut references, 3);
+        references.flush_output();
+        assert_eq!(shown(&mut references), [20, 3]);
     }
 }

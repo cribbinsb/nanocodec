@@ -21,6 +21,11 @@
 // captured at or after that time, so the round trip is the emulated one,
 // whatever the machine's speed.
 //
+// With a frame of delay (config.oneFrameDelay) a captured frame's picture leaves up to
+// one frame after it, and two may leave together: every message to the decode
+// worker carries what this capture settled, each picture with its own capture's
+// id, time and source. Without one that is always the captured frame itself.
+//
 // The module build (relaxed SIMD or plain SIMD128) is chosen in wasm.js.
 import { MODULE_URL } from './wasm.js';
 // Frame timestamps from the page are in milliseconds; the encoder takes microseconds.
@@ -64,6 +69,15 @@ function keyAtClipStart(timestamp) {
   if (lastLoop !== null && loop > lastLoop) { encoder.request_keyframe(); keyRequested = true; }
   lastLoop = loop;
 }
+// The captured frames given to the encoder and not yet settled, by its input
+// index (each with its converted source and what was asked of the encoder before
+// it), how many it was given, and how many packets were made for the stream.
+const inputs = new Map();
+let inputCount = 0, sentCount = 0;
+// The last capture's `{ timestamp, display }`, for the pictures that leave at the source's end.
+let lastCapture = null;
+// The pictures settled at this capture, and encoding time not yet given to one.
+let coded = [], unsharedMs = 0;
 /** Convert a captured frame (capture-worker.js) into `source`. */
 function convert(frame) {
   source = viewSource.load({ frame, width: config.width, height: config.height });
@@ -74,24 +88,40 @@ function packedSource() {
   const offset = source.packed();
   return new Uint8Array(wasm.memory.buffer, offset, source.packed_length).slice();
 }
-/**
- * Encode one captured frame; the fields the decode worker passes on to the page.
- * `repeat`: the input repeated the picture (frame hold) and nothing was coded:
- * the packet is empty and the decoder shows its last frame again.
- */
-function encodeFrame({ frame, timestamp }) {
+/** Encode one captured frame; the pictures it settles join `coded`. */
+function encodeFrame({ id, frame, timestamp }) {
   const start = performance.now();
   convert(frame);
   keyAtClipStart(timestamp);
   const repairing = applyFeedback(timestamp);
   // A live source's frames carry their capture time (some may have been skipped):
   // rate control budgets each for the real time since the previous one.
-  const packet = config.timed ? encoder.encode_at(source, timestamp * MICROSECONDS_PER_MS) : encoder.encode(source);
-  const packed = packedSource();
-  const requested = keyRequested, rate = rateApplied;
+  encoder.encode_input(source, config.timed ? timestamp * MICROSECONDS_PER_MS : undefined);
+  inputs.set(inputCount++, { id, timestamp, source: packedSource().buffer, colour: source.colour, keyRequested, rateApplied, repairing });
   keyRequested = false; rateApplied = null;
-  return { timestamp, source: packed.buffer, colour: source.colour, packet, repeat: encoder.repeat, key: encoder.key, keyRequested: requested, rateApplied: rate,
-    quantizer: encoder.quantizer, encodeMs: performance.now() - start, rtp: packetize(packet, timestamp), repairing };
+  takePictures(performance.now() - start);
+}
+/**
+ * Move the encoder's settled pictures to `coded`: the fields the decode worker
+ * passes on to the page. `repeat`: the input repeated the picture (frame hold)
+ * and nothing was coded: the packet is empty and the decoder shows its last frame
+ * again. `bytes` are the picture's own, wherever they were sent (nc-web
+ * `coded_bytes`); `order` is the packet's place in the stream. `encodeMs`: they share
+ * the time spent since the last ones, the latest `ms` of it on this capture.
+ */
+function takePictures(ms) {
+  const pictures = [];
+  while (encoder.next_picture()) {
+    const index = encoder.input_index, input = inputs.get(index), packet = encoder.take_packet();
+    inputs.delete(index);
+    pictures.push({ ...input, packet, bytes: encoder.coded_bytes, order: encoder.repeat ? null : sentCount++, repeat: encoder.repeat, key: encoder.key,
+      quantizer: encoder.quantizer, rtp: packetize(packet, input.timestamp) });
+  }
+  unsharedMs += ms;
+  if (!pictures.length) return;
+  for (const picture of pictures) picture.encodeMs = unsharedMs / pictures.length;
+  unsharedMs = 0;
+  coded.push(...pictures);
 }
 /**
  * Apply the loss feedback that has reached the encoder by source time `timestamp`
@@ -125,14 +155,40 @@ function receiveFeedback({ data }) {
   feedback.push(...data.items);
   feedback.sort((a, b) => a.at - b.at);
 }
+/** Send the decode worker what a capture settled (`coded`). */
+function postCoded({ id, timestamp, display, end = false }) {
+  decoderPort.postMessage({ id, timestamp, end, delayed: Boolean(config.oneFrameDelay), display, coded, bufferFullness: encoder.buffer_fullness,
+    bufferOverflows: encoder.buffer_overflows }, coded.flatMap(c => [c.packet.buffer, c.source, ...(c.rtp?.packets ?? [])]));
+}
+/**
+ * The source has ended: code the picture that still waits for a next one, and send it at the time that one
+ * would have had, when with a frame of delay the last picture is due.
+ */
+function endStream() {
+  coded = [];
+  if (held) {
+    lastCapture = { timestamp: held.timestamp, display: held.display };
+    encodeFrame(held);
+    held = null;
+  }
+  if (!lastCapture) { decoderPort.postMessage({ end: true, coded: [] }); return; }
+  const start = performance.now();
+  encoder.finish();
+  takePictures(performance.now() - start);
+  postCoded({ ...lastCapture, id: null, timestamp: lastCapture.timestamp + 1000 / config.fps, end: true });
+}
 function configureRate(c) {
   if (c.rateMode === 'cbr') encoder.set_rate_control(c.targetKbps, c.peakKbps, c.bufferMs);
   else encoder.disable_rate_control();
 }
-/** (Re)create the encoder for input of `colour`. */
+/** (Re)create the encoder for input of `colour`; a frame still waiting in the old one is coded first. */
 function createEncoder(colour) {
   const c = config;
-  encoder?.free();
+  if (encoder) {
+    encoder.finish(); takePictures(0);
+    encoder.free();
+  }
+  inputCount = 0;
   encoder = new module.BrowserEncoder(c.codec, c.width, c.height, c.qp, c.fps, c.keyInterval, c.preset, c.overrides, c.filmGrain, colour,
     Boolean(c.stillCamera), c.spatialLayers, c.psyRd || undefined, c.layerRequest ?? undefined);
   configureRate(c);
@@ -180,20 +236,22 @@ async function receive({ data: message }) {
       if (!held && encoder.wants_look_ahead) {
         // Nothing to show yet: the page still hears that frame 0 is done, in order.
         held = message;
-        decoderPort.postMessage({ id: message.id, held: true });
+        decoderPort.postMessage(config.oneFrameDelay ? { id: message.id, timestamp: message.timestamp, delayed: true, coded: [] } : { id: message.id, held: true });
         return;
       }
       coding = true;
-      const coded = [];
+      coded = [];
+      lastCapture = { timestamp: message.timestamp, display: message.display };
       if (held) {
         convert(message.frame);
         encoder.look_ahead(source);
-        coded.push(encodeFrame(held));
+        encodeFrame(held);
         held = null;
       }
-      coded.push(encodeFrame(message));
-      decoderPort.postMessage({ id: message.id, display: message.display, coded, bufferFullness: encoder.buffer_fullness,
-        bufferOverflows: encoder.buffer_overflows }, coded.flatMap(c => [c.packet.buffer, c.source, ...(c.rtp?.packets ?? [])]));
+      encodeFrame(message);
+      postCoded(message);
+    } else if (message.type === 'end') {
+      endStream();
     }
   } catch (error) {
     self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });

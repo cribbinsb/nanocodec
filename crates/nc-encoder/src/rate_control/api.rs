@@ -135,8 +135,8 @@ pub use complexity::{Complexity, ComplexityValues};
 pub use hold::{HoldTrace, HoldVerdict, HoldView};
 pub use spatial::{LayerDue, ReferenceAreas, kept_prefix};
 pub use structure::{
-    FlatCadence, Restart, StretchFacts, StructureChoice, StructureOption, StructureOptions,
-    TemporalPattern,
+    CodingPlace, FlatCadence, PatternSet, ReorderedPicture, Restart, StretchFacts, StructureChoice,
+    StructureOption, StructureOptions, TemporalPattern,
 };
 mod receiver_report;
 pub use receiver_report::{KeyRequest, ReceiverReport};
@@ -405,8 +405,9 @@ pub enum KeyCause {
     /// reconfiguration.
     Requested,
     /// A scene cut found by the encoder's analysis. Reserved: the encoder
-    /// runs no scene-cut test today (live camera input), so it never sends
-    /// this.
+    /// codes no key frame at a cut (live camera input), so it never sends
+    /// this. The cut test it runs with a frame of delay only starts the
+    /// structure's evidence afresh (`TemporalStructure::observe_prediction`).
     SceneChange,
 }
 
@@ -812,6 +813,13 @@ pub struct FrameParams<'a> {
     /// camera motion. `None` where not measured (`structure.inherited_depth`
     /// off).
     pub inheritance_strength: Option<f64>,
+    /// What the picture is in its B pattern ([`TemporalPattern::reorders`]);
+    /// `None` in a pattern coded in order.
+    pub reordered: Option<ReorderedPicture>,
+    /// Places the cadence's count ([`Self::cadence`]) moved back before the
+    /// picture: in a stream with a frame of delay a mini-GOP starts on its
+    /// pattern's own place, whatever came before it.
+    pub passed_places: u64,
     /// The step the caller imposes on the picture (`--qp-replay`,
     /// `Encoder::force_next_quantizer`): the encoder codes it at
     /// [`ForcedStep::step`] whatever the decision says, never re-codes it

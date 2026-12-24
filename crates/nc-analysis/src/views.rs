@@ -254,6 +254,14 @@ impl<'a> Scene<'a> {
         self.motion.and_then(|motion| motion.still_evidence)
     }
 
+    /// Every superblock's vector of the quarter-level search, luma samples
+    /// (zero where a gate accepted the zero vector): source against source,
+    /// the next frame's search seeds.
+    #[must_use]
+    pub fn hme_field(self) -> Option<&'a Grid<Mv>> {
+        self.motion.map(|motion| &motion.hme)
+    }
+
     /// Each 8x8 block's motion as the scene has it (its vector judged
     /// source against source); `None` on a frame whose matches no reader
     /// asked for.

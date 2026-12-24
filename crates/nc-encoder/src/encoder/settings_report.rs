@@ -8,6 +8,7 @@
 use super::Encoder;
 use crate::backend::CodecBackend;
 use crate::params::engine_specs;
+use crate::rate_control::traced::pattern_name;
 use std::fmt::Write as _;
 
 impl<B: CodecBackend> Encoder<B> {
@@ -40,18 +41,15 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .map_or(&self.structure, |spatial| spatial.structure.base());
         let legal = structure.legal_patterns();
+        let offered: Vec<&str> = legal.iter().map(pattern_name).collect();
+        let offered = offered.join(" ");
         let _ = writeln!(
             out,
             "structure.signalled_layers = {}",
             self.config.temporal_layers
         );
         let _ = writeln!(out, "structure.adaptive = {}", structure.is_adaptive());
-        let _ = writeln!(
-            out,
-            "structure.offered_patterns = L1T{}..L1T{}",
-            legal.start(),
-            legal.end()
-        );
+        let _ = writeln!(out, "structure.offered_patterns = {offered}");
         let _ = writeln!(
             out,
             "structure.chooser = {}",

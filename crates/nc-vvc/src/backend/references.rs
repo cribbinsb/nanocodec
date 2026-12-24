@@ -3,10 +3,22 @@
 //! the picture and slice headers.
 
 use super::{ALF_APS_ID, VvcBackend};
+use crate::contexts::{Contexts, SliceKind};
+use crate::motion::bi::BiPredictors;
 use crate::motion::{Motion, Mv16};
+use crate::syntax::{self, Direction, InterSyntax};
 use crate::{VvcParams, headers, inter, transform_tree};
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{Block, CodecBackend, EncoderConfig, Mv, holds_second_reference};
+
+/// The motion a cached luma prediction was made at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum CachedMotion {
+    /// One vector into the reference of this index.
+    Single(Mv, u8),
+    /// A B picture's vectors into the preceding and the following picture.
+    Pair([Mv; 2]),
+}
 
 /// The SPS tools `params` configure, and whether the reference picture
 /// lists hold the engine's long-term slot (`references.rs`): with a
@@ -23,6 +35,7 @@ pub(super) fn sequence_tools(params: &VvcParams, config: &EncoderConfig) -> (boo
         || (nc_encoder::uses_long_term_slot(&config.params) && config.temporal_layers == 1);
     let tools = headers::Tools {
         long_term_refs: long_term,
+        output_delay: nc_encoder::delays_output(&config.params),
         // GDR pictures start the sweeps of an encoder created with intra
         // refresh; the engine refuses a sweep switched on later
         // (`intra_refresh_can_start`), which would code trailing pictures
@@ -34,6 +47,9 @@ pub(super) fn sequence_tools(params: &VvcParams, config: &EncoderConfig) -> (boo
     };
     (long_term_slot, tools)
 }
+
+/// The merge or AMVP motion of a coded pair, and its estimated bits.
+pub(super) type PairSyntax = (InterSyntax, f32);
 
 /// Reference index of the previous picture
 /// (`ReferenceChoice::Primary.single_index()`).
@@ -47,22 +63,151 @@ pub(super) fn merge_position(p: &crate::motion::Predictors, mv: Mv16) -> Option<
 }
 
 impl VvcBackend {
+    /// The current slice's type: a picture between two others is a B slice.
+    pub(super) fn slice_kind(&self) -> SliceKind {
+        if !self.inter {
+            SliceKind::Intra
+        } else if self.references.syntax.following.is_some() {
+            SliceKind::Bi
+        } else {
+            SliceKind::Predicted
+        }
+    }
+
+    /// What the slice writer and the item pricing need of the slice.
+    pub(super) fn slice_syntax(&self) -> crate::syntax::Slice {
+        crate::syntax::Slice {
+            kind: self.slice_kind(),
+            references: self.references.syntax.active,
+            tools: self.tools,
+        }
+    }
+
+    /// The last picture's kind and, in coding order, its coding units with their
+    /// transform units.
+    #[cfg(all(test, feature = "analysis"))]
+    pub(crate) fn coded_units(
+        &self,
+    ) -> (
+        SliceKind,
+        impl Iterator<Item = (&crate::syntax::Coding, crate::transform_tree::CodedUnits)>,
+    ) {
+        let max_tb = self.tools.max_tb_log2();
+        let codings = self.items.iter().filter_map(move |item| {
+            let crate::syntax::Item::Leaf { coding, .. } = item else {
+                return None;
+            };
+            let units =
+                crate::transform_tree::coded_units(&coding.cu, coding.isp, &coding.levels, max_tb);
+            Some((coding, units))
+        });
+        (self.slice_kind(), codings)
+    }
+
+    /// The initial contexts of the current slice (§9.3.2.2).
+    pub(super) fn slice_contexts(&self) -> Contexts {
+        Contexts::for_slice(self.slice_kind(), self.qp)
+            .with_dependent_quantization(self.tools.dep_quant)
+    }
+
+    /// Estimated bits naming the reference `ref_idx` of AMVP CU `cu`: its
+    /// index in a P slice, its list in a B slice.
+    pub(super) fn reference_bits(&self, cu: &Block, ref_idx: u8) -> f32 {
+        match self.slice_kind() {
+            SliceKind::Bi => {
+                syntax::inter_direction_bits(&self.contexts, cu, Direction::One(ref_idx))
+            }
+            SliceKind::Intra | SliceKind::Predicted => {
+                let references = self.references.syntax.active;
+                syntax::ref_index_bits(&self.contexts, references, ref_idx)
+            }
+        }
+    }
+
+    /// The predictors of `block` in both lists of the current B picture.
+    pub(super) fn both_predictors(&mut self, block: &Block) -> &BiPredictors {
+        if self
+            .current_both
+            .as_ref()
+            .is_none_or(|(cached, _)| cached != block)
+        {
+            self.current_both = Some((*block, self.motion.bi_predictors(block)));
+        }
+        &self.current_both.as_ref().expect("cached above").1
+    }
+
+    /// The cheapest syntax averaging both pictures of a B picture at `mvs`
+    /// for CU `block`, with its bits from `cu_skip_flag` on (as a skip CU
+    /// where a merge candidate has this motion, as `vector_bits` prices one
+    /// vector).
+    pub(super) fn pair_syntax(&mut self, block: &Block, mvs: [Mv16; 2]) -> PairSyntax {
+        let contexts = self.cache_predictors(block).contexts();
+        let both = *self.both_predictors(block);
+        let c = &self.contexts;
+        if let Some(index) = both.pair_position(mvs) {
+            let bits = c.skip[contexts.skip_ctx].bits(true)
+                + syntax::merge_index_bits(c, self.tools.merge_candidates, index);
+            return (InterSyntax::Merge(index), bits);
+        }
+        let (amvr, mvp, motion_bits) = self.amvp_rates.pair_coding(&both.amvp, mvs);
+        let mvd = std::array::from_fn(|list| {
+            let predictor = both.amvp[list][amvr as usize][mvp[list]];
+            syntax::mvd_of(mvs[list], predictor, amvr)
+        });
+        let bits = c.skip[contexts.skip_ctx].bits(false)
+            + c.intra[contexts.intra_ctx].bits(false)
+            + c.merge.bits(false)
+            + syntax::inter_direction_bits(c, block, Direction::Both)
+            + motion_bits;
+        (InterSyntax::PairAmvp { mvp, amvr, mvd }, bits)
+    }
+
+    /// Keep the engine's exact luma `prediction` of `block` at `motion`.
+    pub(super) fn keep_luma(&mut self, block: &Block, motion: CachedMotion, prediction: &[u8]) {
+        self.cached_luma_samples.clear();
+        self.cached_luma_samples.extend_from_slice(prediction);
+        self.cached_luma = Some((*block, motion));
+    }
+
     /// The inter prediction of `plane` of CU `block` at `motion`: the
-    /// engine's cached luma when it matches.
+    /// engine's cached luma when it matches, or the average of both
+    /// `references`.
     pub(super) fn inter_prediction(
         &mut self,
         block: &Block,
         motion: &Motion,
         plane: PlaneIndex,
-        reference: &Picture,
+        references: [Option<&Picture>; 2],
         prediction: &mut Vec<u8>,
     ) {
+        let reference = references[0].expect("inter frame reference");
+        if let Motion::Pair(mvs) = *motion {
+            if plane == PlaneIndex::Y
+                && let [Some(first), Some(second)] = mvs.map(Mv16::quarter)
+            {
+                prediction.resize(block.area(), 0);
+                if self.take_cached_luma(block, CachedMotion::Pair([first, second]), prediction) {
+                    // The engine's ranking of merged pairs already averaged it.
+                    return;
+                }
+            }
+            let following = references[1].expect("a pair has two pictures");
+            inter::predict_pair_into(
+                &self.dsp,
+                [reference, following],
+                plane,
+                block,
+                mvs,
+                (&mut self.pair_first, prediction),
+            );
+            return;
+        }
         if plane == PlaneIndex::Y
             && let Motion::Vector(mv) = motion
             && let Some(mv) = mv.quarter()
         {
             prediction.resize(block.area(), 0);
-            if self.take_cached_luma(block, mv, prediction) {
+            if self.take_cached_luma(block, CachedMotion::Single(mv, self.active_ref), prediction) {
                 // The engine's exact ranking already interpolated it.
                 return;
             }
@@ -193,8 +338,14 @@ impl VvcBackend {
         self.tools.temporal_mvp
             && self.inter
             && self.refresh.is_none()
-            && self.references.plan.reference.slot
-                < nc_encoder::reference_slots(self.temporal_layers)
+            && self.references.plan.collocated_slot() < self.structure_slots
+    }
+
+    /// Forget the block being decided: the grid its predictors were read
+    /// from changes.
+    pub(super) fn forget_predictors(&mut self) {
+        self.current = None;
+        self.current_both = None;
     }
 
     /// `block`'s predictors into the active reference, kept for the
@@ -206,7 +357,14 @@ impl VvcBackend {
             .as_ref()
             .is_none_or(|(cached, _)| cached != block)
         {
-            self.current = Some((*block, self.motion.predictors(block, self.active_ref)));
+            let list = self.active_ref;
+            let predictors = if self.slice_kind() == SliceKind::Bi {
+                let both = *self.both_predictors(block);
+                self.motion.predictors_into_list(block, &both, list)
+            } else {
+                self.motion.predictors(block, list)
+            };
+            self.current = Some((*block, predictors));
         }
         debug_assert_eq!(
             self.current.as_ref().map(|(_, p)| p.amvp_ref),

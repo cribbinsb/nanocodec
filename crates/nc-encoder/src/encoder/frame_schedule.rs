@@ -8,7 +8,7 @@ use crate::backend::{CodecBackend, FrameType};
 use crate::layer::LayerPosition;
 use crate::ltr::LtrAction;
 use crate::qp_cadence::{CadenceRole, MotionHint};
-use crate::rate_control::api::Restart;
+use crate::rate_control::api::{CodingPlace, Complexity, Restart};
 use crate::structure::{FrameReferences, MotionSignal};
 use nc_analysis::global::GlobalMotion;
 use nc_analysis::{Analyzer, FrameAnalysis, Scene};
@@ -20,7 +20,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// measures against.
     pub(super) fn schedule_frame(&mut self, start: &FrameStart) -> FrameSchedule {
         let index = start.index;
-        let (scheduled, ltr_action) = self.ltr_plan(index);
+        let (scheduled, ltr_action) = self.ltr_plan(index, start.turn.place);
         let on_schedule = self.periodic_key();
         let key_horizon = self.key_horizon(scheduled == FrameType::Key && !on_schedule);
         // A recovery frame restarts the layer pattern, as a key frame does.
@@ -32,7 +32,16 @@ impl<B: CodecBackend> Encoder<B> {
             (_, true) => Restart::LongTermRecovery,
             _ => Restart::Continue,
         };
-        self.plan_plugged_structure(index, restart, key_horizon);
+        if !start.turn.planned {
+            self.plan_plugged_structure(index, restart, key_horizon);
+        }
+        let passed_places = if restart == Restart::Continue {
+            // The mini-GOP's first shown picture: an anchor's waits for it.
+            let waits = start.turn.place != CodingPlace::InOrder;
+            self.align_cadence(self.structure.pattern_started(), index - u64::from(waits))
+        } else {
+            0
+        };
         let planned = self.with_ltr(
             ltr_action,
             index,
@@ -55,6 +64,7 @@ impl<B: CodecBackend> Encoder<B> {
             planned,
             repeat,
             key_horizon,
+            passed_places,
         }
     }
 
@@ -76,6 +86,7 @@ impl<B: CodecBackend> Encoder<B> {
             planned,
             repeat,
             key_horizon,
+            passed_places: _,
         } = *schedule;
         let frame_type = scheduled;
         let key = frame_type == FrameType::Key;
@@ -98,7 +109,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(a) = analyzer.and_then(Analyzer::analysis)
             // Scene: how does the picture move, and how much of it is static?
             && let Some(hint) =
-                cadence_motion_hint(a.scene(), planned.reference.distance, self.layer.width)
+                self.cadence_motion(a.scene(), planned.reference.distance)
         {
             self.moving_camera.observe(
                 hint.camera_motion,
@@ -145,6 +156,22 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
+    /// [`cadence_motion_hint`] of the active layer's `scene`, measured over
+    /// `distance` intervals. In a stream with a frame of delay every anchor
+    /// predicts over two intervals or more, so the share that says whether motion
+    /// explains the change comes from the pictures between, each measured against
+    /// its neighbour: without it the motion gate never opened on an anchor. A
+    /// layered stream without delay keeps its base pictures unmeasured, as its
+    /// allocation was fitted.
+    pub(super) fn cadence_motion(&self, scene: Scene<'_>, distance: u32) -> Option<MotionHint> {
+        let running = self
+            .delay
+            .is_on()
+            .then(|| self.structure.compensable_share())
+            .flatten();
+        cadence_motion_hint(scene, distance, self.layer.width, running)
+    }
+
     /// The temporal structure adapts to the motion the analysis measured
     /// against the scheduled frame's planned reference; a repeat frame,
     /// which is not analysed, is observed as the still repeat it is.
@@ -153,19 +180,44 @@ impl<B: CodecBackend> Encoder<B> {
         analysis: Option<&FrameAnalysis>,
         schedule: &FrameSchedule,
     ) {
-        if schedule.repeat {
-            self.structure.observe(MotionSignal::REPEAT_FRAME);
+        let planned = &schedule.planned;
+        let place = planned.reordered.map_or(CodingPlace::InOrder, |r| r.place);
+        let distance = planned.reference.distance;
+        self.structure.observe_prediction(
+            analysis
+                .filter(|_| !schedule.repeat)
+                .map(|a| Complexity::measured(a, None))
+                .as_ref(),
+            place,
+        );
+        if self.structure.is_matched_across_cut() {
             return;
         }
-        let distance = schedule.planned.reference.distance;
+        if schedule.repeat {
+            self.structure.observe(MotionSignal::REPEAT_FRAME);
+            self.structure.observe_blocks(None, place, distance);
+            return;
+        }
+        self.structure.observe_blocks(
+            // Scene: how does each superblock move, source against source?
+            analysis.and_then(|a| a.scene().hme_field()),
+            place,
+            distance,
+        );
         if let Some(signal) = analysis.and_then(|a| motion_signal(a, distance, self.layer.width)) {
             self.structure.observe(signal);
         }
     }
 
     /// The staged input's type: a key frame every `intra_period` frames, on
-    /// request, or always if the backend has no inter frames.
-    pub(super) fn frame_type(&mut self) -> FrameType {
+    /// request, or always if the backend has no inter frames. The picture
+    /// between two anchors is never one: it would replace the anchor shown
+    /// after it, so a request made since that was coded keeps for the next
+    /// input.
+    fn frame_type(&mut self, place: CodingPlace) -> FrameType {
+        if place == CodingPlace::Between {
+            return FrameType::Inter;
+        }
         let forced = std::mem::take(&mut self.force_keyframe);
         if !forced && self.backend.supports_inter() && !self.periodic_key() {
             FrameType::Inter
@@ -251,13 +303,16 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// Frame `index`'s scheduled type and what the long-term reference
-    /// policy does to it (`ltr.rs`): a loss without a usable LTR forces a
+    /// The scheduled type of frame `index`, coded at `place`, and what the
+    /// long-term reference policy does to it (`ltr.rs`): a loss without a usable LTR forces a
     /// key frame.
-    pub(super) fn ltr_plan(&mut self, index: u64) -> (FrameType, LtrAction) {
-        let scheduled = self.frame_type();
-        let base = self.structure.peek(index, false).position.layer == 0;
+    pub(super) fn ltr_plan(&mut self, index: u64, place: CodingPlace) -> (FrameType, LtrAction) {
+        let scheduled = self.frame_type(place);
+        let base = self.structure.peek(index, false).layer() == 0;
         match (self.ltr.as_ref(), scheduled) {
+            // It reads both anchors, and is read by nothing: neither a repair nor
+            // a mark.
+            _ if place == CodingPlace::Between => (scheduled, LtrAction::None),
             (Some(ltr), FrameType::Inter) => match ltr.action(index, base) {
                 LtrAction::Key => (FrameType::Key, LtrAction::None),
                 action => (FrameType::Inter, action),
@@ -285,7 +340,13 @@ impl<B: CodecBackend> Encoder<B> {
         references: FrameReferences,
         (key, depth): (bool, Option<f64>),
     ) -> FrameReferences {
-        match self.layer.second.as_ref() {
+        // The picture between two anchors has its second reference already.
+        match self
+            .layer
+            .second
+            .as_ref()
+            .filter(|_| !references.secondary_follows())
+        {
             Some(second) => {
                 let high_quality = key || self.holds_second_reference(index, references.position);
                 let applied = second.apply(index, high_quality, references);
@@ -370,9 +431,15 @@ impl<B: CodecBackend> Encoder<B> {
     /// The distance counts from the last key, as the level engine counts a
     /// layered picture's (`LevelEngine::cadence_distance`): the flat cadence
     /// origin moves on with repeat frames, the temporal pattern's phase does
-    /// not.
+    /// not. A stream with a frame of delay counts every pattern's places alike
+    /// (`Encoder::align_cadence`).
     fn layered_cadence_place(&self, index: u64) -> Option<bool> {
-        let distance = index.saturating_sub(self.layer.last_key_index);
+        let origin = if self.delay.is_on() {
+            self.layer.cadence_origin
+        } else {
+            self.layer.last_key_index
+        };
+        let distance = index.saturating_sub(origin);
         self.layer.cadence.place(distance)?;
         Some(self.layer.cadence.role(distance) == CadenceRole::Base)
     }
@@ -414,20 +481,24 @@ pub(super) fn motion_signal(
 /// motion wherever the motion fit exists, at any distance (per picture;
 /// over two or more pictures the fit measures the net displacement, so
 /// jitter that reverses within the interval cancels), and the compensable
-/// share only against the immediate predecessor (not comparable over longer
-/// distances).
+/// share against the immediate predecessor. Over a longer distance the
+/// frame's own is not comparable, and `running_share` stands for it: that of
+/// the frames measured over one interval, `None` where the caller has none.
 pub(super) fn cadence_motion_hint(
     scene: Scene<'_>,
     distance: u32,
     width: usize,
+    running_share: Option<f32>,
 ) -> Option<MotionHint> {
     let camera = scene.camera_motion()?;
     Some(MotionHint {
         camera_motion: f64::from(camera_displacement(camera, width) / distance.max(1) as f32),
-        compensable: (distance == 1)
-            .then(|| scene.compensable_share())
-            .flatten()
-            .map(f64::from),
+        compensable: if distance == 1 {
+            scene.compensable_share()
+        } else {
+            running_share
+        }
+        .map(f64::from),
     })
 }
 
@@ -472,7 +543,7 @@ mod tests {
         let displacement = f64::from(camera_displacement(camera, WIDTH));
         assert!(displacement > 4., "{camera:?}");
 
-        let adjacent = cadence_motion_hint(scene, 1, WIDTH).expect("distance 1");
+        let adjacent = cadence_motion_hint(scene, 1, WIDTH, Some(0.5)).expect("distance 1");
         assert_eq!(adjacent.camera_motion, displacement);
         assert_eq!(
             adjacent.compensable,
@@ -480,11 +551,13 @@ mod tests {
         );
         assert!(adjacent.compensable.is_some());
 
-        let two_back = cadence_motion_hint(scene, 2, WIDTH).expect("distance 2");
+        let two_back = cadence_motion_hint(scene, 2, WIDTH, None).expect("distance 2");
         assert_eq!(
             two_back.camera_motion,
             f64::from(camera_displacement(camera, WIDTH) / 2.)
         );
         assert_eq!(two_back.compensable, None);
+        let running = cadence_motion_hint(scene, 2, WIDTH, Some(0.5)).expect("distance 2");
+        assert_eq!(running.compensable, Some(0.5));
     }
 }

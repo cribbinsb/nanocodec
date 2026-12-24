@@ -190,6 +190,12 @@ def monotone(values: tuple) -> bool:
     return len(runs) == len(set(runs))
 
 
+def untouched(pattern: tuple, before: tuple | None) -> bool:
+    """Every rung of `pattern` had its value before: a rung the change removes from the
+    ladder leaves the others' pattern an old one."""
+    return before is not None and set(pattern) <= set(before)
+
+
 def commit_text(base: str) -> str:
     return subprocess.run(["git", "-C", str(REPO), "log", "--format=%B", f"{base}..HEAD"],
                           capture_output=True, text=True, check=True).stdout
@@ -221,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     base = patterns(Tree(a.base))
     message = commit_text(a.base)
     refused = [k for k, (pattern, justified) in bad.items()
-               if base.get(k, (None,))[0] != pattern and not justified
+               if not untouched(pattern, base.get(k, (None,))[0]) and not justified
                and not justified_in_commits(message, k[1])]
     left = len(bad) - len(refused)
     for key in refused:

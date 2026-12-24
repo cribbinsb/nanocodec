@@ -13,7 +13,8 @@ use nc_common::decode::{DecodeError, unescape_rbsp};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
 use nc_common::{
-    BitDepths, ChromaFormat, ColourInfo, OutputPicture, Picture, PictureRecycler, ShownPicture,
+    BitDepths, ChromaFormat, ColourInfo, DisplayTurn, OutputPicture, Picture, PictureRecycler,
+    ShownPicture,
 };
 use nc_dsp::{Dsp, Pixel};
 
@@ -181,6 +182,8 @@ pub(super) struct Core<T: Pixel> {
     /// output, shared with the DPB.
     shown: Option<OutputPicture<T>>,
     sequence: Sequence,
+    /// Whose turn it is to be output.
+    turn: DisplayTurn,
     next_id: u64,
     /// Buffers of pictures that left the DPB, for new ones.
     pool: Pool<T>,
@@ -223,6 +226,7 @@ impl<T: Pixel> Core<T> {
                 new_cvs: true,
                 ..Sequence::default()
             },
+            turn: DisplayTurn::default(),
             next_id: 0,
             pool: Pool::default(),
             layout: None,
@@ -411,6 +415,7 @@ impl<T: Pixel> Core<T> {
     pub fn flush(&mut self) -> Result<(), DecodeError> {
         self.finish_picture()?;
         self.bump_all();
+        self.turn.release();
         Ok(())
     }
 
@@ -659,6 +664,8 @@ impl<T: Pixel> Core<T> {
             for f in &mut self.dpb {
                 f.marking = Marking::Unused;
             }
+            self.turn
+                .start_sequence(matches!(nal_type, nal::BLA_N_LP | nal::IDR_N_LP));
         }
         self.sequence.new_cvs = false;
         self.sequence.decoded_any = true;
@@ -840,24 +847,33 @@ impl<T: Pixel> Core<T> {
     }
 
     /// Pictures waiting for output.
-    fn waiting(&self) -> usize {
+    pub fn waiting(&self) -> usize {
         self.dpb.iter().filter(|f| f.needed_for_output).count()
+    }
+
+    /// The waiting picture with the smallest POC, as a DPB index.
+    fn first_waiting(&self) -> Option<usize> {
+        let waiting = self.dpb.iter().enumerate();
+        waiting
+            .filter(|(_, f)| f.needed_for_output)
+            .min_by_key(|(_, f)| f.poc)
+            .map(|(i, _)| i)
+    }
+
+    /// Whether nothing can still come before the first waiting picture.
+    fn next_is_due(&self, reorder: usize) -> bool {
+        self.first_waiting()
+            .is_some_and(|index| self.turn.is_next(self.dpb[index].poc.into(), reorder))
     }
 
     /// The bumping process (C.5.2.4): output the waiting picture with the
     /// smallest POC and drop it if no longer referenced. Returns whether a
     /// picture was output.
     fn bump(&mut self) -> bool {
-        let Some(index) = self
-            .dpb
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.needed_for_output)
-            .min_by_key(|(_, f)| f.poc)
-            .map(|(i, _)| i)
-        else {
+        let Some(index) = self.first_waiting() else {
             return false;
         };
+        self.turn.shown(self.dpb[index].poc.into());
         if let Ok(picture) = self.dpb[index].shared() {
             self.output.push_back(picture);
         }
@@ -919,12 +935,13 @@ impl<T: Pixel> Core<T> {
             depths: sps.depths,
             motion,
             marking: Marking::ShortTerm,
-            needed_for_output: output,
+            needed_for_output: output && !self.turn.is_late(poc.into()),
             crop: sps.crop,
         };
         self.dpb.push(frame);
         let (_, reorder, _) = sps.dpb[sps.max_sub_layers - 1];
-        while self.waiting() > reorder {
+        // Sooner than C.5.2.3 where nothing can come before a picture.
+        while self.waiting() > reorder || self.next_is_due(reorder) {
             self.bump();
         }
         Ok(())

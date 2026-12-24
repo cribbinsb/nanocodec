@@ -4,9 +4,9 @@
 //!
 //! A packet waits until every earlier sequence number has arrived, or until
 //! the window overflows (the newest packet is `window` or more ahead of the
-//! oldest missing one), the packet after the gap is due for playout (its
+//! oldest missing one), a unit just after the gap is due for playout (its
 //! timestamp is at or before the caller's playout deadline) or the caller
-//! flushes, when the missing ones count as lost. A unit ends at its marker bit or at the first packet of a later
+//! flushes, when the missing ones count as lost. A unit ends at its marker bit or at the first packet of another
 //! timestamp (AV1 RTP §4.2: a receiver must cope with a lost marker). What
 //! to make of a unit with gaps is the depacketizer's decision.
 
@@ -194,7 +194,8 @@ impl Assembler {
     }
 
     /// True when waiting is over for missing packets below the newest:
-    /// the window overflowed, or the packet after the oldest gap is due.
+    /// the window overflowed, or one of the two units after the oldest gap is
+    /// due: a picture coded early comes before one shown sooner.
     /// The window is measured from the oldest missing packet, so a unit
     /// longer than the window still waits for its own late packets.
     fn overflowed(&self, next: u64) -> bool {
@@ -205,14 +206,28 @@ impl Assembler {
             }
             missing += 1;
         }
-        let after_gap = self.packets.range(missing..).next();
-        let due = after_gap
-            .zip(self.deadline)
-            .is_some_and(|((_, packet), deadline)| packet.timestamp <= deadline);
+        let due = self
+            .deadline
+            .is_some_and(|deadline| self.due_after(missing, deadline));
         due || self
             .packets
             .last_key_value()
             .is_some_and(|(&newest, _)| newest >= missing + self.window)
+    }
+
+    /// Whether the first unit held from `start` on, or the one after it, is due
+    /// at `deadline`.
+    fn due_after(&self, start: u64, deadline: u64) -> bool {
+        let mut first = None;
+        for packet in self.packets.range(start..).map(|(_, packet)| packet) {
+            if packet.timestamp <= deadline {
+                return true;
+            }
+            if *first.get_or_insert(packet.timestamp) != packet.timestamp {
+                break;
+            }
+        }
+        false
     }
 
     /// The next decided unit, if any. `flush` declares every missing packet
@@ -231,12 +246,13 @@ impl Assembler {
         if stream_start && !give_up {
             // Where the stream starts is unknown: earlier packets of the
             // first unit may still be on their way. Wait for a clean first
-            // packet and for a later unit to begin (one unit of latency, at
-            // the start only).
+            // packet and for another unit to begin (one unit of latency, at
+            // the start only). Its timestamp may be earlier: units come in
+            // decoding order (RFC 3550 §5.1).
             let later_unit = self
                 .packets
                 .last_key_value()
-                .is_some_and(|(_, newest)| newest.timestamp > first.timestamp);
+                .is_some_and(|(_, newest)| newest.timestamp != first.timestamp);
             if !starts_clean || !later_unit {
                 self.next = None;
                 self.walked = (oldest, self.walked_to(oldest));
@@ -394,6 +410,24 @@ mod tests {
         assert!(unit.gap_before);
         assert_eq!(a.lost_packets, 1);
         assert_eq!(bytes(&a.pop(false).unwrap()), vec![4]);
+    }
+
+    /// Units in decoding order: the picture of time 300 before that of 200.
+    #[test]
+    fn a_unit_may_be_earlier_than_the_one_before_it() {
+        let mut a = Assembler::new(64);
+        a.push(0, 300, true, payload(1));
+        assert!(a.pop(false).is_none(), "0 may not be the first packet");
+        a.push(1, 200, true, payload(2));
+        assert_eq!(bytes(&a.pop(false).unwrap()), vec![1]);
+        assert_eq!(bytes(&a.pop(false).unwrap()), vec![2]);
+        // 2 is lost, then a pair: 600 is not due at 500, the one after it is.
+        a.push(3, 600, true, payload(4));
+        a.set_deadline(500);
+        assert!(a.pop(false).is_none());
+        a.push(4, 500, true, payload(5));
+        assert_eq!(bytes(&a.pop(false).unwrap()), vec![4]);
+        assert_eq!(bytes(&a.pop(false).unwrap()), vec![5]);
     }
 
     #[test]

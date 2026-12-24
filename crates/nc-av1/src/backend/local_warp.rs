@@ -106,7 +106,7 @@ impl Av1Backend {
         // read the dirty region.
         self.local_warp.frame = self.local_warp.sequence
             && self.kind == FrameKind::Inter
-            && self.refresh.is_none()
+            && self.refresh.window.is_none()
             && self.local_warp_enabled();
     }
 

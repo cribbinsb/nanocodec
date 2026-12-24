@@ -155,6 +155,16 @@ impl PluggedStats {
             // gives none): nothing to judge.
             None => self.watch.clear_latest(),
         }
+        self.send(bits, (capacity, room, strict));
+        self.recoded_frames += u64::from(std::mem::take(&mut self.recoded));
+        self.frames += 1;
+        self.max_frame_bits = self.max_frame_bits.max(bits);
+        self.quantizer = quantizer;
+    }
+
+    /// `bits` leave, a picture's or what stands in for a dropped one
+    /// (`FrameMetadata::stands_in`), into a buffer as [`Self::kept`] takes it.
+    pub(super) fn send(&mut self, bits: u64, (capacity, room, strict): (f64, u64, bool)) {
         self.occupancy += bits as f64 - std::mem::take(&mut self.pending_drain);
         self.overflows += u64::from(self.occupancy > capacity);
         self.occupancy = self.occupancy.clamp(0., capacity);
@@ -162,11 +172,7 @@ impl PluggedStats {
         // judges it (`LevelEngine::charge_strict`).
         self.strict_overruns += u64::from(strict && bits > room);
         self.room_bits = room as f64;
-        self.recoded_frames += u64::from(std::mem::take(&mut self.recoded));
-        self.frames += 1;
         self.total_bits = self.total_bits.saturating_add(bits);
-        self.max_frame_bits = self.max_frame_bits.max(bits);
-        self.quantizer = quantizer;
     }
 
     /// The controller dropped an input.
@@ -382,6 +388,18 @@ mod tests {
         stats.advance(INTERVAL, 20_000.);
         assert!(stats.fullness(CAPACITY) < 1.);
         assert_eq!((stats.frames, stats.max_frame_bits), (4, 7_000));
+    }
+
+    #[test]
+    fn what_stands_in_for_a_dropped_picture_is_sent_but_no_picture() {
+        let mut stats = stats();
+        stats.advance(INTERVAL, 20_000.);
+        stats.dropped();
+        stats.send(56, (CAPACITY, 56, true));
+        assert_eq!((stats.total_bits, stats.strict_overruns), (56, 0));
+        stats.send(56, (CAPACITY, 55, true));
+        assert_eq!((stats.total_bits, stats.strict_overruns), (112, 1));
+        assert_eq!((stats.frames, stats.max_frame_bits), (0, 0));
     }
 
     #[test]

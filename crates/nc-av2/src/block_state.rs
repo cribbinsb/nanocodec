@@ -47,10 +47,13 @@ pub(crate) struct BlockInfo {
     pub filter: Option<InterpFilter>,
     /// Coded in skip mode (AVM `skip_mode`).
     pub skip_mode: bool,
-    /// An inter block's reference rank (AVM `ref_frame[0]`; a skip-mode
-    /// block's is rank 0 for both vectors); 0 for intra blocks, which
-    /// `is_inter` excludes wherever references are compared.
+    /// An inter block's (first) reference rank (AVM `ref_frame[0]`); 0 for
+    /// intra blocks, which `is_inter` excludes wherever references are
+    /// compared.
     pub reference: u8,
+    /// An inter block averages two predictions (skip mode too): its second
+    /// reference (AVM `ref_frame[1]`) is the grid's `second_rank`.
+    pub compound: bool,
     /// Intra chroma mode; inter blocks read as DC (AVM `uv_mode`: the
     /// chroma-from-luma flag's context and the chroma edge filter's smooth
     /// neighbours).
@@ -188,14 +191,34 @@ impl BlockState {
     }
 
     /// `switchable_interp` symbol context, in 0..4
-    /// ([`interp_filter::context`]), of a block on reference rank
+    /// ([`interp_filter::context`]), of a block on (first) reference rank
     /// `reference`: a neighbour's filter counts only when it predicts from
     /// the same reference (AVM `get_ref_filter_type`).
     pub fn filter_context(&self, x: usize, y: usize, size: usize, reference: u8) -> usize {
+        let second_rank = self.motion.second_rank();
         interp_filter::context(self.spatial_neighbours(x, y, size).map(|info| {
-            info.filter(|i| i.reference == reference)
+            info.filter(|i| i.reference == reference || i.compound && second_rank == reference)
                 .and_then(|i| i.filter)
         }))
+    }
+
+    /// Context of the flag that a block has two references, in 0..5 (AVM
+    /// `av2_get_reference_mode_context`), in a frame whose blocks may.
+    pub fn compound_context(&self, x: usize, y: usize, size: usize) -> usize {
+        let follows = |info: BlockInfo| info.is_inter && self.motion.follows(info.reference);
+        // Intra counts as the following side beside a compound neighbour.
+        let not_preceding = |info: BlockInfo| usize::from(!info.is_inter || follows(info));
+        match self.line_neighbours(x, y, size) {
+            [Some(a), Some(b)] => match (a.compound, b.compound) {
+                (false, false) => usize::from(follows(a) != follows(b)),
+                (false, true) => 2 + not_preceding(a),
+                (true, false) => 2 + not_preceding(b),
+                (true, true) => 4,
+            },
+            [Some(a), None] if a.compound => 3,
+            [Some(a), None] => usize::from(follows(a)),
+            _ => 1,
+        }
     }
 
     /// The contexts of a NEWMV block's precision symbols at `(x, y)`
@@ -219,14 +242,13 @@ impl BlockState {
     /// Context of the first single-reference symbol (rank 0 or not) in a
     /// frame with two references (AVM `av2_get_ref_pred_context` for rank
     /// 0): how the neighbours' references to rank 0 compare with theirs to
-    /// later ranks (`av2_collect_neighbors_ref_counts`; a skip-mode block
-    /// names rank 0 twice).
+    /// later ranks (`av2_collect_neighbors_ref_counts`).
     pub fn single_reference_context(&self, x: usize, y: usize, size: usize) -> usize {
         let mut counts = [0_u8; 2];
         for info in self.line_neighbours(x, y, size).into_iter().flatten() {
             if info.is_inter {
-                let rank = usize::from(info.reference.min(1));
-                counts[rank] += 1 + u8::from(info.skip_mode);
+                counts[usize::from(info.reference.min(1))] += 1;
+                counts[1] += u8::from(info.compound);
             }
         }
         match counts[0].cmp(&counts[1]) {
@@ -239,8 +261,7 @@ impl BlockState {
     /// Contexts of the single-reference symbols of ranks
     /// `0..references - 1` (AVM `av2_get_ref_pred_context`): how the
     /// neighbours' references to each rank compare with theirs to later
-    /// ranks (`av2_collect_neighbors_ref_counts`; a skip-mode block names
-    /// rank 0 twice).
+    /// ranks (`av2_collect_neighbors_ref_counts`).
     pub fn reference_contexts(
         &self,
         x: usize,
@@ -251,7 +272,8 @@ impl BlockState {
         let mut counts = [0_i8; MAX_REFERENCES];
         for info in self.line_neighbours(x, y, size).into_iter().flatten() {
             if info.is_inter {
-                counts[usize::from(info.reference)] += 1 + i8::from(info.skip_mode);
+                counts[usize::from(info.reference)] += 1;
+                counts[usize::from(self.motion.second_rank())] += i8::from(info.compound);
             }
         }
         let mut later: i8 = counts[..references].iter().sum();

@@ -158,6 +158,10 @@ pub(crate) fn temporal_nal(kind: u8, layer: u8, rbsp: &[u8], out: &mut Vec<u8>) 
     nal::write_nal_unit(&[0, (kind << 3) | (layer + 1)], rbsp, out);
 }
 
+/// Pictures the temporal structure keeps for reference in a stream with a
+/// frame of delay: a picture between two others reads both.
+const REORDERED_SLOTS: usize = 2;
+
 /// The optional coding tools a stream's SPS enables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "the SPS's flags")]
@@ -200,6 +204,11 @@ pub(crate) struct Tools {
     /// `sps_long_term_ref_pics_flag`: the long-term reference
     /// (`ltr.interval`) is a long-term entry of the lists (`references.rs`).
     pub long_term_refs: bool,
+    /// Pictures may be coded one place before they are shown
+    /// (`nc_encoder::delays_output`): `sps_max_num_reorder_pics` 1, and
+    /// the DPB holds both of the engine's structure slots
+    /// ([`REORDERED_SLOTS`]).
+    pub output_delay: bool,
     /// `sps_gdr_enabled_flag`: intra-refresh sweeps start with GDR pictures
     /// ([`PictureKind::Gdr`]).
     pub gdr: bool,
@@ -247,6 +256,7 @@ impl Default for Tools {
             long_term_slot: false,
             poc_bits: POC_BITS,
             long_term_refs: false,
+            output_delay: false,
             gdr: false,
         }
     }
@@ -367,9 +377,12 @@ fn sps_layered_head(geometry: &Geometry, tools: Tools, level_idc: u32, layers: u
         w.put_bit(false); // sublayer DPB parameters inherited
     }
     // References plus the current picture (sps_max_dec_pic_buffering_minus1).
-    let references = nc_encoder::reference_slots(layers) + usize::from(tools.long_term_slot);
-    w.put_ue(references as u32);
-    w.put_ue(0); // max_num_reorder_pics
+    let mut slots = nc_encoder::reference_slots(layers);
+    if tools.output_delay {
+        slots = slots.max(REORDERED_SLOTS);
+    }
+    w.put_ue((slots + usize::from(tools.long_term_slot)) as u32);
+    w.put_ue(u32::from(tools.output_delay)); // sps_max_num_reorder_pics
     w.put_ue(0); // max_latency_increase_plus1
     write_partitioning(&mut w, partitioning);
     write_transform_sizes(&mut w, ctu_log2, tools.large_transforms);
@@ -907,13 +920,17 @@ pub(crate) fn slice_layered(
             w.put_bit(temporal); // ph_temporal_mvp_enabled_flag
         }
         w.put_bit(false); // ph_mvd_l1_zero_flag; no RPL in PH
-        w.put_ue(1); // P slice
+        w.put_ue(if references.following.is_some() {
+            B_SLICE
+        } else {
+            P_SLICE
+        });
         if gdr.is_some() {
             w.put_bit(false); // sh_no_output_of_prior_pics_flag (GDR_NUT)
         }
         slice_alf(&mut w, alf);
         write_reference_list(&mut w, poc, references);
-        w.put_ue(0); // empty local RPL1
+        write_following(&mut w, references);
         if references.count > 1 {
             // sh_num_ref_idx_active_override_flag: the PPS default is one
             // active reference; the other entry is only retained in the DPB
@@ -924,10 +941,16 @@ pub(crate) fn slice_layered(
                 w.put_ue(references.active as u32 - 1); // sh_num_ref_idx_active_minus1[0]
             }
         }
-        if temporal_mvp == Some(true) && references.active > 1 {
-            // sh_collocated_ref_idx: the previous picture (§7.3.7.1; P
-            // slices infer sh_collocated_from_l0_flag 1).
-            w.put_ue(COLLOCATED_REF_IDX);
+        if temporal_mvp == Some(true) {
+            if references.following.is_some() {
+                // sh_collocated_from_l0_flag: the following picture, list
+                // 1's only active entry, so its index is not coded.
+                w.put_bit(false);
+            } else if references.active > 1 {
+                // sh_collocated_ref_idx: the previous picture (§7.3.7.1; P
+                // slices infer sh_collocated_from_l0_flag 1).
+                w.put_ue(COLLOCATED_REF_IDX);
+            }
         }
     } else {
         w.put_bit(false); // no_output_of_prior_pics_flag
@@ -964,8 +987,9 @@ fn write_reference_list(w: &mut BitWriter, poc: u16, references: &crate::referen
         }
         if !long_term {
             // Short-term deltas run from one short-term entry to the next.
-            w.put_ue(distance - previous - 1); // abs_delta_poc_st
-            w.put_bit(true); // strp_entry_sign_flag: an earlier picture
+            w.put_ue(distance.abs_diff(previous) - 1); // abs_delta_poc_st
+            // strp_entry_sign_flag: a picture earlier than the last entry
+            w.put_bit(distance > previous);
             previous = distance;
         }
     }
@@ -975,6 +999,19 @@ fn write_reference_list(w: &mut BitWriter, poc: u16, references: &crate::referen
         w.put_bits(lsb, references.poc_bits); // poc_lsb_lt
         // Within one LSB cycle no other picture shares the LSBs.
         w.put_bit(false); // delta_poc_msb_cycle_present_flag
+    }
+}
+
+/// The local RPL1 (§7.3.10): empty in a P slice, the following picture in a
+/// B slice.
+fn write_following(w: &mut BitWriter, references: &crate::references::Syntax) {
+    w.put_ue(u32::from(references.following.is_some())); // num_ref_entries
+    if let Some(distance) = references.following {
+        if references.long_term_refs {
+            w.put_bit(true); // st_ref_pic_flag
+        }
+        w.put_ue(distance - 1); // abs_delta_poc_st
+        w.put_bit(false); // strp_entry_sign_flag: a later picture
     }
 }
 
@@ -996,8 +1033,12 @@ fn slice_alf(w: &mut BitWriter, alf: Option<SliceAlf>) {
     }
 }
 
-/// `sh_collocated_ref_idx`: the collocated picture is always the previous
-/// picture, reference index 0.
+/// `sh_slice_type` values (§7.4.8, Table 9).
+const B_SLICE: u32 = 0;
+const P_SLICE: u32 = 1;
+
+/// `sh_collocated_ref_idx`: a P slice's collocated picture is always the
+/// previous picture, reference index 0.
 pub(crate) const COLLOCATED_REF_IDX: u32 = 0;
 
 /// `ph_cu_qp_delta_subdiv_*_slice`: 0, one quantization group per CTB.

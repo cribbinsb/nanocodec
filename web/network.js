@@ -43,13 +43,17 @@ function withoutLabel({ label, ...settings }) { return settings; }
 export const roundTripMs = settings => settings.rttMs ?? 2 * settings.delayMs;
 /** How long feedback takes from the receiver back to the sender: the round trip less the forward delay. */
 export const feedbackDelayMs = settings => Math.max(0, roundTripMs(settings) - settings.delayMs);
+/** The longest a packet that is not lost takes: the forward delay, the jitter and a reordered packet's extra delay (no bandwidth queue). */
+export const transitMs = settings =>
+  settings.delayMs + settings.jitterMs + (settings.reorderPercent > 0 ? REORDER_DELAY_MS : 0);
+/** What the jitter buffer waits beyond that. */
+const PLAYOUT_MARGIN_MS = 5;
 /**
  * How long the receiver's jitter buffer waits for a missing packet: past the
  * forward delay and the jitter (and a reordered packet's extra delay), a gap
  * is loss (nc-rtp `set_playout_deadline`).
  */
-export const playoutDelayMs = settings =>
-  settings.delayMs + settings.jitterMs + (settings.reorderPercent > 0 ? REORDER_DELAY_MS : 0) + 5;
+export const playoutDelayMs = settings => transitMs(settings) + PLAYOUT_MARGIN_MS;
 
 /** A small seeded generator (mulberry32): uniform numbers in [0, 1). */
 export function seededRandom(seed) {
@@ -139,6 +143,8 @@ export class NetworkEmulator {
     }
     this.inFlight.push({ arrival, packet });
   }
+  /** Whether every packet sent has arrived or was lost. */
+  get empty() { return this.inFlight.length === 0; }
   /** The packets that have arrived by `nowMs`, in arrival order. */
   due(nowMs) {
     const arrived = this.inFlight.filter(p => p.arrival <= nowMs).sort((a, b) => a.arrival - b.arrival);

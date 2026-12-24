@@ -69,16 +69,16 @@ impl RateWarnings {
         }
     }
 
-    /// Warn about input frame `index` (just encoded; `coded` when it was
-    /// sent) when rate control mispredicted it; `stats` is the controller's
+    /// Warn about input frame `index` (just encoded; `sent` when it has a
+    /// packet) when rate control mispredicted it; `stats` is the controller's
     /// state after it.
     pub(super) fn frame(
         &mut self,
-        (index, coded): (u32, bool),
+        (index, sent): (u32, bool),
         frame: &EncodedFrame,
         stats: Option<&RateControlStats>,
     ) {
-        if !coded {
+        if !sent {
             return;
         }
         if let Some(stats) = stats {
@@ -119,11 +119,15 @@ impl RateWarnings {
             return;
         }
         self.overruns = stats.strict_overruns;
+        let coded = if frame.metadata.stands_in {
+            "in a dropped picture's place".to_string()
+        } else {
+            format!("at quantizer {}", frame.metadata.quantizer)
+        };
         eprintln!(
-            "{RATE_WARNING_MARKER} STRICT BUFFER OVERRUN frame {index}: kept {} bits, room {:.0} bits, at quantizer {}",
+            "{RATE_WARNING_MARKER} STRICT BUFFER OVERRUN frame {index}: kept {} bits, room {:.0} bits, {coded}",
             frame.data.len() * 8,
             stats.plan.strict_room_bits,
-            frame.metadata.quantizer,
         );
     }
 

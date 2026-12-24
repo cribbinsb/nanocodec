@@ -191,6 +191,7 @@ impl BlockCoder {
     ) {
         self.cached_luma_samples.clear();
         self.cached_luma_samples.extend_from_slice(samples);
+        self.cached_pair = None;
         self.cached_luma = Some((
             CachedLuma {
                 position: (x, y),

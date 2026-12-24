@@ -15,6 +15,9 @@ const manifest = JSON.parse(readFileSync(new URL('streams-ref/manifest.json', we
 test('a demo link reads back as written', () => {
   const link = { codec: 'av1', preset: 'fast', width: 1280, height: 720, fps: 30, kbps: 600 };
   assert.deepEqual(parseDemoQuery(demoQuery(link)), link);
+  const delayed = { ...link, oneFrameDelay: true };
+  assert.deepEqual(parseDemoQuery(demoQuery(delayed)), delayed);
+  assert.equal(parseDemoQuery('?codec=av1&delay=0').oneFrameDelay, undefined);
   const stream = { codec: 'h264', preset: 'medium', stream: 'xiph-johnny-x264-medium-1280x720-30fps-300k' };
   assert.deepEqual(parseDemoQuery(demoQuery(stream)), stream);
 });

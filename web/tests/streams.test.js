@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { streamBlob } from '../streams.js';
+import { sentStream, streamBlob } from '../streams.js';
 
 test('IVF carries actual packet lengths, dimensions and capture timestamps', async () => {
   const frames = [{ data: new Uint8Array([1, 2, 3]), timestamp: 100 }, { data: new Uint8Array([4, 5]), timestamp: 166.666 }];
@@ -23,4 +23,14 @@ for (const [codec, fourcc] of [['vp9', 'VP90'], ['av2', 'AV02']]) test(`${codec}
   assert.equal(new TextDecoder().decode(bytes.slice(8, 12)), fourcc);
   assert.equal(new DataView(bytes).getUint32(32, true), 1);
   assert.equal(new Uint8Array(bytes)[44], 0x87);
+});
+
+test('a recording with a frame of delay is in sending order, up to the first packet not recorded', () => {
+  const orders = frames => frames.map(frame => frame.order);
+  const shown = [0, 2, 1, 4, 3, 6].map(order => ({ order }));
+  assert.deepEqual(orders(sentStream(shown)), [0, 1, 2, 3, 4], 'packet 5 is sent, its picture not yet shown');
+  assert.deepEqual(orders(sentStream([7, 9, 8].map(order => ({ order })))), [7, 8, 9]);
+  const plain = [{ data: 1 }, { data: 2 }];
+  assert.equal(sentStream(plain), plain);
+  assert.deepEqual(sentStream([]), []);
 });

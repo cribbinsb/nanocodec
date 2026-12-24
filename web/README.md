@@ -20,7 +20,7 @@ The demo and the results pages share one header (`site-header.css`: Demo ·
 Results · Method · GitHub) and link to each other (`deep-link.js`, checked by
 `tests/deep-link.test.js` and `tests/deep-links.py`):
 
-- `?codec=av1&preset=fast&size=1280x720&fps=30&kbps=600` opens the demo with
+- `?codec=av1&preset=fast&size=1280x720&fps=30&kbps=600` (`&delay=1` for one frame of delay) opens the demo with
   view B live at those settings and view A on the original source; with
   `&stream=ID` view A shows that pre-encoded stream and view B is matched to it
   first. `clip=ID` picks the sample clip. A results chart point links here.
@@ -214,6 +214,12 @@ are needed: each worker has its own ordinary WASM memory.
     (`persist.reuse`) is on by default.
   - **Temporal layers** 1–3 (`layers.count`) and **Second reference**
     (`refs.second=1`, H.264, AV1 and VP9; not with layers).
+  - **One frame of delay** (`structure.delay_frames=1`, every codec, off by default): the encoder may wait for
+    the next frame before it codes this one, which lets it use B frames. How it uses the delay is its own choice: today B
+    frames for all but repeated frames and around key frames. Usually fewer bits at the same quality; fast or shaking
+    scenes can get worse. Every view of the comparison is shown one frame later (33 ms at 30 fps), so the views stay on the
+    same source picture (over a network, once the slowest packet has had time to arrive). Not combined with a
+    fixed temporal layer count: that control says so while it is.
   - **Parameter overrides:** free-form `name=value` lines (the CLI's parameter-file
     format), applied after the toggles. The search box autocompletes the codec's
     registered parameters and shows each one's description, default and range;
@@ -498,6 +504,10 @@ cargo test -p nanocodec-web
 cargo clippy -p nanocodec-web --all-targets -- -D warnings
 node --test web/tests/*.test.js
 node web/tests/reference-streams-wasm.mjs   # after tools/web/build.sh
+NC_NANOCODEC_BIN=path/to/nanocodec python3 web/tests/one-frame-delay.py   # one frame of delay, all six codecs
+python3 web/tests/one-frame-delay-files.py     # with a local file, to its last frame
+python3 web/tests/one-frame-delay-sampled.py   # the same where the browser cannot read the file frame by frame
+NC_NANOCODEC_BIN=path/to/nanocodec python3 web/tests/one-frame-delay-links.py   # over RTP and a lossy network
 ```
 
 Codec decoder tests cover key/inter reference chains, relevant transforms and

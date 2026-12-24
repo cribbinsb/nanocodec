@@ -16,11 +16,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use nc_common::outcome::{FrameOutcome, FreezeReason};
 use nc_common::{NV12_CHROMA_BYTES, PlaneIndex, PlaneView, RawFrame, chroma_len};
 use nc_encoder::{
-    Codec, FrameRate, FrameType, MAX_PACKET_LOSS_RATE, MAX_TEMPORAL_LAYERS, ParamOverrides,
-    StreamSignal,
+    Codec, FrameRate, FrameType, LayerFrameMetadata, MAX_PACKET_LOSS_RATE, MAX_TEMPORAL_LAYERS,
+    ParamOverrides, StreamSignal,
 };
 
-use crate::receiver::Receiver;
+use crate::receiver::{Receiver, Shown};
 use crate::session::{
     Session, SessionConfig, SessionError, colour_info, default_quantizer, timing_signal,
 };
@@ -257,6 +257,32 @@ pub struct NcPicture {
     pub width: u32,
     /// Luma height.
     pub height: u32,
+    /// The `index` its packet was decoded with.
+    pub index: u64,
+}
+
+impl NcPicture {
+    /// No picture.
+    const NONE: Self = Self {
+        planes: [std::ptr::null(); 3],
+        strides: [0; 3],
+        width: 0,
+        height: 0,
+        index: 0,
+    };
+
+    /// `shown`, borrowed by the caller.
+    fn lent(shown: &Shown) -> Self {
+        let view = |plane| shown.picture.plane(plane).view();
+        Self {
+            planes: PlaneIndex::ALL.map(|plane| view(plane).data().as_ptr()),
+            strides: PlaneIndex::ALL.map(|plane| view(plane).stride()),
+            // Every codec's picture size fits 16 bits or is far below 32.
+            width: shown.picture.width() as u32,
+            height: shown.picture.height() as u32,
+            index: shown.index,
+        }
+    }
 }
 
 /// `nc_decoder`: opaque to C.
@@ -275,6 +301,48 @@ pub struct NcEncoder {
     references: Vec<u64>,
     /// A call panicked: the state may be half updated ([`latched`]).
     failed: bool,
+}
+
+impl NcEncoder {
+    /// The session's packet for the caller, with what its sidecar calls return.
+    fn lend_packet(&mut self) -> NcPacket {
+        let unit = self.session.packet();
+        let shows = &unit.shows;
+        self.references.clone_from(&unit.references);
+        self.layers = unit.layers.iter().map(NcLayerFrame::from).collect();
+        let empty = unit.data.is_empty();
+        NcPacket {
+            data: if empty {
+                std::ptr::null()
+            } else {
+                unit.data.as_ptr()
+            },
+            size: unit.data.len(),
+            index: shows.index,
+            timestamp_us: shows.timestamp_us,
+            keyframe: u8::from(shows.frame_type == FrameType::Key && !empty),
+            temporal_layer: shows.temporal_layer,
+            dropped: u8::from(shows.dropped || shows.held),
+            quantizer: shows.quantizer,
+        }
+    }
+}
+
+impl From<&LayerFrameMetadata> for NcLayerFrame {
+    fn from(l: &LayerFrameMetadata) -> Self {
+        Self {
+            spatial_id: l.spatial_id,
+            temporal_layer: l.temporal_layer,
+            droppable: u8::from(l.droppable),
+            inter_layer_ref: u8::from(l.inter_layer_ref),
+            operating_point_mask: l.operating_point_mask,
+            width: l.width as u32,
+            height: l.height as u32,
+            byte_offset: l.byte_offset,
+            byte_len: l.byte_len,
+            quantizer: l.quantizer,
+        }
+    }
 }
 
 /// Run `body`, turning a panic into [`NcStatus::Internal`].
@@ -526,7 +594,7 @@ pub unsafe extern "C" fn nc_decoder_decode(
     })
 }
 
-/// The picture on screen (the last decoded one), borrowed until the next
+/// The picture on screen (the newest one shown), borrowed until the next
 /// call on `decoder`; `NC_ERROR_FRAME` before the first decoded picture.
 ///
 /// # Safety
@@ -546,18 +614,64 @@ pub unsafe extern "C" fn nc_decoder_picture(
         let Some(shown) = decoder.receiver.picture() else {
             return NcStatus::Frame;
         };
-        let view = |plane| shown.plane(plane).view();
-        let (Ok(width), Ok(height)) = (u32::try_from(shown.width()), u32::try_from(shown.height()))
-        else {
-            return NcStatus::Internal;
-        };
-        *out = NcPicture {
-            planes: PlaneIndex::ALL.map(|plane| view(plane).data().as_ptr()),
-            strides: PlaneIndex::ALL.map(|plane| view(plane).stride()),
-            width,
-            height,
-        };
+        *out = NcPicture::lent(shown);
         NcStatus::Ok
+    })
+}
+
+/// The next picture in display order that the last [`nc_decoder_decode`] or
+/// [`nc_decoder_release`] made ready, borrowed until the next call on `decoder`;
+/// `width` 0 when there is none.
+///
+/// # Safety
+///
+/// `decoder` and `picture` must be null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_decoder_next_picture(
+    decoder: *mut NcDecoder,
+    picture: *mut NcPicture,
+) -> NcStatus {
+    guarded(|| {
+        // SAFETY: the caller guarantees both are null or valid.
+        let (Some(decoder), Some(out)) = (unsafe { decoder.as_mut() }, unsafe { picture.as_mut() })
+        else {
+            return NcStatus::InvalidArgument;
+        };
+        latched(
+            decoder,
+            |d| &mut d.failed,
+            |d| {
+                let next = d.receiver.next_picture();
+                *out = next.map_or(NcPicture::NONE, NcPicture::lent);
+                NcStatus::Ok
+            },
+        )
+    })
+}
+
+/// Make the pictures that wait for one shown before them ready for
+/// [`nc_decoder_next_picture`]: the stream has ended, or they are due by the
+/// caller's clock and the missing one was lost. One that arrives after all is not
+/// shown.
+///
+/// # Safety
+///
+/// `decoder` must be null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_decoder_release(decoder: *mut NcDecoder) -> NcStatus {
+    guarded(|| {
+        // SAFETY: the caller guarantees `decoder` is null or valid.
+        let Some(decoder) = (unsafe { decoder.as_mut() }) else {
+            return NcStatus::InvalidArgument;
+        };
+        latched(
+            decoder,
+            |d| &mut d.failed,
+            |d| {
+                d.receiver.release();
+                NcStatus::Ok
+            },
+        )
     })
 }
 
@@ -629,7 +743,9 @@ pub unsafe extern "C" fn nc_encoder_destroy(encoder: *mut NcEncoder) {
 }
 
 /// Encode one frame into `*packet` (borrowed until the next call on this
-/// encoder). A dropped or held frame gives `size` 0 and `dropped` 1.
+/// encoder). A dropped or held frame gives `size` 0 and `dropped` 1. With a frame
+/// of delay (`structure.delay_frames`) `size` is also 0 while the frame waits for
+/// the next, and [`nc_encoder_next_packet`] has the second of two.
 ///
 /// # Safety
 ///
@@ -660,46 +776,60 @@ pub unsafe extern "C" fn nc_encoder_encode(
                     return NcStatus::Frame;
                 };
                 let timestamp = (frame.has_timestamp != 0).then_some(frame.timestamp_us);
-                match encoder.session.encode(&raw, timestamp) {
-                    Ok(coded) => {
-                        let m = coded.metadata;
-                        *packet = NcPacket {
-                            data: if coded.data.is_empty() {
-                                std::ptr::null()
-                            } else {
-                                coded.data.as_ptr()
-                            },
-                            size: coded.data.len(),
-                            index: m.index,
-                            timestamp_us: m.timestamp_us,
-                            keyframe: u8::from(
-                                m.frame_type == FrameType::Key && !m.dropped && !m.held,
-                            ),
-                            temporal_layer: m.temporal_layer,
-                            dropped: u8::from(m.dropped || m.held),
-                            quantizer: m.quantizer,
-                        };
-                        encoder.layers = coded
-                            .layers
-                            .iter()
-                            .map(|l| NcLayerFrame {
-                                spatial_id: l.spatial_id,
-                                temporal_layer: l.temporal_layer,
-                                droppable: u8::from(l.droppable),
-                                inter_layer_ref: u8::from(l.inter_layer_ref),
-                                operating_point_mask: l.operating_point_mask,
-                                width: l.width as u32,
-                                height: l.height as u32,
-                                byte_offset: l.byte_offset,
-                                byte_len: l.byte_len,
-                                quantizer: l.quantizer,
-                            })
-                            .collect();
-                        encoder.references = m.references.iter().collect();
-                        NcStatus::Ok
-                    }
-                    Err(e) => e.into(),
+                if let Err(e) = encoder.session.encode(&raw, timestamp) {
+                    return e.into();
                 }
+                *packet = encoder.lend_packet();
+                NcStatus::Ok
+            },
+        )
+    })
+}
+
+/// The next packet that is ready, into `*packet` (borrowed until the next call
+/// on this encoder); `size` 0 when none is. Only a stream with a frame of delay
+/// (`structure.delay_frames`) ever has a second one.
+///
+/// # Safety
+///
+/// `encoder` and `packet` must be null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_next_packet(
+    encoder: *mut NcEncoder,
+    packet: *mut NcPacket,
+) -> NcStatus {
+    // SAFETY: the caller guarantees both are null or valid.
+    unsafe {
+        fetch(encoder, packet, |session| {
+            session.next_packet();
+        })
+    }
+}
+
+/// Have `next` choose the session's packet, and lend it as `*packet`.
+///
+/// # Safety
+///
+/// `encoder` and `packet` must be null or valid.
+unsafe fn fetch(
+    encoder: *mut NcEncoder,
+    packet: *mut NcPacket,
+    next: impl FnOnce(&mut Session),
+) -> NcStatus {
+    guarded(|| {
+        // SAFETY: the caller guarantees both are null or valid.
+        let (Some(encoder), Some(packet)) =
+            (unsafe { encoder.as_mut() }, unsafe { packet.as_mut() })
+        else {
+            return NcStatus::InvalidArgument;
+        };
+        latched(
+            encoder,
+            |e| &mut e.failed,
+            |encoder| {
+                next(&mut encoder.session);
+                *packet = encoder.lend_packet();
+                NcStatus::Ok
             },
         )
     })
@@ -822,40 +952,26 @@ pub unsafe extern "C" fn nc_encoder_look_ahead(
     })
 }
 
-/// Flush: the encoder holds no frames (the start-up lookahead only reads
-/// one ahead of time), so there is
-/// never anything left; `*packet` is set to an empty packet, and a
-/// following [`crate::ffi_rtp::nc_rtp_sender_packetize`] gives no packets
-/// (the last frame is not sent twice). Provided so
-/// callers written for buffering encoders work unchanged.
+/// End of stream: the next packet still to be sent, into `*packet`; call until
+/// its `size` is 0. Without a frame of delay the encoder holds no frames (the
+/// start-up lookahead only reads one ahead of time) and the first call gives none.
+/// A following [`crate::ffi_rtp::nc_rtp_sender_packetize`] sends this packet: after
+/// an empty one nothing (the last frame is not sent twice).
 ///
 /// # Safety
 ///
-/// `encoder` and `packet` must be valid.
+/// `encoder` and `packet` must be null or valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nc_encoder_flush(
     encoder: *mut NcEncoder,
     packet: *mut NcPacket,
 ) -> NcStatus {
     // SAFETY: the caller guarantees both are null or valid.
-    let (Some(encoder), Some(packet)) = (unsafe { encoder.as_mut() }, unsafe { packet.as_mut() })
-    else {
-        return NcStatus::InvalidArgument;
-    };
-    encoder.session.flush();
-    encoder.layers.clear();
-    encoder.references.clear();
-    *packet = NcPacket {
-        data: std::ptr::null(),
-        size: 0,
-        index: 0,
-        timestamp_us: 0,
-        keyframe: 0,
-        temporal_layer: 0,
-        dropped: 0,
-        quantizer: 0,
-    };
-    NcStatus::Ok
+    unsafe {
+        fetch(encoder, packet, |session| {
+            session.flush();
+        })
+    }
 }
 
 /// Code the next frame as a key frame.
@@ -1360,12 +1476,7 @@ mod tests {
             // SAFETY: valid out pointer.
             let status = unsafe { nc_decoder_create(code, &raw mut decoder) };
             assert_eq!(status, NcStatus::Ok);
-            let mut picture = NcPicture {
-                planes: [std::ptr::null(); 3],
-                strides: [0; 3],
-                width: 0,
-                height: 0,
-            };
+            let mut picture = NcPicture::NONE;
             // SAFETY: valid decoder and picture.
             let status = unsafe { nc_decoder_picture(decoder, &raw mut picture) };
             assert_eq!(status, NcStatus::Frame, "{codec:?}: no picture yet");
@@ -1515,12 +1626,7 @@ mod tests {
             let status = unsafe { nc_decoder_set_operating_point(dec, op) };
             assert_eq!(status, NcStatus::Ok);
             assert_eq!(decode(dec, &data, 0, &[]).outcome, NC_DECODED);
-            let mut pic = NcPicture {
-                planes: [std::ptr::null(); 3],
-                strides: [0; 3],
-                width: 0,
-                height: 0,
-            };
+            let mut pic = NcPicture::NONE;
             let mut sid = 99u8;
             // SAFETY: valid decoder and out pointers.
             let pic_status = unsafe { nc_decoder_picture(dec, &raw mut pic) };
@@ -1736,12 +1842,7 @@ mod tests {
             let bytes = unsafe { std::slice::from_raw_parts(pkt.data, pkt.size) };
             for (op, &dec) in decs.iter().enumerate() {
                 assert_eq!(decode(dec, bytes, u64::from(idx), &[]).outcome, NC_DECODED);
-                let mut pic = NcPicture {
-                    planes: [std::ptr::null(); 3],
-                    strides: [0; 3],
-                    width: 0,
-                    height: 0,
-                };
+                let mut pic = NcPicture::NONE;
                 let mut sid = 99u8;
                 // SAFETY: valid decoder and picture pointers.
                 let st_pic = unsafe { nc_decoder_picture(dec, &raw mut pic) };

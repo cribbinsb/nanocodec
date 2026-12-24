@@ -208,6 +208,22 @@ Per frame:
 - `qp_cadence`: flat IPP streams still give every fourth frame "base"
   treatment, SVT's virtual three-layer allocation, changing only the frame
   quantizer, so the stream stays plain IPP.
+- **B patterns** (`structure.delay_frames` 1, experimental, off; HEVC, AV1, VP9;
+  [handoff/reordered-pairs.md](handoff/reordered-pairs.md)): the
+  one exception to "earlier frames only". With one input of constant latency the temporal
+  structure also offers pairs and layered pairs: the frame after next is coded first and the frame between
+  predicts from both sides, never a reference. They are patterns of the same table as flat, L1T2 and
+  L1T3, and any may follow any other at a mini-GOP start. Frame indices stay
+  display order, and each mini-GOP starts on its pattern's place of the QP cadence. Rate control counts
+  pictures in coding order (`rate_control/reordered.rs`); an anchor and the picture between leave together, so the
+  latency is one frame plus the buffer. An input that repeats the one before
+  it is coded in order, where frame hold treats it as in any stream. Callers use
+  `Encoder::new_delayed` / `encode_delayed` / `encode_waiting` / `finish_delayed`. In AV1
+  the anchor is a hidden frame that shares the temporal unit of the picture
+  before it, and a frame header alone shows it in the next
+  (`nc-av1/src/display_order.rs`; `nc_av1::temporal_units` splits the joined
+  bytes); the picture between starts from the following anchor's CDFs and
+  takes projected vectors (`backend/temporal_motion.rs`) and skip mode.
 - `ltr`: a long-term reference referenced for recovery only after the
   receiver acknowledges it, so recovery after a lost frame is a cheap P frame.
 - `second_reference` (`refs.second`, off by default): the last high-quality
@@ -217,7 +233,8 @@ Per frame:
 - `refresh`: GDR-style intra refresh, a column of intra blocks sweeping
   across the picture so a decoder that lost a frame or joined late recovers
   without a key frame.
-- Key frames: periodic, on request, or at a detected scene cut (`scene`).
+- Key frames: periodic or on request. A scene cut gets none; with a frame of delay it ends what the choice of temporal
+  pattern had learned (`TemporalStructure::observe_prediction`).
 - Each packet carries metadata (temporal layer, references used, recovery
   point, discardable) so a transport can act without parsing the bitstream.
 

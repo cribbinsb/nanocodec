@@ -1,14 +1,19 @@
-# H.264 slow (`--preset slow`): the Default plus two of slower's decision components,
-# the ones with the most J per instruction there (presets/h264/slower.toml): the final
+# H.264 slow (`--preset slow`), H.264's slowest rung since `slower` was dropped (2026-12-22:
+# worse quality than this rung at about 1.2x its time, CHANGELOG.md): the Default plus the two
+# decision components that bought the most J per instruction there: the final
 # decision stage widened (pricing margin, no winner limit or energy gate, chroma
 # priced) and the winner walk (three square steps on every winner). H.264 has no
 # quadtree below the macroblock, so no RD partition search (the other codecs' slow).
-# The rung between medium and slower on H.264's front (docs/handoff/presets.md "The
-# ladder"). Against medium, preset-ladder 2026-11-21 (16a104a1b): whole-encode fps
+# Its place on H.264's front: docs/handoff/presets.md "The
+# ladder". Against medium, preset-ladder 2026-11-21 (16a104a1b): whole-encode fps
 # 1.31x the time (combined: Graviton 3/4 and Zen 5, log-equal ARM/x86, 720p CBR 600,
 # 4 quick clips; slower is 1.33x this rung's time); final check (34 clips, 600 f, keys
 # every 10 s, draw 2026-11-21) J -2.57 % [-2.95, -2.02], no guard, 0.73 better than the
-# medium-slower log-speed chord. The final stage alone: 1.21x, J -1.18 % (on the chord).
+# chord from medium to the old slower. The final stage alone: 1.21x, J -1.18 % (on the chord).
+# The shared slowest-rung bundle's second reference (presets/slowest.toml) stays off: on H.264
+# it cost quality (fixed QP J +1.0 % [-0.2, +1.6] at +31 % P-frame instructions at the old
+# slower, 2026-11-21, 24 clips), and this rung was tuned without it.
+refs.second = 0
 decision.final_margin_lambdas = 0.1
 decision.final_max_winner_lambdas = 0
 decision.final_intra_energy_ratio = 0

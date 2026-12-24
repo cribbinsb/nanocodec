@@ -22,6 +22,8 @@ pub(super) struct RankedLuma {
     side: usize,
     reference: ReferenceChoice,
     mv: Mv,
+    /// The second vector of an average of both references.
+    golden_mv: Option<Mv>,
     filter: nc_dsp::Vp9Filter,
 }
 
@@ -37,7 +39,20 @@ impl RankedLuma {
             side: position.size * MI_SIZE,
             reference,
             mv,
+            golden_mv: None,
             filter,
+        }
+    }
+
+    /// The average of `LAST_FRAME` and `GOLDEN_FRAME` at `mvs`.
+    pub(super) fn for_pair(
+        position: &BlockPosition,
+        mvs: [Mv; 2],
+        filter: nc_dsp::Vp9Filter,
+    ) -> Self {
+        Self {
+            golden_mv: Some(mvs[1]),
+            ..Self::for_block(position, ReferenceChoice::Primary, mvs[0], filter)
         }
     }
 }

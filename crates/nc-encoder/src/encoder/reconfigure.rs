@@ -5,9 +5,11 @@
 use super::construct::{check_dimensions, max_quantizer};
 use super::plugged_spatial::UnitPictures;
 use super::staging::{padding_buffers, visible_luma, visible_source_luma};
-use super::{Encoder, RECON_BORDER};
-use crate::backend::CodecBackend;
+use super::{Encoder, FrameMetadata, RECON_BORDER};
+use crate::backend::{CodecBackend, FrameType};
 use crate::config::{ConfigError, EncoderConfig, FrameRate};
+use crate::delay::fixed_pattern;
+use crate::rate_control::api::TemporalPattern;
 use crate::refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshSweep};
 use crate::resolution::{CodedScale, half_size};
 use crate::source_scale::PictureResampler;
@@ -49,16 +51,31 @@ impl<B: CodecBackend> Encoder<B> {
     /// long-term reference restarts with the key frame. Input frames from
     /// then on must have the new size.
     ///
+    /// With a frame of delay an input that waits is coded at its own size
+    /// first, when it would be without the call; until then
+    /// [`Encoder::config`] and [`Encoder::reconstruction`] are the old size's.
+    ///
     /// # Errors
     ///
     /// The dimensions the backend rejects (the encoder is unchanged).
     pub fn set_resolution(&mut self, width: usize, height: usize) -> Result<(), ConfigError> {
-        if (width, height) == (self.config.width, self.config.height) {
+        if (width, height) == self.input_size() {
             return Ok(());
         }
+        let next = self.resized(width, height)?;
+        if self.delay.holds_input() {
+            return self.delay.resize_after_waiting(width, height);
+        }
+        self.continue_as(next);
+        Ok(())
+    }
+
+    /// An encoder of this one's settings at `width` x `height`, before its
+    /// first frame.
+    fn resized(&self, width: usize, height: usize) -> Result<Self, ConfigError> {
         // The caller's layer count: `self.config` holds the configured one
         // (`configured_temporal_layers`), which would read as the caller's.
-        let mut next = Self::new(EncoderConfig {
+        let mut next = Self::new_delayed(EncoderConfig {
             width,
             height,
             temporal_layers: self.caller_temporal_layers,
@@ -68,7 +85,21 @@ impl<B: CodecBackend> Encoder<B> {
         if refresh.is_some() {
             next.set_intra_refresh(refresh)?;
         }
-        // Nothing below fails: `self` is unchanged on every error.
+        Ok(next)
+    }
+
+    /// Switch to `width` x `height`, a size [`Encoder::set_resolution`] accepted
+    /// while an input of the old size waited.
+    pub(super) fn switch_resolution(&mut self, (width, height): (usize, usize)) {
+        let next = self
+            .resized(width, height)
+            .expect("the size was accepted when it was asked for");
+        self.continue_as(next);
+    }
+
+    /// Go on as `next`, this stream at another size ([`Self::resized`]): what
+    /// carries over the switch moves into it.
+    fn continue_as(&mut self, mut next: Self) {
         next.backend.continue_from(&self.backend);
         next.info = self.info.clone();
         next.send_encoder_info();
@@ -90,7 +121,7 @@ impl<B: CodecBackend> Encoder<B> {
             next.note_plugged_spatial_config(config);
         }
         next.reconfigure_plugged_rate();
-        if refresh.is_some() {
+        if next.refresh.is_some() {
             next.sync_key_period();
         }
         next.next_index = self.next_index;
@@ -101,8 +132,10 @@ impl<B: CodecBackend> Encoder<B> {
         next.random = self.random.take();
         next.set_up_plugged_block_syntax();
         next.force_keyframe = true;
+        // Set for the next input, which has the new size.
+        next.forced_quantizer = self.forced_quantizer.take();
+        next.key_offsets = self.key_offsets.take();
         *self = next;
-        Ok(())
     }
 
     /// Code the following frames at `width` x `height` (at most the stream
@@ -115,7 +148,9 @@ impl<B: CodecBackend> Encoder<B> {
     /// analyzer's reference sources are resampled to the new size as
     /// proxies for its decisions; the backend keeps the exact pictures it
     /// predicts from. Input frames stay at the stream size and are
-    /// resampled to the coded size.
+    /// resampled to the coded size. It takes effect at once, also between an
+    /// anchor and the picture shown before it (`structure.delay_frames`), where
+    /// the encoder's own switch (`resolution.adaptive`) waits for the next mini-GOP.
     ///
     /// # Errors
     ///
@@ -238,11 +273,17 @@ impl<B: CodecBackend> Encoder<B> {
         policy.add_evidence(sample);
     }
 
-    /// After an inter frame under `resolution.adaptive`: hand rate
+    /// After an inter frame that was planned (`last`: not held, dropped or a
+    /// repeat) under `resolution.adaptive`, once its buffers are back in place
+    /// (a new size replaces them): hand rate
     /// control's planned step (the controller's inter level as last kept) to
     /// the policy (`resolution.rs`) and switch the coded size for the next
-    /// frame when it says so.
-    pub(super) fn adapt_coded_resolution(&mut self) {
+    /// frame when it says so, or with a frame of delay for the next mini-GOP.
+    pub(super) fn adapt_coded_resolution(&mut self, last: &FrameMetadata) {
+        let copied = !last.codes_picture() || last.repeat;
+        if last.frame_type != FrameType::Inter || copied {
+            return;
+        }
         let level = self.plugged_inter_level();
         let (Some(policy), Some(level)) = (self.resolution.as_mut(), level) else {
             return;
@@ -253,7 +294,13 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let largest = self.quantizer_steps[max_quantizer(self.config.codec) as usize];
         let planned = self.rate_steps[(level as usize).min(self.rate_steps.len() - 1)];
-        let Some(scale) = policy.observe(planned / largest) else {
+        policy.observe(planned / largest);
+        // With a frame of delay the pictures of a mini-GOP are not coded in the
+        // order they are shown: a switch among them would show the sizes in turns.
+        if self.structure.is_delayed() && !self.structure.at_mini_gop_start(false) {
+            return;
+        }
+        let Some(scale) = policy.switch() else {
             return;
         };
         let (width, height) = match scale {
@@ -270,7 +317,8 @@ impl<B: CodecBackend> Encoder<B> {
     /// disable it (`None`); takes effect at the next frame. An adaptive
     /// temporal structure is held flat while it is on (the sweep starts with
     /// the first flat frame); a fixed layered structure sweeps on its
-    /// base-layer frames only, over as many of them as cover the period.
+    /// base-layer frames only, over as many of them as cover the period. With a
+    /// frame of delay the patterns stay as they are chosen or fixed (`refresh.rs`).
     ///
     /// # Errors
     ///
@@ -318,7 +366,10 @@ impl<B: CodecBackend> Encoder<B> {
             // caller asked for would silently not be coded. Asked for at
             // creation without `layers.adaptive`, the sweep selects the
             // fixed structure instead (`fixed_layers_for_refresh`).
-            if self.caller_temporal_layers > 1 && self.structure.is_adaptive() {
+            if self.caller_temporal_layers > 1
+                && self.structure.is_adaptive()
+                && !self.delay.is_on()
+            {
                 return Err(ConfigError::IntraRefresh(
                     "the adaptive temporal layers (layers.adaptive 1) would be coded flat: use \
                      fixed layers (layers.adaptive 0, the default when intra refresh is set at \
@@ -329,7 +380,8 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(second) = self.layer.second.as_mut() {
             second.suspend(refresh.is_some());
         }
-        self.structure.set_hold_flat(refresh.is_some());
+        let delayed = self.delay.is_on();
+        self.structure.set_hold_flat(refresh.is_some() && !delayed);
         if refresh != self.refresh.as_ref().map(RefreshSweep::settings) {
             // An adaptive structure is held flat (the sweep runs on every
             // frame); a fixed layered one sweeps on its base-layer frames.
@@ -339,13 +391,19 @@ impl<B: CodecBackend> Encoder<B> {
                 longest_reference_distance(self.config.temporal_layers)
             };
             self.refresh = refresh.map(|settings| {
-                RefreshSweep::new(
+                let sweep = RefreshSweep::new(
                     settings,
                     self.layer.coded_width,
                     1 << self.backend.min_block_log2(),
                     self.backend.loop_filter_reach(),
-                )
-                .with_frame_spacing(base_spacing)
+                );
+                if delayed {
+                    let fixed = fixed_pattern(&self.config);
+                    let longest = fixed.unwrap_or(TemporalPattern::LayeredPairs).period();
+                    sweep.with_varying_spacing(longest.into(), fixed.is_some())
+                } else {
+                    sweep.with_frame_spacing(base_spacing)
+                }
             });
         }
         self.sync_key_period();

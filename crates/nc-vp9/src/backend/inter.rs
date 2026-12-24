@@ -286,6 +286,21 @@ impl Vp9Backend {
             .unwrap_or(plain)
     }
 
+    /// Whether the luma filter reads no sample outside the picture for `block`
+    /// at `mv`: there the engine and the bitstream predictor may extend it
+    /// differently.
+    pub(super) fn filter_window_inside(&self, block: &Block, mv: EngineMv) -> bool {
+        let (dx, dy) = mv.full_pel();
+        let before = nc_dsp::VP9_TAPS_BEFORE as isize;
+        let width = (block.size() + nc_dsp::VP9_TAPS - 1) as isize;
+        let x = block.x as isize + dx as isize - before;
+        let y = block.y as isize + dy as isize - before;
+        x >= 0
+            && y >= 0
+            && x + width <= self.grids.width as isize
+            && y + width <= self.grids.height as isize
+    }
+
     /// The planner's luma statistics of `block` predicted with the
     /// whole-sample `mv`, when the block's prediction is the plain copy of
     /// the engine's primary reference that the planner measured: no held or
@@ -549,26 +564,54 @@ pub(super) fn cheapest_inter_mode(
     mv: Mv,
     allow_hp: bool,
 ) -> (InterMode, f32) {
-    let mode_cost = |mode: InterMode| costs.inter[refs.mode_context][mode as usize];
-    let usehp = allow_hp && motion::uses_high_precision(refs.nearest);
-    let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
-    let new_cost = if new_mv_codable(refs, mv, allow_hp) {
-        mode_cost(InterMode::New) + costs.mv.cost(dr, dc, usehp)
-    } else {
-        f32::INFINITY
-    };
+    cheapest_mode(costs, [(refs, mv)], allow_hp)
+}
+
+/// The cheapest inter mode signalling every vector of a block at once, each with
+/// the reference vectors of its reference: one, or the two of an averaged block.
+/// The mode's context is the block's, the same in each.
+#[inline]
+pub(super) fn cheapest_mode<const N: usize>(
+    costs: &ModeCosts,
+    vectors: [(&MvRefs, Mv); N],
+    allow_hp: bool,
+) -> (InterMode, f32) {
+    let mode_cost = |mode: InterMode| costs.inter[vectors[0].0.mode_context][mode as usize];
+    let mut new_cost = mode_cost(InterMode::New);
+    for (refs, mv) in vectors {
+        new_cost += if new_mv_codable(refs, mv, allow_hp) {
+            let usehp = allow_hp && motion::uses_high_precision(refs.nearest);
+            let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
+            costs.mv.cost(dr, dc, usehp)
+        } else {
+            f32::INFINITY
+        };
+    }
     let mut best = (InterMode::New, new_cost);
-    for (mode, vector) in [
-        (InterMode::Zero, Mv::ZERO),
-        (InterMode::Nearest, refs.nearest),
-        (InterMode::Near, refs.near),
-    ] {
+    for mode in LISTED_MODES {
         let cost = mode_cost(mode);
-        if vector == mv && cost < best.1 {
+        if cost < best.1 && names(mode, vectors) {
             best = (mode, cost);
         }
     }
     best
+}
+
+/// The modes that name a block's vectors, tried in this order.
+pub(super) const LISTED_MODES: [InterMode; 3] =
+    [InterMode::Zero, InterMode::Nearest, InterMode::Near];
+
+/// Whether `mode`, one of [`LISTED_MODES`], names every one of `vectors`.
+#[inline]
+pub(super) fn names<const N: usize>(mode: InterMode, vectors: [(&MvRefs, Mv); N]) -> bool {
+    vectors.iter().all(|&(refs, mv)| {
+        mv == match mode {
+            InterMode::Zero => Mv::ZERO,
+            InterMode::Nearest => refs.nearest,
+            InterMode::Near => refs.near,
+            InterMode::New => unreachable!("NEWMV names no vector"),
+        }
+    })
 }
 
 pub(super) fn to_vp9_mv(mv: EngineMv) -> Mv {
@@ -580,7 +623,7 @@ pub(super) fn to_vp9_mv(mv: EngineMv) -> Mv {
 
 /// The engine vector of a VP9 vector: exact for even eighths, an odd
 /// (1/8) component moves towards zero.
-fn to_engine_mv(mv: Mv) -> EngineMv {
+pub(super) fn to_engine_mv(mv: Mv) -> EngineMv {
     EngineMv {
         x: (mv.col / MV_PER_ENGINE_MV) as i16,
         y: (mv.row / MV_PER_ENGINE_MV) as i16,

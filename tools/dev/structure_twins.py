@@ -19,12 +19,12 @@ with nothing forced), so carry-over is included.
   (`rate.structure_force_from`), so a twin's stream equals its anchor's up to the boundary and
   the decision-time features are read from the anchor's rate log, re-logged cheaply whenever an
   input is added (labels need not be regenerated).
-- **switch:** the switch-cost check. Anchors FFF (flat from frame 4) and TTT (L1T2); twins
-  F->T->F and T->F->T over one section (4 frames) and four (16) at t = 64 and 68 (both 8-cycle
-  phases), and the null: the anchor's exact encoder arguments (a true no-op twin, so its
+- **switch:** the switch-cost check. Anchors AAA (pattern A from frame 4, flat unless
+  `--patterns` says) and BBB (L1T2); twins A->B->A and B->A->B over one section (4 frames) and
+  four (16) at t = 64 and 68 (both 8-cycle phases), and the null: the anchor's exact encoder arguments (a true no-op twin, so its
   stream is the anchor's and its delta is the pipeline's own noise; its boundary and span live
   in its name only). Toggle cost per
-  pair = J(FTF) - J(FFF) + J(TFT) - J(TTT): the patterns' own effects cancel to first order.
+  pair = J(ABA) - J(AAA) + J(BAB) - J(BBB): the patterns' own effects cancel to first order.
 - **labels:** anchor `cont` (the continuation policy throughout: the encoder's own, or with
   `--policy-param` the learned choice's, round 2) and per option, boundary and
   span a twin; the null twin (a true no-op: the anchor's exact encoder arguments, its
@@ -84,16 +84,17 @@ def span_params(force: int | None, t: int, frames: int, depth: float | None = No
     return params
 
 
-def switch_plan() -> dict:
-    anchors = {"FFF": [f"rate.structure_force_rest={FLAT}"],
-               "TTT": [f"rate.structure_force_rest={TWO}"]}
+def switch_plan(first: int, second: int) -> dict:
+    """Twins between patterns `first` (A) and `second` (B), `rate.structure_force` codes."""
+    anchors = {"AAA": [f"rate.structure_force_rest={first}"],
+               "BBB": [f"rate.structure_force_rest={second}"]}
     twins = {}
     for t in (64, 68):
         for frames in (4, 16):
-            twins[f"FTF@{t}+{frames}"] = ("FFF", span_params(TWO, t, frames, rest=FLAT))
-            twins[f"TFT@{t}+{frames}"] = ("TTT", span_params(FLAT, t, frames, rest=TWO))
-            twins[f"FnF@{t}+{frames}"] = ("FFF", list(anchors["FFF"]))
-            twins[f"TnT@{t}+{frames}"] = ("TTT", list(anchors["TTT"]))
+            twins[f"ABA@{t}+{frames}"] = ("AAA", span_params(second, t, frames, rest=first))
+            twins[f"BAB@{t}+{frames}"] = ("BBB", span_params(first, t, frames, rest=second))
+            twins[f"AnA@{t}+{frames}"] = ("AAA", list(anchors["AAA"]))
+            twins[f"BnB@{t}+{frames}"] = ("BBB", list(anchors["BBB"]))
     return {"anchors": anchors, "twins": twins}
 
 
@@ -192,14 +193,15 @@ def judge(run: Path, out: Path | None = None) -> list[dict]:
                 rung = raw["rung"]
                 ti = counts.get((tfam, clip), {}).get(rung)
                 ai = counts.get((afam, clip), {}).get(rung)
-                if q is None or not ti or not ai:
+                if q is None or (counts and not (ti and ai)):
                     continue
-                dcpu = devscreen.pct(math.log(ti / ai))
+                # A run without counts (`switch --no-count`) has no score, never a CPU of 0.
+                dcpu = devscreen.pct(math.log(ti / ai)) if counts else None
                 rows.append({"clip": clip, "class": raw.get("class", ""),
                              "source_family": clip_meta.get(
                                  re.sub(r"-dup\d+(n[0-9p]+)?$", "", clip), {}).get("family", ""),
                              "rung": rung, "t": int(t), "span": int(span), "option": option,
-                             "anchor": anchor, "q": q, "dcpu": dcpu, "score": q + k * dcpu,
+                             "anchor": anchor, "q": q, "dcpu": dcpu, "score": None if dcpu is None else q + k * dcpu,
                              "same_stream": raw["stream_sha256"] == next(
                                  (p["stream_sha256"] for p in test[afam][window]
                                   if p["rung"] == rung), None)})
@@ -297,20 +299,22 @@ def features(run: Path, binary: Path, out: Path, workers: int,
 
 
 def summarise_switch(rows: list[dict]) -> None:
-    """The toggle cost per pair and the null's spread."""
+    """The toggle cost per pair and the null's spread: scores, or J alone without counts."""
     import numpy as np
+    measure = "score" if all(r["score"] is not None for r in rows) else "q"
+    print("score (J and instructions)" if measure == "score" else "J only: no instruction counts")
     by = {}
     for r in rows:
-        by.setdefault((r["clip"], r["rung"], r["t"], r["span"]), {})[r["option"]] = r["score"]
+        by.setdefault((r["clip"], r["rung"], r["t"], r["span"]), {})[r["option"]] = r[measure]
     for span in sorted({r["span"] for r in rows}):
         cost, null = [], []
         for (clip, rung, t, s), opts in by.items():
             if s != span:
                 continue
-            if "FTF" in opts and "TFT" in opts:
-                cost.append(opts["FTF"] + opts["TFT"])
-            null += [opts[o] for o in ("FnF", "TnT") if o in opts]
-        for label, values in (("toggle pair FTF+TFT", cost), ("null (each)", null)):
+            if "ABA" in opts and "BAB" in opts:
+                cost.append(opts["ABA"] + opts["BAB"])
+            null += [opts[o] for o in ("AnA", "BnB") if o in opts]
+        for label, values in (("toggle pair ABA+BAB", cost), ("null (each)", null)):
             v = np.array(values)
             if v.size > 1:
                 print(f"span {span:2}: {label:20} mean {v.mean():+.2f} [+-{1.96 * v.std(ddof=1) / math.sqrt(v.size):.2f}] "
@@ -338,7 +342,7 @@ def run(a, plan: dict) -> None:
     encodes = len(json.loads((run_dir / "jobs.json").read_text()))
     print(f"plan: {a.name}: {len(clips)} clips, {len(plan['twins'])} twins, {encodes} encodes "
           f"on this PC ({a.workers} workers), then the GPU scorer", flush=True)
-    structure_arms.encode(run_dir, a.workers)
+    structure_arms.encode(run_dir, a.workers, count=not a.no_count)
     print(f"encoded in {(time.monotonic() - started) / 60:.1f} min", flush=True)
     while a.score_after and structure_arms.localscreen.pid_alive(a.score_after):
         time.sleep(10)  # one scoring pass on the GPU at a time
@@ -385,6 +389,14 @@ def main() -> None:
         r.add_argument("--fold-map", type=Path, help="{source family: tree set} for {FOLD}")
         r.add_argument("--clip-set", type=Path,
                        help="a clip set's entries instead of the pool (structure_fps_clips.py)")
+        r.set_defaults(no_count=False)
+        if name == "switch":
+            r.add_argument("--no-count", action="store_true",
+                           help="J only, where perf cannot count instructions")
+            r.add_argument("--patterns", type=lambda s: [int(x) for x in s.split(",")],
+                           default=[FLAT, TWO],
+                           help="the two patterns, rate.structure_force codes (4 pairs and 5 layered "
+                                "pairs need --policy-param structure.delay_frames=1)")
         if name == "labels":
             r.add_argument("--option", action="append", required=True, help="NAME=a.b=v,c.d=w")
             r.add_argument("--starts", type=lambda s: [int(x) for x in s.split(",")],
@@ -415,7 +427,7 @@ def main() -> None:
         return
     a.name = a.name or time.strftime(f"structure-{a.command}-%Y%m%d-%H%M%S-{a.codec}-{a.preset}")
     if a.command == "switch":
-        plan = switch_plan()
+        plan = switch_plan(*a.patterns)
     else:
         options = {}
         for spec in a.option:

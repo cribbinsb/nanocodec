@@ -5,11 +5,13 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::VecDeque;
+
 use nc_common::RawFrame;
 use nc_encoder::{
-    Codec, CodecBackend, ColourDescription, ColourInfo, ConfigError, EncodedFrame, Encoder,
-    EncoderConfig, FrameRate, IntraRefresh, ParamOverrides, RateControlConfig, RateControlError,
-    SessionSwitches, StreamSignal, TimingSignal, requested_temporal_layers,
+    Codec, CodecBackend, ColourDescription, ColourInfo, ConfigError, Encoder, EncoderConfig,
+    FrameRate, IntraRefresh, ParamOverrides, RateControlConfig, RateControlError, SentUnit,
+    SentUnits, SessionSwitches, StreamSignal, TimingSignal, requested_temporal_layers,
 };
 
 /// Leaf block size the engine starts from (16x16), as the CLI's default.
@@ -189,7 +191,7 @@ enum AnyEncoder {
 /// (`Encoder::set_rate_trace`), so the spatial hint is measured only where
 /// rate control reads it.
 fn untraced<B: CodecBackend>(config: EncoderConfig) -> Result<Box<Encoder<B>>, ConfigError> {
-    let mut encoder = Box::new(Encoder::new(config)?);
+    let mut encoder = Box::new(Encoder::new_delayed(config)?);
     encoder.set_rate_trace(false);
     Ok(encoder)
 }
@@ -206,13 +208,17 @@ macro_rules! dispatch {
     };
 }
 
-/// An encoder session: the engine plus the last packet.
+/// An encoder session: the engine, the packets ready to be fetched and the one
+/// the caller holds. A packet is one unit to send ([`SentUnit`]): with a frame of
+/// delay (`structure.delay_frames`) a frame may give none or two.
 #[derive(Debug)]
 pub struct Session {
     encoder: AnyEncoder,
     /// The rate-control settings in force (`None`: fixed quantizer).
     rate: Option<RateControlConfig>,
-    packet: EncodedFrame,
+    units: SentUnits,
+    ready: VecDeque<SentUnit>,
+    packet: SentUnit,
 }
 
 impl Session {
@@ -276,17 +282,31 @@ impl Session {
             dispatch!(&mut encoder, e => e.set_rate_control(rate))?;
         }
         Ok(Self {
+            units: dispatch!(&encoder, e => SentUnits::new(e)),
             encoder,
             rate,
+            ready: VecDeque::new(),
             packet: no_packet(),
         })
     }
 
-    /// End of stream: the engine holds no frames, so there is nothing to
-    /// emit; the latest packet becomes an empty one, so nothing packetizes
-    /// the last frame again.
-    pub fn flush(&mut self) {
-        self.packet = no_packet();
+    /// End of stream: the next packet still to be fetched, with a frame of delay
+    /// that of the last frame too; an empty one when none is left, so
+    /// nothing packetizes the last frame again.
+    pub fn flush(&mut self) -> &SentUnit {
+        if self.ready.is_empty()
+            && let Some(last) = dispatch!(&mut self.encoder, e => e.finish_delayed())
+        {
+            self.ready.extend(self.units.push(last));
+        }
+        self.next_packet()
+    }
+
+    /// The next packet the last [`Session::encode`] made ready, an empty one when
+    /// there is none.
+    pub fn next_packet(&mut self) -> &SentUnit {
+        self.packet = self.ready.pop_front().unwrap_or_else(no_packet);
+        &self.packet
     }
 
     /// The stream's codec.
@@ -296,7 +316,9 @@ impl Session {
     }
 
     /// Encode `frame` (captured at `timestamp_us`, if known); the packet
-    /// stays available through [`Session::packet`] until the next call.
+    /// stays available through [`Session::packet`] until the next call. With a
+    /// frame of delay it is empty while `frame` waits, and
+    /// [`Session::next_packet`] may have a second one.
     ///
     /// # Errors
     ///
@@ -305,12 +327,24 @@ impl Session {
         &mut self,
         frame: &RawFrame<'_>,
         timestamp_us: Option<i64>,
-    ) -> Result<&EncodedFrame, SessionError> {
-        self.packet = dispatch!(&mut self.encoder, e => match timestamp_us {
-            Some(t) => e.encode_raw_at(frame, t),
-            None => e.encode_raw(frame),
-        })
-        .map_err(|_| SessionError::Frame)?;
+    ) -> Result<&SentUnit, SessionError> {
+        let mut last = None;
+        dispatch!(&mut self.encoder, e => {
+            let mut coded = e
+                .encode_delayed(frame, timestamp_us)
+                .map_err(|_| SessionError::Frame)?;
+            while let Some(frame) = coded {
+                last = Some(frame.metadata);
+                self.ready.extend(self.units.push(frame));
+                coded = e.encode_waiting();
+            }
+        });
+        self.next_packet();
+        if self.packet.data.is_empty()
+            && let Some(unsent) = last
+        {
+            self.packet.shows = unsent;
+        }
         Ok(&self.packet)
     }
 
@@ -331,16 +365,15 @@ impl Session {
         dispatch!(&mut self.encoder, e => e.look_ahead(next)).map_err(|_| SessionError::Frame)
     }
 
-    /// The configured visible size.
+    /// The visible size frames are given at.
     #[must_use]
     pub fn size(&self) -> (usize, usize) {
-        let config = dispatch!(&self.encoder, e => e.config());
-        (config.width, config.height)
+        dispatch!(&self.encoder, e => e.input_size())
     }
 
     /// The most recent packet.
     #[must_use]
-    pub fn packet(&self) -> &EncodedFrame {
+    pub fn packet(&self) -> &SentUnit {
         &self.packet
     }
 
@@ -423,27 +456,35 @@ impl Session {
         dispatch!(&mut self.encoder, e => e.set_context_chain_period(sections));
     }
 
-    /// The receiver decoded coded frame `index`.
+    /// The receiver decoded packet `index`.
     pub fn acknowledge(&mut self, index: u64) {
-        dispatch!(&mut self.encoder, e => e.acknowledge(index));
+        for picture in self.units.coded_with(index) {
+            dispatch!(&mut self.encoder, e => e.acknowledge(picture));
+        }
     }
 
     /// The receiver decoded spatial layer `spatial_id` (`0..=2`) of
     /// temporal unit `tu_index` (`FrameMetadata::index`).
     pub fn acknowledge_layer(&mut self, tu_index: u64, spatial_id: u8) {
-        dispatch!(&mut self.encoder, e => e.acknowledge_layer(tu_index, spatial_id));
+        for picture in self.units.coded_with(tu_index) {
+            dispatch!(&mut self.encoder, e => e.acknowledge_layer(picture, spatial_id));
+        }
     }
 
-    /// The receiver is missing coded frame `index`: the next frame recovers
+    /// The receiver is missing packet `index`: the next frame recovers
     /// from the acknowledged long-term reference, or is a key frame.
     pub fn report_loss(&mut self, index: u64) {
-        dispatch!(&mut self.encoder, e => e.report_loss(index));
+        for picture in self.units.coded_with(index) {
+            dispatch!(&mut self.encoder, e => e.report_loss(picture));
+        }
     }
 
     /// The receiver is missing spatial layer `spatial_id` (`0..=2`) of
     /// temporal unit `tu_index` (`FrameMetadata::index`).
     pub fn report_layer_loss(&mut self, tu_index: u64, spatial_id: u8) {
-        dispatch!(&mut self.encoder, e => e.report_layer_loss(tu_index, spatial_id));
+        for picture in self.units.coded_with(tu_index) {
+            dispatch!(&mut self.encoder, e => e.report_layer_loss(picture, spatial_id));
+        }
     }
 
     /// Enable (period ≥ 2), change or disable (0) intra refresh.
@@ -482,16 +523,18 @@ impl Session {
     }
 }
 
-/// The packet before the first frame and after a flush: none (a dropped frame).
-fn no_packet() -> EncodedFrame {
-    EncodedFrame {
+/// Nothing to send: before the first frame, while one waits and after a flush.
+fn no_packet() -> SentUnit {
+    SentUnit {
         data: Vec::new(),
-        metadata: nc_encoder::FrameMetadata {
+        shows: nc_encoder::FrameMetadata {
             index: 0,
             frame_type: nc_encoder::FrameType::Key,
             temporal_layer: 0,
+            input: 0,
             timestamp_us: 0,
-            dropped: true,
+            dropped: false,
+            stands_in: false,
             held: false,
             repeat: false,
             quantizer: 0,
@@ -500,6 +543,11 @@ fn no_packet() -> EncodedFrame {
             context_saved: false,
         },
         layers: Vec::new(),
+        codes: Vec::new(),
+        references: Vec::new(),
+        number: 0,
+        reference_numbers: Vec::new(),
+        disposable: false,
     }
 }
 
@@ -535,7 +583,7 @@ mod tests {
             session.request_keyframe();
             let raw = RawFrame::packed_nv12(&frame, w, h).unwrap();
             let key = session.encode(&raw, None).unwrap();
-            assert_eq!(key.metadata.frame_type, nc_encoder::FrameType::Key);
+            assert_eq!(key.shows.frame_type, nc_encoder::FrameType::Key);
         }
     }
 
@@ -556,7 +604,7 @@ mod tests {
                     .collect();
                 frame.resize(w * h * 3 / 2, 128);
                 let raw = RawFrame::packed_nv12(&frame, w, h).unwrap();
-                session.encode(&raw, None).unwrap().metadata.temporal_layer
+                session.encode(&raw, None).unwrap().shows.temporal_layer
             })
             .collect()
     }
@@ -594,7 +642,7 @@ mod tests {
         let layers: Vec<u8> = (0..6)
             .map(|_| {
                 let raw = RawFrame::packed_nv12(&frame, w, h).unwrap();
-                session.encode(&raw, None).unwrap().metadata.temporal_layer
+                session.encode(&raw, None).unwrap().shows.temporal_layer
             })
             .collect();
         assert!(layers.iter().any(|&layer| layer > 0), "{layers:?}");
@@ -626,10 +674,10 @@ mod tests {
             assert_eq!(session.size(), (small_w, small_h));
             let raw = RawFrame::packed_nv12(&small, small_w, small_h).unwrap();
             let packet = session.encode(&raw, None).unwrap();
-            assert_eq!(packet.metadata.frame_type, nc_encoder::FrameType::Key);
-            assert_eq!(packet.metadata.index, 3, "the frame index continues");
+            assert_eq!(packet.shows.frame_type, nc_encoder::FrameType::Key);
+            assert_eq!(packet.shows.index, 3, "the frame index continues");
             let next = session.encode(&raw, None).unwrap();
-            assert_eq!(next.metadata.frame_type, nc_encoder::FrameType::Inter);
+            assert_eq!(next.shows.frame_type, nc_encoder::FrameType::Inter);
             let old = RawFrame::packed_nv12(&frame, w, h).unwrap();
             assert!(session.encode(&old, None).is_err(), "old-size frame");
         }
@@ -646,7 +694,7 @@ mod tests {
             if index == 2 {
                 session.set_frame_rate(15, 1).unwrap();
             }
-            times.push(session.encode(&raw, None).unwrap().metadata.timestamp_us);
+            times.push(session.encode(&raw, None).unwrap().shows.timestamp_us);
         }
         assert_eq!(times, [0, 33_333, 100_000, 166_667]);
         assert!(session.set_frame_rate(0, 1).is_err());
@@ -682,7 +730,7 @@ mod tests {
         let encode = |session: &mut Session, n: u8| {
             let frame = vec![40 + 30 * n; w * h * 3 / 2];
             let raw = RawFrame::packed_i420(&frame, w, h).unwrap();
-            session.encode(&raw, None).unwrap().metadata
+            session.encode(&raw, None).unwrap().shows
         };
         for n in 0..3 {
             assert_eq!(encode(&mut session, n).index, u64::from(n));
@@ -712,13 +760,13 @@ mod tests {
         }
         session.report_loss(4);
         let recovery = session.encode(&raw, None).unwrap();
-        assert_eq!(recovery.metadata.frame_type, nc_encoder::FrameType::Inter);
+        assert_eq!(recovery.shows.frame_type, nc_encoder::FrameType::Inter);
         session.report_loss(5);
         session.acknowledge(4);
         // Losing the recovery frame too: the acknowledged LTR (frame 2,
         // marked every second frame) still recovers.
         let again = session.encode(&raw, None).unwrap();
-        assert_eq!(again.metadata.frame_type, nc_encoder::FrameType::Inter);
+        assert_eq!(again.shows.frame_type, nc_encoder::FrameType::Inter);
     }
 
     #[test]
@@ -735,15 +783,15 @@ mod tests {
                 session.encode(&raw, None).unwrap().clone()
             };
             let tu0 = encode(&mut session, 0);
-            assert_eq!(tu0.metadata.frame_type, nc_encoder::FrameType::Key);
+            assert_eq!(tu0.shows.frame_type, nc_encoder::FrameType::Key);
             let tu1 = encode(&mut session, 1);
-            assert_eq!(tu1.metadata.frame_type, nc_encoder::FrameType::Inter);
+            assert_eq!(tu1.shows.frame_type, nc_encoder::FrameType::Inter);
 
             // S1 lost on TU 1 while S0 is acknowledged: TU 2 repairs S1 without an S0 keyframe.
             session.acknowledge_layer(1, 0);
             session.report_layer_loss(1, 1);
             let tu2 = encode(&mut session, 2);
-            assert_eq!(tu2.metadata.frame_type, nc_encoder::FrameType::Inter);
+            assert_eq!(tu2.shows.frame_type, nc_encoder::FrameType::Inter);
             assert_eq!(tu2.layers.len(), 2);
             assert!(tu2.layers[1].enhancement_repair);
             assert_eq!(
@@ -754,7 +802,49 @@ mod tests {
             // S0 lost on TU 2: TU 3 is a full key temporal unit.
             session.report_layer_loss(2, 0);
             let tu3 = encode(&mut session, 3);
-            assert_eq!(tu3.metadata.frame_type, nc_encoder::FrameType::Key);
+            assert_eq!(tu3.shows.frame_type, nc_encoder::FrameType::Key);
+        }
+    }
+
+    /// The unit that shows a picture between carries the anchor too: its loss, named
+    /// by either call, costs a key.
+    #[test]
+    fn a_lost_pair_is_repaired_whichever_call_reports_it() {
+        type Report = fn(&mut Session);
+        let (w, h) = (96, 64);
+        let reports: [(Report, bool); 3] = [
+            (|session| session.report_loss(1), true),
+            (|session| session.report_layer_loss(1, 0), true),
+            // Only shows the anchor: nothing coded is lost.
+            (|session| session.report_layer_loss(2, 0), false),
+        ];
+        for codec in [Codec::Av1, Codec::Vp9] {
+            for (report, repaired) in reports {
+                let mut config = SessionConfig::new(codec, w, h);
+                config.params = nc_encoder::ParamOverrides::default().coding_every_frame();
+                config.params.set("structure.delay_frames", 1.0);
+                config.params.set("structure.pattern", 4.0);
+                let mut session = Session::new(&config).unwrap();
+                let encode = |session: &mut Session, n: u8| {
+                    let frame = vec![30 + 20 * n; w * h * 3 / 2];
+                    let raw = RawFrame::packed_i420(&frame, w, h).unwrap();
+                    let mut units = vec![session.encode(&raw, None).unwrap().clone()];
+                    while !session.next_packet().data.is_empty() {
+                        units.push(session.packet().clone());
+                    }
+                    units
+                };
+                encode(&mut session, 0);
+                encode(&mut session, 1);
+                let pair = encode(&mut session, 2);
+                assert_eq!((&pair[0].codes[..], pair[0].shows.index), (&[2, 1][..], 1));
+                report(&mut session);
+                let later: Vec<_> = (3..7).flat_map(|n| encode(&mut session, n)).collect();
+                let key = later.iter().any(|unit| {
+                    !unit.data.is_empty() && unit.shows.frame_type == nc_encoder::FrameType::Key
+                });
+                assert_eq!(key, repaired, "{codec:?}");
+            }
         }
     }
 
@@ -779,7 +869,7 @@ mod tests {
         session.acknowledge_layer(1, 1);
         session.report_layer_loss(1, 2);
         let tu2 = encode(&mut session, 2);
-        assert_eq!(tu2.metadata.frame_type, nc_encoder::FrameType::Inter);
+        assert_eq!(tu2.shows.frame_type, nc_encoder::FrameType::Inter);
         assert_eq!(tu2.layers.len(), 3);
         assert!(!tu2.layers[1].enhancement_repair);
         assert!(tu2.layers[2].enhancement_repair);

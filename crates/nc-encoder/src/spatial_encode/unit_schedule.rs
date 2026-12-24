@@ -7,6 +7,8 @@ use crate::encoder::staging::with_analysis_fetch;
 use crate::encoder::{EncodedFrame, Encoder, FrameMetadata};
 use crate::feedback::ReferencedFrames;
 use crate::hold;
+use crate::rate_control::api::{CodingPlace, HoldVerdict};
+use crate::spatial::MAX_SPATIAL_LAYERS;
 use crate::timeline::FrameTime;
 use nc_analysis::NoTimer;
 use nc_common::RawFrame;
@@ -33,27 +35,27 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    pub(super) fn spatial_hold_due(
+    /// What frame hold makes of the staged unit, `full_src` with its lower layers'
+    /// sources scaled, against the unit shown.
+    pub(in crate::encoder) fn spatial_hold_verdict(
         &mut self,
-        tu_index: u64,
         scheduled_key: bool,
         full_src: RawFrame<'_>,
-    ) -> bool {
-        let enh_repair = self
-            .spatial
-            .as_ref()
-            .is_some_and(|s| s.structure.enhancement_repair_pending());
-        if self.hold.is_none() || scheduled_key || enh_repair || tu_index == 0 {
-            return false;
+    ) -> HoldVerdict {
+        let structure = &self.spatial.as_ref().expect("spatial mode").structure;
+        let first = structure.next_tu_index() == 0;
+        let enh_repair = structure.enhancement_repair_pending();
+        if self.hold.is_none() || scheduled_key || enh_repair || first {
+            return HoldVerdict::Changed;
         }
         let (top_sid, top_due, output_is_top) = {
             let spatial = self.spatial.as_ref().expect("spatial mode");
             let top = spatial.config.layers - 1;
             let due = spatial.structure.layer_due(top, false);
-            (top, due, spatial.output_spatial_id == top)
+            (top, due, spatial.shown_spatial_id == top)
         };
         if top_due && !output_is_top {
-            return false;
+            return HoldVerdict::Changed;
         }
         let layer_id = if top_due { top_sid } else { 0 };
         let link = {
@@ -81,14 +83,14 @@ impl<B: CodecBackend> Encoder<B> {
         // The stream's buffer as a receiver of every layer sees it.
         let fullness = self.plugged_fullness_of(layer_id);
         let (Some(hold), Some(spatial)) = (self.hold.as_mut(), self.spatial.as_mut()) else {
-            return false;
+            return HoldVerdict::Changed;
         };
         let layer = spatial.layer_mut(&mut self.layer, layer_id);
         let Some(analyzer) = layer.analyzer.as_mut() else {
-            return false;
+            return HoldVerdict::Changed;
         };
         if analyzer.analysis().is_none() {
-            return false;
+            return HoldVerdict::Changed;
         }
         // The top layer reads the caller's frame in place.
         let frame = layer
@@ -109,7 +111,6 @@ impl<B: CodecBackend> Encoder<B> {
         // A held repeat may be coded as a refinement (`hold.rs`,
         // "Spare-budget refinement"), as for a single layer.
         hold::decide((hold, &self.dsp), frame, (probe, luma), None, fullness)
-            == crate::rate_control::api::HoldVerdict::Held
     }
 
     /// Hold temporal unit `tu_index`, an input dated `time`.
@@ -121,8 +122,10 @@ impl<B: CodecBackend> Encoder<B> {
                 index: tu_index,
                 frame_type: FrameType::Inter,
                 temporal_layer: 0,
+                input: time.ordinal,
                 timestamp_us: time.timestamp_us,
                 dropped: false,
+                stands_in: false,
                 held: true,
                 repeat: false,
                 quantizer: 0,
@@ -131,6 +134,7 @@ impl<B: CodecBackend> Encoder<B> {
                 context_saved: false,
             },
             layers: Vec::new(),
+            shows: Vec::new(),
         }
     }
 
@@ -139,16 +143,31 @@ impl<B: CodecBackend> Encoder<B> {
         self.note_plugged_drop();
         let spatial = self.spatial.as_mut().expect("spatial mode");
         spatial.structure.clear_chosen_pattern();
+        let between = spatial.structure.place() == CodingPlace::Between;
         let layer = spatial.structure.drop_temporal_unit();
         self.next_index = spatial.structure.next_tu_index();
+        // Without the unit between, the anchors are shown by headers alone.
+        let (mut data, mut shows) = (Vec::new(), Vec::new());
+        if between {
+            let hidden = self.take_hidden_unit();
+            shows = hidden.append_shows(&mut data);
+            let none = [None; MAX_SPATIAL_LAYERS];
+            let sent = hidden.container_bytes(&none, B::SPATIAL_FRAMING, |lengths, last| {
+                self.backend.spatial_unit_overhead_bytes(lengths, last)
+            });
+            self.charge_stand_in(sent);
+        }
+        let stands_in = !data.is_empty();
         EncodedFrame {
-            data: Vec::new(),
+            data,
             metadata: FrameMetadata {
                 index: tu_index,
                 frame_type: FrameType::Inter,
                 temporal_layer: layer,
+                input: time.ordinal,
                 timestamp_us: time.timestamp_us,
-                dropped: true,
+                dropped: !stands_in,
+                stands_in,
                 held: false,
                 repeat: false,
                 quantizer: 0,
@@ -157,6 +176,7 @@ impl<B: CodecBackend> Encoder<B> {
                 context_saved: false,
             },
             layers: Vec::new(),
+            shows,
         }
     }
 }

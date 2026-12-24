@@ -74,7 +74,7 @@ pub struct Need {
 /// `COMPOUND` (`refs.second_compound_margin`, a margin every codec reads
 /// beside the second reference).
 #[must_use]
-pub fn needs<B: CodecBackend>() -> [Need; 5] {
+pub fn needs<B: CodecBackend>() -> [Need; 6] {
     let need = |capability, support, setting| Need {
         capability,
         support,
@@ -91,6 +91,7 @@ pub fn needs<B: CodecBackend>() -> [Need; 5] {
             "planner.key_rd_shapes",
         ),
         need("CONTEXT_CHAIN", B::CONTEXT_CHAIN, "layers.context_chain"),
+        need("OUTPUT_DELAY", B::OUTPUT_DELAY, "structure.delay_frames"),
     ]
 }
 

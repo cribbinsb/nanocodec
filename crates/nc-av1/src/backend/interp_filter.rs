@@ -172,6 +172,7 @@ impl Av1Backend {
         if best != Av1Filter::Regular {
             self.scratch.luma_prediction[..n * n]
                 .copy_from_slice(&self.scratch.filter_best[..n * n]);
+            self.scratch.cached_pair = None;
             self.scratch.cached_luma = Some(CachedLuma {
                 block: *block,
                 mv,

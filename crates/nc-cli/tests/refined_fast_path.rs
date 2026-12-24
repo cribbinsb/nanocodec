@@ -33,12 +33,12 @@ const QP: u32 = 28;
 const FRAME_US: i64 = 33_333;
 
 /// The rungs the moving edge is judged at: those the path is on at.
-const EDGE_RUNGS: [&str; 6] = ["veryfast", "faster", "fast", "medium", "slow", "slower"];
+const EDGE_RUNGS: [&str; 5] = ["veryfast", "faster", "fast", "medium", "slow"];
 /// The quantizers it is judged at, a leaf picture's a few steps coarser.
 const EDGE_QPS: std::ops::RangeInclusive<u32> = 24..=36;
-/// Where the path still leaves the edge behind for a few frames, of the 78 rungs
+/// Where the path still leaves the edge behind for a few frames, of the 65 rungs
 /// and quantizers: a known remainder (docs/handoff/static-fast-path.md), seen, not tuned away.
-const EDGE_KNOWN: [(&str, u32); 4] = [("faster", 30), ("fast", 30), ("slower", 31), ("slower", 32)];
+const EDGE_KNOWN: [(&str, u32); 2] = [("faster", 30), ("fast", 30)];
 
 /// [`encoder_at`] of H.264 veryfast.
 fn encoder(

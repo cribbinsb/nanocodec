@@ -1,7 +1,8 @@
 //! The order in which decoded frames are output: a frame shown now first
 //! releases the hidden frames (shown later, `implicit_output_frame`) due
 //! before it in display order, then itself, then the hidden frames that
-//! follow it without a gap; at the end of the stream every hidden frame
+//! follow it without a gap; a hidden frame whose slot is overwritten comes
+//! out first, as if shown then; at the end of the stream every hidden frame
 //! still due is released in display order (dav2d `lib.c`
 //! `dav2d_queue_output` and `queue_flush`). Frames of one display order in
 //! several embedded layers come out lowest layer first (dav2d after 237229e,
@@ -82,17 +83,40 @@ impl OutputOrder {
         slots: &[Option<SlotHeader>],
         position: Position,
     ) -> Option<Vec<Release>> {
-        let mut released = Vec::new();
         if self.last.order != 0 && position == self.last {
             return None;
         }
+        Some(self.release(slots, position, Release::Current))
+    }
+
+    /// The pictures to output before `slot` is overwritten: if its frame is
+    /// hidden and still due, those due before it, itself and those that
+    /// follow it without a gap (AV2 §7.23; dav2d 237229e loses the frame).
+    pub fn overwrite(&mut self, slots: &[Option<SlotHeader>], slot: usize) -> Vec<Release> {
+        match hidden_order(slots, slot, 0) {
+            Some(position) if self.difference(position, self.last) > 0 => {
+                self.release(slots, position, Release::Slot(slot))
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// `shown` at `position` with the hidden frames output around it (AV2
+    /// §7.21.6).
+    fn release(
+        &mut self,
+        slots: &[Option<SlotHeader>],
+        position: Position,
+        shown: Release,
+    ) -> Vec<Release> {
+        let mut released = Vec::new();
         let mut taken = 0_u32;
         while let Some(slot) = self.earliest_hidden(slots, taken, Some(position)) {
             taken |= 1 << slot;
             self.last = hidden_order(slots, slot, 0).expect("a hidden frame");
             released.push(Release::Slot(slot));
         }
-        released.push(Release::Current);
+        released.push(shown);
         self.last = position;
         while let Some(slot) = (0..slots.len().min(MAX_SLOTS)).find(|&slot| {
             hidden_order(slots, slot, taken)
@@ -102,7 +126,7 @@ impl OutputOrder {
             self.last = hidden_order(slots, slot, 0).expect("a hidden frame");
             released.push(Release::Slot(slot));
         }
-        Some(released)
+        released
     }
 
     /// The hidden frames still due at the end of the stream, in display
@@ -224,5 +248,20 @@ mod tests {
             order.show(&slots, at(5)).unwrap(),
             [Release::Slot(3), Release::Slot(0), Release::Current]
         );
+    }
+
+    #[test]
+    fn an_overwritten_hidden_frame_comes_out_first() {
+        let mut order = OutputOrder::new(4, 0);
+        let mut slots = vec![None; MAX_SLOTS];
+        slots[0] = hidden(4);
+        slots[1] = hidden(2);
+        assert_eq!(
+            order.overwrite(&slots, 0),
+            [Release::Slot(1), Release::Slot(0)]
+        );
+        // Neither is due again.
+        assert_eq!(order.overwrite(&slots, 0), []);
+        assert_eq!(order.overwrite(&slots, 1), []);
     }
 }

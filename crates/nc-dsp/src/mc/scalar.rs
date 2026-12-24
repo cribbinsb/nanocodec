@@ -24,6 +24,13 @@ pub(crate) fn mc_fns() -> McFns {
                 av1_average::<32>,
                 av1_average::<64>,
             ],
+            hevc_average: [
+                hevc_average::<4>,
+                hevc_average::<8>,
+                hevc_average::<16>,
+                hevc_average::<32>,
+                hevc_average::<64>,
+            ],
             hevc_prep: hevc_prep_fns(),
             hevc_bi: hevc_bi_fns(),
         },
@@ -148,6 +155,27 @@ fn av1_average<const W: usize>(
             let at = r * src_stride + c;
             let sum = i32::from(p0[at]) + i32::from(p1[at]);
             dst[r * dst_stride + c] = clip_u8(round2(sum, AVERAGE_ROUND));
+        }
+    }
+}
+
+/// HEVC default bi-prediction of two centred predictions (eq. 8-251 at 8-bit
+/// depth, `shift2` 7).
+fn hevc_average<const W: usize>(
+    p0: &[i16],
+    p1: &[i16],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    h: usize,
+) {
+    const SHIFT2: u32 = 7;
+    for r in 0..h {
+        for c in 0..W {
+            let at = r * src_stride + c;
+            let sum =
+                i32::from(p0[at]) + i32::from(p1[at]) + 2 * i32::from(super::HEVC_PREP_OFFSET);
+            dst[r * dst_stride + c] = clip_u8(round2(sum, SHIFT2));
         }
     }
 }

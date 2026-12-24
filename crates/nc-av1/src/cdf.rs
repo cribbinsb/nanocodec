@@ -27,8 +27,8 @@ use crate::tables::{
     ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, COMP_INTER_CDF, COMP_REF_TYPE_CDF, DELTA_Q_CDF,
     DRL_CDF, FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF, INTER_COMPOUND_MODE_CDF, INTRA_INTER_CDF,
     KF_Y_MODE_CDF, MOTION_MODE_CDF, NEWMV_CDF, OBMC_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF,
-    SKIP_CDF, SPATIAL_PRED_SEG_TREE_CDF, SWITCHABLE_INTERP_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF,
-    UNI_COMP_REF_CDF, UV_MODE_CDF, WIENER_RESTORE_CDF, Y_MODE_CDF, ZEROMV_CDF,
+    SKIP_CDF, SKIP_MODE_CDF, SPATIAL_PRED_SEG_TREE_CDF, SWITCHABLE_INTERP_CDF, TX_SIZE_CDF,
+    TXFM_PARTITION_CDF, UNI_COMP_REF_CDF, UV_MODE_CDF, WIENER_RESTORE_CDF, Y_MODE_CDF, ZEROMV_CDF,
 };
 use nc_encoder::journaled_fields;
 use nc_encoder::symbol_cost::{SymbolCosts, symbol_bits};
@@ -247,6 +247,8 @@ pub struct CdfContext {
     pub partition: [Cdf<10>; 20],
     /// `skip`, by neighbour context.
     pub skip: [Cdf<2>; 3],
+    /// `skip_mode`, by neighbour context.
+    pub skip_mode: [Cdf<2>; 3],
     /// `intra_frame_y_mode`, by above and left mode context.
     pub kf_y_mode: [[Cdf<13>; 5]; 5],
     /// `angle_delta_y`, by directional mode.
@@ -314,6 +316,7 @@ impl CdfContext {
         Self {
             partition: PARTITION_CDF.cdfs(),
             skip: SKIP_CDF.cdfs(),
+            skip_mode: SKIP_MODE_CDF.cdfs(),
             kf_y_mode: KF_Y_MODE_CDF.cdfs(),
             angle_delta: ANGLE_DELTA_CDF.cdfs(),
             filter_intra: FILTER_INTRA_CDF.cdfs(),
@@ -351,13 +354,14 @@ journaled_fields!(CdfContext, CdfState;
     coeff, skip, partition, intra_inter, single_ref, new_mv, zero_mv, ref_mv, drl, interp_filter, mv,
     compound_mode, comp_mode, comp_ref_type, uni_comp_ref, txfm_split, tx_depth, y_mode,
     uv_mode, angle_delta, cfl_sign, cfl_alpha, filter_intra, filter_intra_mode, kf_y_mode,
-    delta_q, segment_id, use_wiener, motion_mode, obmc,
+    delta_q, segment_id, use_wiener, motion_mode, obmc, skip_mode,
 );
 
 impl ResetCounters for CdfContext {
     fn reset_counters(&mut self) {
         self.partition.reset_counters();
         self.skip.reset_counters();
+        self.skip_mode.reset_counters();
         self.kf_y_mode.reset_counters();
         self.angle_delta.reset_counters();
         self.filter_intra.reset_counters();

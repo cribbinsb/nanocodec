@@ -199,7 +199,7 @@ implementations. See the [architecture notes](docs/ARCHITECTURE.md) for details.
 |---|---|
 | Encoder | 8-bit 4:2:0, single-threaded, forward prediction, no lookahead |
 | Scalable video | AV1 and VP9 spatial and temporal layers, including K-SVC |
-| Transport | [RTP packetisation and depacketisation](crates/nc-rtp/src/lib.rs) for H.264, HEVC, VVC, AV1 and VP9 |
+| Transport | [RTP packetisation and depacketisation](crates/nc-rtp/src/lib.rs) for H.264, HEVC, VVC, AV1 and VP9. H.264 with a frame of delay (`structure.delay_frames=1`) does not play in Chrome's WebRTC: leave the delay off there (AV1 and VP9 play with it; HEVC is untested) |
 | Loss recovery | Key frames on request and long-term references in all six formats. Intra refresh in H.264, HEVC, VVC and AV1 |
 | Interfaces | Rust, C, CLI and WebAssembly |
 

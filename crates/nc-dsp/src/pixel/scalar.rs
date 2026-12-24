@@ -25,6 +25,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         sad_quad_max_8x8_row: [sad_quad_max_8x8_row::<false>, sad_quad_max_8x8_row::<true>],
         sad_4x4_macroblock,
         macroblock_sad: None,
+        macroblock_within: None,
         sad_scan_16x16_even_rows,
         sad_scan_bounded: None,
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],

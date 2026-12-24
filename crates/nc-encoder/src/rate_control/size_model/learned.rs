@@ -256,9 +256,8 @@ struct Stage2 {
     /// restarted, a periodic key fed stage 2 an opening count beside warm
     /// histories, a combination it was never fitted on).
     inter_count: u8,
-    /// The planned picture's index and motion inputs.
+    /// The planned picture's index.
     inter_index: u8,
-    motion: [f32; 3],
 }
 
 /// An inter picture's pre-coding facts (`Complexity`, `FrameParams`), with
@@ -290,6 +289,22 @@ pub(crate) struct PlannedInputs {
     pub near_zero_share: Option<f32>,
 }
 
+/// What a picture measured, as its forecasts read it at every step.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Measured {
+    /// The network's inputs, the structural and step-dependent ones at 0.
+    inputs: [f32; INPUTS],
+    /// The cumulative zero-motion shares c0..c6.
+    cumulative: [f32; ZERO_SAD_BINS - 1],
+}
+
+impl Measured {
+    /// Stage 2's motion inputs.
+    fn motion(&self) -> [f32; 3] {
+        [LN_MC_SAD, LN_ZERO_SAD, LN_SOURCE_CHANGE].map(|input| self.inputs[input])
+    }
+}
+
 /// The model's per-picture state and its online correction, kept per set of
 /// structural inputs (the spec's slot: temporal layer and cadence role), so
 /// a history learnt on one structure is not read by another's pictures.
@@ -317,8 +332,12 @@ pub(crate) struct LearnedSizeModel {
     rows: [RoleInputs; ROWS],
     /// The planned picture's ln reference step (`None`: ratio input 0).
     ln_reference_step: Option<f32>,
-    /// The planned picture's cumulative zero-motion shares c0..c6.
-    cumulative: [f32; ZERO_SAD_BINS - 1],
+    /// Per row, what its pictures measure: the planned picture's own
+    /// facts, or the last of its kind's ([`Self::keep_kinds_apart`]).
+    measured: [Measured; ROWS],
+    /// With [`Self::keep_kinds_apart`], the last facts of a disposable and
+    /// of a referenced picture.
+    kinds: Option<[Option<Measured>; 2]>,
     /// The planned picture's inputs ([`Self::planned_inputs`]).
     planned: PlannedInputs,
     /// Per set of structural inputs ([`RoleInputs::history`]).
@@ -365,7 +384,8 @@ impl LearnedSizeModel {
                 referenced: true,
             }; ROWS],
             ln_reference_step: None,
-            cumulative: [0.; ZERO_SAD_BINS - 1],
+            measured: [Measured::default(); ROWS],
+            kinds: None,
             planned: PlannedInputs::default(),
             histories: [History::default(); HISTORIES],
             inter_facts: false,
@@ -417,8 +437,21 @@ impl LearnedSizeModel {
             codec: self.codec,
             max_signalled_step: self.max_signalled_step,
             headroom_elasticity: self.headroom_elasticity,
+            kinds: self.kinds.map(|_| [None; 2]),
             ..Self::new(pixels)
         };
+    }
+
+    /// Forecast a cadence role's pictures from the facts last
+    /// measured on their own kind, referenced or disposable, not from the
+    /// planned picture's (`apart`: the picture planned next is one of a B
+    /// pattern, and its predecessors' facts count since the pattern began): in a pair the anchor is measured over two
+    /// intervals and the picture between over one, and a cycle priced whole
+    /// at either's facts moved the level between the two (HEVC medium,
+    /// `epic_kitchens_p11_107` at 474 kbit/s: the pictures between coded 0.7
+    /// QP finer than the anchors their offsets put them 1 QP under).
+    pub(crate) fn keep_kinds_apart(&mut self, apart: bool) {
+        self.kinds = apart.then(|| self.kinds.unwrap_or_default());
     }
 
     /// Plan a picture with `facts`, each cadence role's structural inputs
@@ -442,7 +475,6 @@ impl LearnedSizeModel {
         x[LN_ZERO_SAD] = ln_sad(facts.zero_motion_sad);
         x[LN_SOURCE_CHANGE] = ln_sad(facts.source_change_sad);
         let stage2 = &mut self.stage2;
-        stage2.motion = [x[LN_MC_SAD], x[LN_ZERO_SAD], x[LN_SOURCE_CHANGE]];
         stage2.inter_index = stage2.inter_count;
         stage2.inter_count = stage2.inter_count.saturating_add(1).min(MAX_INTER_INDEX);
         x[LN_INTRA_VAR] = (facts.intra_variance.max(0.) + 1.).det_ln();
@@ -450,7 +482,7 @@ impl LearnedSizeModel {
         if let Some(codec) = self.codec {
             x[codec] = 1.;
         }
-        self.cumulative = [0.; ZERO_SAD_BINS - 1];
+        let mut cumulative = [0.; ZERO_SAD_BINS - 1];
         if let Some(bins) = facts.zero_sad_bins {
             let cells: u32 = bins.iter().sum();
             let mut below = 0;
@@ -459,7 +491,7 @@ impl LearnedSizeModel {
                 x[HISTOGRAM + bin] = share;
                 below += count;
                 if bin < ZERO_SAD_BINS - 1 {
-                    self.cumulative[bin] = below as f32 / cells.max(1) as f32;
+                    cumulative[bin] = below as f32 / cells.max(1) as f32;
                 }
             }
         }
@@ -470,10 +502,21 @@ impl LearnedSizeModel {
             ln_source_change: facts.source_change_sad.map(|_| x[LN_SOURCE_CHANGE]),
             ln_intra_variance: x[LN_INTRA_VAR],
             ln_reference_step: self.ln_reference_step,
-            near_zero_share: facts.zero_sad_bins.map(|_| self.cumulative[0]),
+            near_zero_share: facts.zero_sad_bins.map(|_| cumulative[0]),
         };
-        for (base, role) in self.base.iter_mut().zip(&self.rows) {
-            x[LAYER..LAYER + 3].fill(0.);
+        let own = Measured {
+            inputs: x,
+            cumulative,
+        };
+        self.measured = [own; ROWS];
+        if let Some(kinds) = &mut self.kinds {
+            kinds[usize::from(picture.referenced)] = Some(own);
+            for (measured, row) in self.measured.iter_mut().zip(&self.rows) {
+                *measured = kinds[usize::from(row.referenced)].unwrap_or(own);
+            }
+        }
+        for ((base, role), measured) in self.base.iter_mut().zip(&self.rows).zip(&self.measured) {
+            x = measured.inputs;
             x[LAYER + usize::from(role.temporal.min(2))] = 1.;
             x[BASE_ROLE] = f32::from(u8::from(role.base));
             x[NOT_REFERENCED] = f32::from(u8::from(!role.referenced));
@@ -491,8 +534,8 @@ impl LearnedSizeModel {
     }
 
     /// The share of cells whose per-sample zero-motion SAD is below `x`:
-    /// the cumulative histogram, linear in log2 `x` between its points.
-    fn below(&self, x: f32) -> f32 {
+    /// row `row`'s cumulative histogram, linear in log2 `x` between its points.
+    fn below(&self, row: usize, x: f32) -> f32 {
         let u = x
             .max(f32::MIN_POSITIVE)
             .det_log2()
@@ -502,7 +545,7 @@ impl LearnedSizeModel {
             if point == 0 {
                 0.
             } else {
-                self.cumulative[point - 1]
+                self.measured[row].cumulative[point - 1]
             }
         };
         let position = |point: usize| {
@@ -559,7 +602,7 @@ impl LearnedSizeModel {
         dependent[0] = ln_step;
         dependent[1] = ln_reference.map_or(0., |r| r - ln_step);
         for (value, shift) in dependent[2..].iter_mut().zip(BELOW_STEP_SHIFTS) {
-            *value = self.below(step * 2_f32.det_powi(-shift));
+            *value = self.below(role, step * 2_f32.det_powi(-shift));
         }
         let mut output = B2;
         for ((&base, weights), &w2) in self.base[role].iter().zip(&W1).zip(&W2) {
@@ -686,18 +729,23 @@ impl LearnedSizeModel {
         let context = stage2::Context {
             previous: self.history(row).coded,
             last: self.stage2.last,
-            motion: self.stage2.motion,
+            motion: self.measured[row].motion(),
             inter_index: self.stage2.inter_index,
             ln_pixels: self.pixels.det_ln() as f32,
         };
         let step = step as f32;
-        stage2::correction(&context, step.det_ln(), forecast, self.below_step_4(step))
+        stage2::correction(
+            &context,
+            step.det_ln(),
+            forecast,
+            self.below_step_4(row, step),
+        )
     }
 
-    /// The planned picture's share of cells below a 16th of `step`
+    /// Row `row`'s share of cells below a 16th of `step`
     /// (stage 1's `below_step_4`).
-    fn below_step_4(&self, step: f32) -> f32 {
-        self.below(step * 2_f32.det_powi(-BELOW_STEP_SHIFTS[2]))
+    fn below_step_4(&self, row: usize, step: f32) -> f32 {
+        self.below(row, step * 2_f32.det_powi(-BELOW_STEP_SHIFTS[2]))
     }
 
     /// The planned picture's first coding at sample step `step` took
@@ -728,8 +776,8 @@ impl LearnedSizeModel {
             ln_step: (step as f32).det_ln(),
             residual: last_error,
             skip: None,
-            below4: self.below_step_4(step as f32),
-            motion: self.stage2.motion,
+            below4: self.below_step_4(PICTURE, step as f32),
+            motion: self.measured[PICTURE].motion(),
         };
         self.pending = Some(Observation {
             history: self.rows[PICTURE].history(),
@@ -1068,6 +1116,38 @@ mod tests {
         }
     }
 
+    /// With its kinds kept apart, a role is forecast from the last facts
+    /// measured on its own kind, whichever picture is planned.
+    #[test]
+    fn a_role_is_forecast_from_its_own_kinds_facts() {
+        let anchor = RoleInputs {
+            temporal: 0,
+            base: false,
+            referenced: true,
+        };
+        let between = RoleInputs {
+            temporal: 1,
+            base: false,
+            referenced: false,
+        };
+        let roles = [anchor, anchor, between];
+        let facts = |sad: f32| PictureFacts {
+            mc_sad: Some(sad),
+            zero_motion_sad: Some(4. * sad),
+            ..PictureFacts::default()
+        };
+        let mut model = LearnedSizeModel::new(960. * 540.);
+        model.keep_kinds_apart(true);
+        model.plan(&facts(8.), &roles, anchor);
+        let far = model.bits_referenced(0, 24., 24.);
+        model.plan(&facts(2.), &roles, between);
+        let near = model.bits_referenced(2, 24., 24.);
+        assert_eq!(model.bits_referenced(0, 24., 24.), far);
+        model.plan(&facts(8.), &roles, anchor);
+        assert_eq!(model.bits_referenced(2, 24., 24.), near);
+        assert!(near < far);
+    }
+
     /// The split first layer gives the full network's answer.
     #[test]
     fn split_layer_matches_the_full_pass() {
@@ -1088,7 +1168,7 @@ mod tests {
             x[HISTOGRAM + i] = b / 1000.;
         }
         for (k, shift) in BELOW_STEP_SHIFTS.iter().enumerate() {
-            x[BELOW_STEP + k] = model.below(24. * 2_f32.det_powi(-shift));
+            x[BELOW_STEP + k] = model.below(PICTURE, 24. * 2_f32.det_powi(-shift));
         }
         let mut full = B2;
         for (k, weights) in W1.iter().enumerate() {
@@ -1105,10 +1185,10 @@ mod tests {
     fn below_interpolates_the_cumulative_histogram() {
         let model = model_with_histogram();
         // Cumulative shares 0.1, 0.3, 0.6, 0.8, 0.9, 0.95, 0.98 at 0.5..32.
-        assert!((model.below(0.5) - 0.1).abs() < 1e-6);
-        assert!((model.below(2_f32.sqrt()) - 0.45).abs() < 1e-6);
-        assert!((model.below(0.125)).abs() < 1e-6);
-        assert!((model.below(1000.) - 0.98).abs() < 1e-6);
+        assert!((model.below(PICTURE, 0.5) - 0.1).abs() < 1e-6);
+        assert!((model.below(PICTURE, 2_f32.sqrt()) - 0.45).abs() < 1e-6);
+        assert!((model.below(PICTURE, 0.125)).abs() < 1e-6);
+        assert!((model.below(PICTURE, 1000.) - 0.98).abs() < 1e-6);
     }
 
     #[test]

@@ -21,6 +21,9 @@ combination has to be decoded by the standard decoders too:
               blocks up to 32x32, in key and inter frames)
   entropy     H.264 only: CABAC or CAVLC slice data (h264.cavlc 0 or 1)
 
+  delay       with `--delay` only: a frame of delay (`structure.delay_frames`) in one
+              of DELAY_PATTERNS, beside the structures of DELAY_STRUCTURES
+
 VP9 runs every structure but intra refresh (every rate mode; fixed QP from
 0, lossless, to 255).
 
@@ -33,7 +36,7 @@ consecutive seeds cover every combination exactly once and a short run
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 from math import gcd
 
@@ -60,7 +63,8 @@ RATE_STEP_FRAME = FRAMES // 2
 LOOP_FILTER = {Codec.AV1: (0, 1)}
 FILTER_INTRA = {Codec.AV1: (0, 1)}
 CAVLC = {Codec.H264: (0, 1)}
-QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.VVC: (18, 58), Codec.AV1: (40, 230), Codec.VP9: (0, 255)}
+QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.VVC: (18, 58), Codec.AV1: (40, 230), Codec.VP9: (0, 255),
+              Codec.AV2: (40, 230)}
 # Two-layer spatial scalability modes (shared by AV1 and VP9) and three-layer
 # AV1 SVC + K-SVC modes (L2T*_KEY, L3T*_KEY, independent layers, custom scales).
 TWO_LAYER_SPATIAL_STRUCTURES = (
@@ -79,7 +83,13 @@ SPATIAL_MIN_INTERVAL, SPATIAL_INTERVALS = 2, 7
 CODEC_STRUCTURES = {
     Codec.VP9: tuple(s for s in STRUCTURES if not s.startswith("refresh")) + AV1_SPATIAL_STRUCTURES,
     Codec.AV1: STRUCTURES + AV1_SPATIAL_STRUCTURES,
+    Codec.AV2: tuple(s for s in STRUCTURES if not s.startswith("refresh")),
 }
+# The temporal pattern of a stream with a frame of delay: pairs, layered pairs, or one
+# drawn at every mini-GOP (rate control only: at a fixed QP pairs, and frame hold).
+DELAY_PATTERNS = ("pairs", "layered", "random")
+DELAY_PATTERN_CODES = {"pairs": 4, "layered": 5}
+DELAY_STRUCTURES = ("flat", "resize", "ltr-loss", "refresh7", "refresh4")
 STRIDE = 37
 
 
@@ -90,9 +100,10 @@ class Features:
     loop_filter: int
     filter_intra: int = 0
     cavlc: int = 0
+    delay: str = ""
 
     def label(self) -> str:
-        return (f"{self.structure}-{self.rate}" + ("-lf" if self.loop_filter else "")
+        return ((f"{self.delay}-" if self.delay else "") + f"{self.structure}-{self.rate}" + ("-lf" if self.loop_filter else "")
                 + ("-fi" if self.filter_intra else "") + ("-cavlc" if self.cavlc else ""))
 
 
@@ -106,6 +117,18 @@ def features_for(codec: Codec, seed: int, spatial_only: bool = False) -> Feature
     if spatial_only:
         return spatial_features_for(codec, seed)
     combos = combinations(codec)
+    stride = STRIDE if gcd(STRIDE, len(combos)) == 1 else 1
+    return combos[(seed * stride) % len(combos)]
+
+
+def delay_features_for(codec: Codec, seed: int) -> Features:
+    """Draw with a frame of delay (`syntax_stress.py --delay`): every pattern beside
+    every structure and rate."""
+    supported = CODEC_STRUCTURES.get(codec, STRUCTURES)
+    combos = [Features(s, r, lf, fi, vlc, delay=d) for d, s, r, lf, fi, vlc in
+              product(DELAY_PATTERNS, [s for s in DELAY_STRUCTURES if s in supported], RATES,
+                      LOOP_FILTER.get(codec, (0,)), FILTER_INTRA.get(codec, (0,)),
+                      CAVLC.get(codec, (0,)))]
     stride = STRIDE if gcd(STRIDE, len(combos)) == 1 else 1
     return combos[(seed * stride) % len(combos)]
 
@@ -135,10 +158,33 @@ class StressCase:
     fps: float
     seed: int
     spatial_only: bool = False
+    delay: bool = False
 
     @property
     def features(self) -> Features:
+        if self.delay and self.spatial_only:
+            return replace(spatial_features_for(self.codec, self.seed),
+                           delay=self.spatial_delay_pattern)
+        if self.delay:
+            return delay_features_for(self.codec, self.seed)
         return features_for(self.codec, self.seed, self.spatial_only)
+
+    @property
+    def spatial_delay_pattern(self) -> str:
+        """The pattern beside spatial layers with a frame of delay (`--spatial --delay`):
+        a fixed B pattern in one temporal layer only (`structure.pattern`)."""
+        if self.spatial_temporal_layers > 1:
+            return "random"
+        return DELAY_PATTERNS[(self.seed // 3 + self.seed) % len(DELAY_PATTERNS)]
+
+    @property
+    def spatial_temporal_layers(self) -> int:
+        structure = spatial_features_for(self.codec, self.seed).structure
+        if structure == "spatial-sparse":
+            return self.spatial_sparse_spec[0]
+        if structure == "spatial-l3-custom":
+            return self.spatial_l3_custom_spec[0]
+        return int(structure.split("-")[1][-1])
 
     @property
     def quantizer(self) -> int:
@@ -155,6 +201,12 @@ class StressCase:
     def coded_frames(self) -> int:
         """Frames in the stream and the reconstruction (a lost one is left out)."""
         return FRAMES - (self.lost_frame is not None)
+
+    @property
+    def frames_lost_with_it(self) -> int:
+        """The most frames lost beside the lost one: with a frame of delay both of a pair
+        that is one unit, or the one that predicts from it."""
+        return int(self.delay and self.lost_frame is not None)
 
     @property
     def resized(self) -> tuple[int, int]:
@@ -217,6 +269,11 @@ class StressCase:
         """Command-line flags for the case's features (after the common ones)."""
         f = self.features
         flags = ["--param", f"debug.random_decisions={self.seed}"]
+        if f.delay:
+            flags += ["--param", "structure.delay_frames=1"]
+            code = DELAY_PATTERN_CODES.get(f.delay)
+            flags += ["--param", (f"structure.pattern={code}" if code else
+                                  f"rate.structure_explore_seed={self.seed}")]
         if f.structure.startswith("layers"):
             flags += ["--temporal-layers", f.structure[len("layers")]]
             flags += ["--param", f"layers.adaptive={0 if '-fixed' in f.structure else 1}"]
@@ -262,6 +319,9 @@ class StressCase:
                       "--param", f"spatial.base_scale={scale}",
                       "--param", f"spatial.enhancement_interval={interval}",
                       "--param", f"spatial.inter_layer={inter_layer}"]
+        if f.delay and f.structure.startswith("spatial"):
+            # Patterns drawn anew, not the fixed layers of the streams without delay.
+            flags += ["--param", "layers.adaptive=1"]
         if f.structure.endswith("ltr-loss"):
             flags += ["--ltr-interval", str(LTR_INTERVAL), "--simulate-loss", str(self.lost_frame)]
         if f.structure.startswith("refresh"):

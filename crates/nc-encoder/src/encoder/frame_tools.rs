@@ -7,11 +7,12 @@ use super::{Encoder, FrameLight};
 use super::{FrameDecision, FrameSchedule, FrameTools};
 use crate::backend::CodecBackend;
 use crate::backend::FrameType;
+use crate::delay::search_config;
 use crate::effort_class::{Classifier, KeyClassifier, LightParams};
 use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity, UsageGate};
 use crate::frame_role::FrameRole;
 use crate::noise_skip::camera_is_still;
-use crate::params::{AnalysisParams, DecisionParams, PlannerParams};
+use crate::params::{DecisionParams, PlannerParams};
 use crate::psy_rd::PsyRd;
 use crate::reference_refinement::RefineTools;
 use crate::structure::FrameReferences;
@@ -138,7 +139,8 @@ impl<B: CodecBackend> Encoder<B> {
         // where it is; they predict only from frames of their own mini-GOP
         // and its T0 frame, and no base-layer frame predicts from them, so
         // they are clean once the base layer is.
-        let base = references.position.layer == 0;
+        // (With a frame of delay the picture between two anchors is another of those.)
+        let base = references.layer() == 0 && !references.secondary_follows();
         self.window = match (self.refresh.as_mut(), frame_type) {
             (Some(sweep), FrameType::Inter) if base => {
                 // A recovery frame predicts from the long-term reference,
@@ -146,17 +148,19 @@ impl<B: CodecBackend> Encoder<B> {
                 // never lost a frame may hold it partly dirty, so the sweep
                 // starts again from the recovery frame.
                 if recovery {
-                    sweep.restart();
+                    sweep.restart(index.saturating_sub(1));
                 }
-                Some(sweep.next_window())
+                Some(sweep.window_at(index))
             }
             (Some(sweep), FrameType::Key) => {
-                sweep.restart();
+                sweep.restart(index);
                 None
             }
             _ => None,
         };
         self.frame_context.refresh.clone_from(&self.window);
+        self.frame_context.beside_refresh =
+            self.delay.is_on() && self.refresh.is_some() && self.window.is_none();
         self.frame_context.chroma_error_ratio = self.layer.chroma_error_ratio;
         self.backend.set_frame_context(&self.frame_context);
         FrameTools {
@@ -238,7 +242,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let mut search = match &self.effort_overlay {
             Some(overlay) => overlay.params(role).search,
-            None => AnalysisParams::from_overrides(&self.config.params).search_config(),
+            None => search_config(&self.config.params),
         };
         if let Some(control) = control {
             control.apply_search(role, &mut search);
@@ -427,6 +431,11 @@ impl<B: CodecBackend> Encoder<B> {
         if self.is_cadence_base(index, references.position) {
             decision_params.lambda_scale *= decision_params.base_lambda_scale;
             planner_params.lambda_scale *= decision_params.base_lambda_scale;
+        }
+        if references.secondary_follows() {
+            decision_params.lambda_scale *= decision_params.between_lambda_scale;
+            planner_params.lambda_scale *= decision_params.between_lambda_scale;
+            crate::between_picture::lighten(&mut decision_params, &mut planner_params);
         }
         // Coding tools of a frame refining a reference (`reference_refinement.rs`:
         // the legacy first-key refinement frame, or a plugged controller's intent).

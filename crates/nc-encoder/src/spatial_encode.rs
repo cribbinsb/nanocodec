@@ -14,6 +14,7 @@
 use super::RetainedSamples;
 use crate::aq::BlockAq;
 use crate::config::{ConfigError, EncoderConfig};
+use crate::delay::{delays_output, fixed_pattern};
 use crate::feedback::ReferencedFrames;
 use crate::inheritance::Inheritance;
 use crate::noise_skip::NoiseMap;
@@ -31,15 +32,16 @@ use crate::backend::{CodecBackend, FrameType, PredictionMode, ReferenceChoice};
 use crate::encoder::construct::{
     check_dimensions, configured_cadence, frame_analyzer, frame_buffers,
 };
+use crate::encoder::delay_queue::Turn;
 use crate::encoder::picture_coding::bit_count;
 use crate::encoder::staging::source_padding;
 use crate::encoder::{EncodedFrame, Encoder, FrameMetadata, LayerState};
 use crate::rate_control::RateControlConfig;
-use crate::rate_control::api::KeyCause;
+use crate::rate_control::api::{CodingPlace, HoldVerdict, KeyCause, TemporalPattern};
 use crate::rate_control::default_controller::spatial::SpatialUnitDrop;
 use crate::spatial::{
-    EnhancementIntra, InterLayerMode, MAX_SPATIAL_LAYERS, SpatialConfig, SpatialLayerPlan,
-    SpatialStructure, TemporalUnitPlan, spatial_hq_slot, spatial_pool_slots,
+    EnhancementIntra, HiddenUnit, InterLayerMode, MAX_SPATIAL_LAYERS, SpatialConfig,
+    SpatialLayerPlan, SpatialStructure, TemporalUnitPlan, spatial_hq_slot, spatial_pool_slots,
 };
 // `spatial_encode` is loaded by `#[path]` from encoder.rs, so its children are found by path too.
 #[path = "spatial_encode/base_layer.rs"]
@@ -180,6 +182,16 @@ pub(super) struct SpatialSession {
     pub(super) rate_config: Option<RateControlConfig>,
     /// Highest `spatial_id` coded in the most recent temporal unit (`0..num_layers`).
     pub(super) output_spatial_id: u8,
+    /// Highest `spatial_id` of the unit shown last, which frame hold measures
+    /// against: with a frame of delay the anchor's, not the unit's between.
+    pub(super) shown_spatial_id: u8,
+    /// The hidden anchor unit coded last, until what follows it is.
+    pub(super) hidden: Option<HiddenUnit>,
+    /// Places the QP cadence of the layer being coded moved back to the start of its
+    /// mini-GOP's pattern (`Encoder::align_cadence`).
+    pub(super) passed_places: u64,
+    /// The display index of the unit being coded.
+    pub(super) unit_index: u64,
     /// Enhancement step (`0` = `S1`, `1` = `S2`) currently coding a dual-reference
     /// inter frame, if any.
     pub(super) coding_inter_layer_step: Option<usize>,
@@ -332,6 +344,7 @@ fn build_spatial_layer_states<B: CodecBackend>(
                     spatial.layers,
                     spatial.temporal_layers,
                     spatial.inter_layer,
+                    delays_output(&config.params),
                     sid,
                 )
             {
@@ -360,6 +373,7 @@ fn build_spatial_layer_states<B: CodecBackend>(
                 spatial.layers,
                 spatial.temporal_layers,
                 spatial.inter_layer,
+                delays_output(&config.params),
                 sid,
             )
         {
@@ -413,6 +427,11 @@ impl SpatialSession {
             spatial.inter_layer,
             adaptive,
         );
+        let structure = if delays_output(&config.params) {
+            structure.with_delay(fixed_pattern(config), B::REORDERED_LAYERS)
+        } else {
+            structure
+        };
         let (parked, visible_recon, top_state) = build_spatial_layer_states(
             config,
             backend,
@@ -434,6 +453,10 @@ impl SpatialSession {
             up_resamplers,
             rate_config: None,
             output_spatial_id: 0,
+            shown_spatial_id: 0,
+            hidden: None,
+            passed_places: 0,
+            unit_index: 0,
             coding_inter_layer_step: None,
             step_ref_stats: [SpatialReferenceStats::default(); MAX_SPATIAL_LAYERS - 1],
         };
@@ -644,33 +667,40 @@ impl<B: CodecBackend> Encoder<B> {
     /// `full_src`, read in place for the duration of the call: the top
     /// layer analyses and codes it where it lies, and each lower layer
     /// codes its own smaller picture resampled from it.
+    ///
+    /// The frame was captured at `time` and is coded as `turn` says: with a frame of
+    /// delay all its layers take the same place in the mini-GOP.
     pub(super) fn encode_spatial_tu(
         &mut self,
         full_src: RawFrame<'_>,
-        timestamp_us: Option<i64>,
+        time: FrameTime,
+        turn: Turn,
     ) -> EncodedFrame {
         self.downscale_lower_sources(full_src);
 
-        let tu_index = self
-            .spatial
-            .as_ref()
-            .expect("spatial mode")
-            .structure
-            .next_tu_index();
-        // The unit is dated once, coded or not: the key schedule counts it
-        // (`key_clock.rs`), and a due key unit is never held or dropped.
-        let time = self.timeline.next(timestamp_us);
+        let spatial = self.spatial.as_mut().expect("spatial mode");
+        spatial.structure.start_unit(turn.place);
+        let tu_index = spatial.structure.unit_index();
+        spatial.unit_index = tu_index;
+        // A due key unit is never held or dropped; the unit between two anchors is
+        // never one (`Encoder::frame_type`).
         self.frame_time = time;
+        let between = turn.place == CodingPlace::Between;
         // A plugged controller hears of the input before its hold decision.
         self.plugged_advance(time.interval);
-        let scheduled_key = self.spatial_key_due();
-        if self.spatial_hold_due(tu_index, scheduled_key, full_src) {
+        let scheduled_key = !between && self.spatial_key_due();
+        let held = turn.held.unwrap_or_else(|| {
+            self.spatial_hold_verdict(scheduled_key, full_src) == HoldVerdict::Held
+        });
+        if held && !scheduled_key {
             return self.hold_spatial_tu(tu_index, time);
         }
         self.drain_plugged_queue();
         // The rate controller chooses the unit's structure, for every layer,
         // before the unit is planned and analysed.
-        self.plan_spatial_structure(scheduled_key || tu_index == 0);
+        if !turn.planned {
+            self.plan_spatial_structure(scheduled_key || tu_index == 0);
+        }
         let kept_layers = match self.plugged_unit_plan(scheduled_key) {
             SpatialUnitDrop::Unit => return self.drop_spatial_tu(tu_index, time),
             SpatialUnitDrop::KeepLayers(k) => k,
@@ -684,10 +714,13 @@ impl<B: CodecBackend> Encoder<B> {
             KeyCause::Requested
         };
         self.key_schedule_coded(scheduled_key, on_schedule);
-        self.force_keyframe = false;
+        if !between {
+            self.force_keyframe = false;
+        }
         // The unit is kept and coded from its input: it is the picture
-        // shown (exact repeats only, `hold.rs` "Near repeats").
-        if let Some(hold) = self.hold.as_mut() {
+        // shown (exact repeats only, `hold.rs` "Near repeats"), but for the unit
+        // between, which the anchor follows.
+        if let Some(hold) = self.hold.as_mut().filter(|_| !between) {
             hold.shown_coded(&self.dsp, full_src, None);
         }
 
@@ -754,16 +787,23 @@ impl<B: CodecBackend> Encoder<B> {
         output_spatial_id: u8,
         time: FrameTime,
     ) -> EncodedFrame {
-        let layer_lengths: Vec<usize> = layers.iter().map(|l| l.byte_len).collect();
-        let payload_bytes = data.len();
-        self.backend.finish_spatial_tu(&mut data, &layer_lengths);
-        // The container bits charged with the last picture were the
-        // packer's own.
-        debug_assert!(
-            self.plugged_container_bytes()
-                .is_none_or(|bytes| bytes == data.len() - payload_bytes),
-            "the container bits charged differ from the packed unit's"
-        );
+        let place = self
+            .spatial
+            .as_ref()
+            .expect("spatial mode")
+            .structure
+            .place();
+        let between = place == CodingPlace::Between;
+        let mut shows = Vec::new();
+        match place {
+            CodingPlace::InOrder => self.pack_unit(&mut data, &layers),
+            // Its pictures wait for those of the unit between
+            // (`spatial/pair_framing.rs`).
+            CodingPlace::Anchor => {}
+            CodingPlace::Between => {
+                shows = self.take_hidden_unit().append_shows(&mut data);
+            }
+        }
         let tu_refs = union_tu_references(&layers);
         let out_temporal_layer = layers
             .iter()
@@ -778,12 +818,15 @@ impl<B: CodecBackend> Encoder<B> {
             let (budget, level) = self
                 .plugged_unit_hold_reading(output_spatial_id)
                 .unwrap_or((0.0, None));
-            if let Some(hold) = self.hold.as_mut() {
+            if let Some(hold) = self.hold.as_mut().filter(|_| !between) {
                 hold.coded(tu_bits as f64 / budget.max(1.), level);
             }
         }
         let spatial = self.spatial.as_mut().expect("spatial mode");
         spatial.output_spatial_id = output_spatial_id;
+        if !between {
+            spatial.shown_spatial_id = output_spatial_id;
+        }
         EncodedFrame {
             data,
             metadata: FrameMetadata {
@@ -794,8 +837,10 @@ impl<B: CodecBackend> Encoder<B> {
                     FrameType::Inter
                 },
                 temporal_layer: out_temporal_layer,
+                input: time.ordinal,
                 timestamp_us: time.timestamp_us,
                 dropped: false,
+                stands_in: false,
                 held: false,
                 repeat: false,
                 quantizer: out_quantizer,
@@ -804,7 +849,52 @@ impl<B: CodecBackend> Encoder<B> {
                 context_saved: false,
             },
             layers,
+            shows,
         }
+    }
+
+    /// Frame `data`, the pictures of `layers`, as the unit sent.
+    fn pack_unit(&self, data: &mut Vec<u8>, layers: &[LayerFrameMetadata]) {
+        let lengths: Vec<usize> = layers.iter().map(|l| l.byte_len).collect();
+        let payload_bytes = data.len();
+        (B::SPATIAL_FRAMING.finish)(data, &lengths);
+        // The container bits charged with the last picture were the
+        // packer's own.
+        debug_assert!(
+            self.plugged_container_bytes()
+                .is_none_or(|bytes| bytes == data.len() - payload_bytes),
+            "the container bits charged differ from the packed unit's"
+        );
+    }
+
+    /// The anchor unit whose pictures are not shown yet, now due.
+    fn take_hidden_unit(&mut self) -> HiddenUnit {
+        let spatial = self.spatial.as_mut().expect("spatial mode");
+        spatial.hidden.take().expect("an anchor unit waits")
+    }
+
+    /// The picture of `plan`, of `bytes` bytes, was kept: in an anchor unit it waits,
+    /// with the header that shows it where it is hidden.
+    fn note_hidden_layer(&mut self, plan: &SpatialLayerPlan, bytes: usize) {
+        let spatial = self.spatial.as_mut().expect("spatial mode");
+        if spatial.structure.place() != CodingPlace::Anchor {
+            return;
+        }
+        let layer = usize::from(plan.spatial_id);
+        let unit = spatial.hidden.get_or_insert_default();
+        unit.lengths[layer] = Some(bytes);
+        if plan.references.shown_later() {
+            unit.shows[layer] = self.backend.show_hidden_layer();
+        }
+    }
+
+    /// Move the QP cadence of the active layer to the start of the pattern `plan`'s
+    /// picture starts a mini-GOP of, if it does ([`Encoder::align_cadence`]).
+    fn align_layer_cadence(&mut self, started: Option<TemporalPattern>, index: u64) {
+        let spatial = self.spatial.as_ref().expect("spatial mode");
+        let waits = spatial.structure.place() == CodingPlace::Anchor;
+        let passed = self.align_cadence(started, index - u64::from(waits));
+        self.spatial.as_mut().expect("spatial mode").passed_places = passed;
     }
 }
 

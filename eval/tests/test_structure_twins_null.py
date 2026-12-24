@@ -24,12 +24,12 @@ FORCED_POLICY = ["layers.adaptive=1", "rate.structure_model_options=4",
 def null_twins(plan: dict) -> list[tuple[str, list[str], list[str]]]:
     return [(name, params, plan["anchors"][anchor])
             for name, (anchor, params) in plan["twins"].items()
-            if name.startswith("null@") or name[:3] in ("FnF", "TnT")]
+            if name.startswith("null@") or name[:3] in ("AnA", "BnB")]
 
 
 def test_every_null_carries_its_anchors_exact_parameters():
     plans = [structure_twins.labels_plan({"Fd2": ["rate.structure_force=1"]}, [8, 12], 4),
-             structure_twins.switch_plan()]
+             structure_twins.switch_plan(1, 2)]
     nulls = [null for plan in plans for null in null_twins(plan)]
     assert len(nulls) == 2 + 8
     for name, params, anchor in nulls:

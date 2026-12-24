@@ -24,7 +24,7 @@ use crate::intra_edges::IntraPredictor;
 use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Cfl, Mode, ModeContext};
 use crate::motion::MvPrecision;
-use crate::mv_refs::{self, BlockMotion, InterMode, ListConfig, SKIP_MODE};
+use crate::mv_refs::{self, BlockMotion, InterMode, ListConfig, NewVectors, SKIP_MODE};
 use crate::partition::{PartitionReader, SUPERBLOCK};
 use crate::sequence::IntraTools;
 use crate::transform::{Dequantizer, PlaneQindex, QuantDeltas};
@@ -535,6 +535,7 @@ impl TileDecoder<'_> {
                 filter: None,
                 skip_mode: false,
                 reference: 0,
+                compound: false,
                 chroma_mode: chroma,
                 coarse_mv: false,
             },
@@ -587,7 +588,7 @@ impl TileDecoder<'_> {
         let skip_context = self.state.skip_context(x, y, size) + SKIP_MODE_SKIP_CONTEXTS;
         let skip = reader.model(&SKIP[skip_context], |m| &mut m.block_skip[skip_context])? != 0;
         self.read_cdef_index(reader, ((x, y), size), skip)?;
-        let candidates = self.state.motion.skip_candidates(x, y, size)?;
+        let candidates = self.state.motion.pair_candidates(x, y, size)?;
         let index = mv_refs::read_skip_drl(reader, candidates.max_drl_bits)?;
         let pair = candidates.pair(index);
         self.predict(
@@ -601,7 +602,10 @@ impl TileDecoder<'_> {
             (x, y),
             size,
             (skip, SKIP_MODE_FILTER, false),
-            BlockMotion::Compound(pair),
+            BlockMotion::Compound {
+                pair,
+                new: NewVectors::NONE,
+            },
         )
     }
 
@@ -658,11 +662,12 @@ impl TileDecoder<'_> {
                 skip,
                 luma_mode: Mode::Dc,
                 filter: Some(filter),
-                skip_mode: matches!(motion, BlockMotion::Compound(_)),
+                skip_mode: matches!(motion, BlockMotion::Compound { .. }),
                 reference: match motion {
                     BlockMotion::Single { reference, .. } => reference,
-                    BlockMotion::Compound(_) => 0,
+                    BlockMotion::Compound { .. } => 0,
                 },
+                compound: matches!(motion, BlockMotion::Compound { .. }),
                 chroma_mode: Mode::Dc,
                 coarse_mv,
             },
@@ -1148,7 +1153,7 @@ impl Motion {
             Self::Compound(pair) => prediction::predict_compound_into(
                 dsp,
                 SKIP_MODE_FILTER,
-                source,
+                [source; 2],
                 origin,
                 [pair.0, pair.1],
                 subsample,

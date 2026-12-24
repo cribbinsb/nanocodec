@@ -1,0 +1,50 @@
+{
+ "seed": "structure-training-2026-12-23",
+ "available": {
+  "vc1k": 664,
+  "videocall": 470,
+  "drone": 4,
+  "bodycam": 24,
+  "lowlight": 0,
+  "texture": 15,
+  "static": 1867,
+  "crowd": 2,
+  "wider": 501
+ },
+ "left out": {
+  "bodycam: recording in a clip set": 13,
+  "crowd: recording in a clip set": 12,
+  "drone: another cut of a drawn recording": 1,
+  "drone: recording in a clip set": 4,
+  "lowlight: recording in a clip set": 1,
+  "static: another cut of a drawn recording": 47,
+  "static: recording in a clip set": 18,
+  "static: too small, too short or missing": 10,
+  "texture: another cut of a drawn recording": 2,
+  "texture: recording in a clip set": 30,
+  "vc1k: in a clip set": 266,
+  "videocall: recording in a clip set": 60,
+  "wider: another cut of a drawn recording": 43,
+  "wider: recording in a clip set": 18,
+  "wider: under 2 rates within half its source's": 3
+ },
+ "structure_confirm": {
+  "vc1k": 30,
+  "bodycam": 6,
+  "crowd": 2,
+  "drone": 4,
+  "static": 6,
+  "texture": 6,
+  "videocall": 6,
+  "sha256": "1864d8846fa21eda678f46c27a2e7e6ee4c98c6c294174ef7411fc03ae2d9f38"
+ },
+ "structure_train": {
+  "vc1k": 225,
+  "bodycam": 18,
+  "static": 35,
+  "texture": 9,
+  "videocall": 35,
+  "wider": 128,
+  "sha256": "bc0521c1f08285546e733228fede3c57054c14c100c90e145b9ecc4d8601ce5a"
+ }
+}

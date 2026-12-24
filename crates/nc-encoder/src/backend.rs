@@ -29,13 +29,18 @@
 //! mode costs to signal. *How* a vector is signalled (AV1 NEAREST/NEAR/NEW,
 //! HEVC merge/AMVP, H.264 predicted MV) is the backend's business.
 
-use nc_common::{Picture, PlaneIndex, Source, SourceFetch};
+mod skip;
+
+pub use skip::{PairTest, SkipPlanes};
+
+use nc_common::{Picture, Source, SourceFetch};
 
 use crate::source_reach::SourceReach;
 
 use crate::capability::{Support, unreachable_hook};
 
 use crate::config::{ConfigError, EncoderConfig};
+pub use crate::kept_leaf::{KeptInter, KeptLeaf};
 use crate::mv::Mv;
 pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary, TrialSummaries};
 use crate::partition::Block;
@@ -189,47 +194,6 @@ pub enum FinalCandidate {
     Intra,
 }
 
-/// What the kept coding of one leaf made of it
-/// ([`CodecBackend::kept_leaf`]): the facts the codec knows as it codes the
-/// leaf, after any refinement of its own, from which the engine derives
-/// what it needs once ([`KeptLeaf::zero_copy`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct KeptLeaf {
-    /// The inter prediction; `None` for an intra leaf.
-    pub inter: Option<KeptInter>,
-    /// Whether any luma residual was coded.
-    pub luma_residual: bool,
-    /// Whether any chroma residual was coded.
-    pub chroma_residual: bool,
-}
-
-/// The inter prediction of a [`KeptLeaf`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeptInter {
-    /// Whether the leaf is predicted from the primary reference alone, at
-    /// one vector over the whole leaf, as a translation of its samples (not
-    /// a second reference, compound, warped or scaled prediction).
-    pub primary: bool,
-    /// The final vector (after any refinement the codec makes past the
-    /// engine's decision), in the engine's quarter samples, a finer
-    /// component rounded away from zero (a vector off zero is never
-    /// reported as zero); with several vectors, the first.
-    pub mv: Mv,
-}
-
-impl KeptLeaf {
-    /// Whether the leaf's luma is the primary reference's at the zero
-    /// vector, before the loop filters: predicted from it alone at the
-    /// zero vector, no luma residual. The one derivation of "a zero-vector
-    /// copy" the engine's readers take (the static evidence's neighbours,
-    /// the reuse term's clean cells and the label dump).
-    #[must_use]
-    pub fn zero_copy(&self) -> bool {
-        matches!(self.inter, Some(KeptInter { primary: true, mv }) if mv == Mv::ZERO)
-            && !self.luma_residual
-    }
-}
-
 /// Everything the engine decided about one leaf block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockDecision {
@@ -303,26 +267,6 @@ pub enum FilterWork {
     SignalledOnly,
 }
 
-/// The planes [`CodecBackend::predict_at`] predicts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkipPlanes {
-    /// Luma only.
-    Luma,
-    /// Both chroma planes.
-    Chroma,
-}
-
-impl SkipPlanes {
-    /// The planes named.
-    #[must_use]
-    pub fn planes(self) -> &'static [PlaneIndex] {
-        match self {
-            Self::Luma => &[PlaneIndex::Y],
-            Self::Chroma => &[PlaneIndex::U, PlaneIndex::V],
-        }
-    }
-}
-
 /// A codec as seen by the engine.
 pub trait CodecBackend {
     /// The backend's own tunable parameters (declared with
@@ -369,6 +313,40 @@ pub trait CodecBackend {
     /// beside their references ([`crate::ContextLink`], `context_chain.rs`);
     /// required. `layers.context_chain` is refused without it.
     const CONTEXT_CHAIN: Support;
+
+    /// Whether a frame may predict from one shown after it, coded before it
+    /// (`FrameReferences::reordered`, `delay.rs`), and the stream signals the
+    /// delay; required. `structure.delay_frames` is refused without it.
+    const OUTPUT_DELAY: Support;
+
+    /// Whether the pictures of a B pattern may have temporal ids of their own.
+    /// Without it they all have the base layer's, and `structure.pattern` refuses
+    /// a B pattern in a stream of more layers; required, and false in a backend
+    /// without [`Self::OUTPUT_DELAY`].
+    const REORDERED_LAYERS: bool;
+
+    /// The picture between two anchors, due next, is dropped: the bytes the
+    /// stream needs in its place, after the anchor's (VP9 and AV1: what shows the hidden
+    /// anchor; AV2: a picture that repeats it, which it is shown behind). None in a
+    /// codec whose anchor needs nothing after it. No state later pictures are coded
+    /// from may change. Only called with [`Self::OUTPUT_DELAY`].
+    fn drop_between(&mut self) -> Vec<u8> {
+        unreachable_hook("drop_between", Self::OUTPUT_DELAY)
+    }
+
+    /// Whether those bytes decode as the anchor, shown now and again in its own
+    /// turn (AV2); required, and false where they show it once or there are none.
+    const STAND_IN_REPEATS_ANCHOR: bool;
+
+    /// How a hidden anchor, its bytes followed by those of the picture between, is
+    /// divided into units that show one picture each (AV1 temporal units, VP9
+    /// superframes; [`crate::SentUnits`]); `None` where every coded picture is a
+    /// unit of its own.
+    const SPLIT_PAIR: Option<crate::PairSplitter>;
+
+    /// Whether a block of the picture between two anchors can be coded as a
+    /// skip averaging both before any decision ([`Self::code_pair_skip`]).
+    const PAIR_SKIP: Support;
 
     /// Farthest back, in frames, the second reference may lie: what the
     /// backend's reference syntax can name. [`POC_SECOND_REFERENCE_REACH`] suits picture-order
@@ -553,7 +531,8 @@ pub trait CodecBackend {
     /// their motion in a few bits): each as its first vector, into the
     /// primary reference, and its second half, a
     /// [`ReferenceChoice::PrimaryPair`] or [`ReferenceChoice::Compound`].
-    /// Only called when [`CodecBackend::supports_primary_pair`] is true.
+    /// Only called when [`CodecBackend::supports_primary_pair`] is true, or in
+    /// a picture between its two references ([`CodecBackend::OUTPUT_DELAY`]).
     fn pair_merge_candidates(&mut self, block: &Block, out: &mut Vec<(Mv, ReferenceChoice)>) {
         let _ = (block, out);
         unreachable_hook("pair_merge_candidates", Self::PRIMARY_PAIR)
@@ -808,15 +787,19 @@ pub trait CodecBackend {
         let _ = (spatial_id, recon, size, refresh, refresh_all);
     }
 
-    /// Finalize a multi-layer spatial temporal unit's coded bytes (`data`, the
-    /// layers' pictures of `layer_lengths` bytes each) once all scheduled
-    /// layers of the temporal unit have been encoded (VP9: the Annex B
-    /// superframe index).
-    fn finish_spatial_tu(&mut self, data: &mut Vec<u8>, layer_lengths: &[usize]) {
-        let _ = (data, layer_lengths);
+    /// How a unit of a spatial stream is framed once its layers' pictures are
+    /// coded (VP9: the Annex B superframe index); [`crate::SpatialFraming::NONE`] too
+    /// for a codec without spatial layers.
+    const SPATIAL_FRAMING: crate::SpatialFraming;
+
+    /// The layer picture just kept is hidden (`FrameReferences::shown_later`): the
+    /// header that shows it later. Only called with [`Self::OUTPUT_DELAY`] in a
+    /// spatial stream.
+    fn show_hidden_layer(&mut self) -> Vec<u8> {
+        unreachable_hook("show_hidden_layer", Self::OUTPUT_DELAY)
     }
 
-    /// The bytes [`Self::finish_spatial_tu`] adds to a temporal unit of
+    /// The bytes [`Self::SPATIAL_FRAMING`] adds to a temporal unit of
     /// pictures of `layer_lengths` bytes whose last picture ends in
     /// `last_byte` (`None`: an ending not yet known, counted at the most it
     /// can add), exactly: what the unit's transmitted size adds to its
@@ -870,6 +853,20 @@ pub trait CodecBackend {
         prediction: &[u8],
         stats: nc_dsp::Variance,
     );
+
+    /// [`Self::cache_exact_luma`] for `block` averaged at `first_mv` and
+    /// `second`, the pair about to be coded. Only called in a picture between
+    /// its two references ([`CodecBackend::OUTPUT_DELAY`]).
+    fn cache_pair_luma(
+        &mut self,
+        block: &Block,
+        first_mv: Mv,
+        second: ReferenceChoice,
+        prediction: &[u8],
+    ) {
+        let _ = (block, first_mv, second, prediction);
+        unreachable_hook("cache_pair_luma", Self::OUTPUT_DELAY)
+    }
 
     /// Whether final coding uses full-resolution luma statistics from the
     /// partition planner for a matching whole-pel primary prediction.
@@ -1208,6 +1205,21 @@ pub trait CodecBackend {
     /// (H.264 `P_Skip` carries no vector, so only its predicted one): the
     /// block is then decided as usual.
     fn arm_skip(&mut self, block: &Block, mv: Mv) -> bool;
+
+    /// Code `block`, in a picture between its two `references` (before,
+    /// after), as the codec's skip that averages both, if `accepts` passes its
+    /// prediction ([`PairTest`]), and return its vectors. `None`: not coded.
+    /// Only called with [`Self::PAIR_SKIP`].
+    fn code_pair_skip(
+        &mut self,
+        block: &Block,
+        references: [&Picture; 2],
+        recon: &mut Picture,
+        accepts: &mut PairTest<'_>,
+    ) -> Option<[Mv; 2]> {
+        let _ = (block, references, recon, accepts);
+        unreachable_hook("code_pair_skip", Self::PAIR_SKIP)
+    }
 
     /// What the [`CodecBackend::encode_block`] just made of leaf `block`
     /// coded ([`KeptLeaf`]): its final prediction and whether it coded a

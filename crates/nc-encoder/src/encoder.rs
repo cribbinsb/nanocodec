@@ -25,7 +25,7 @@
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_analysis::{Analyzer, MotionAnalysis};
-use nc_common::{Picture, PlaneView, PlaneViewMut, RawFrame, Source, SourceFetch};
+use nc_common::{FrameSource, Picture, PlaneView, PlaneViewMut, RawFrame, Source, SourceFetch};
 use nc_dsp::Dsp;
 
 use crate::aq::BlockAq;
@@ -58,7 +58,7 @@ use crate::qp_cadence::{LayerLadder, QpCadence};
 use crate::random_decisions::RandomDecisions;
 use crate::rate_control::api::RealisedLeaf;
 use crate::rate_control::block_terms::reuse::ReuseRefine;
-use crate::rate_control::{ForcedQuantizer, RateMisprediction};
+use crate::rate_control::{ForcedQuantizer, RateMisprediction, ReorderedOffsets};
 use crate::references::ReferencePool;
 use crate::refresh::{RefreshSweep, RefreshWindow};
 use crate::resolution::ResolutionPolicy;
@@ -79,6 +79,7 @@ mod construct;
 mod controls;
 #[path = "decision_replay.rs"]
 mod decision_replay;
+mod delay_queue;
 #[path = "engine_trial.rs"]
 mod engine_trial;
 mod frame_end;
@@ -87,6 +88,7 @@ mod frame_tools;
 mod held_frames;
 mod inter_leaf;
 mod label_coding;
+mod pair_skip;
 mod picture_coding;
 mod plugged_blocks;
 mod plugged_config;
@@ -114,6 +116,7 @@ mod staging;
 mod static_skip;
 mod static_trial;
 mod unseen;
+use delay_queue::Turn;
 use frame_end::coded_frame;
 use picture_coding::frame_inputs;
 /// The partition planner seeds its searches the way coding does.
@@ -138,9 +141,13 @@ const CHROMA_SUBSAMPLING: usize = 2;
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameMetadata {
-    /// Index in coding (= display) order among coded frames: a frame
+    /// Index in display order (coding order too, but for the B patterns
+    /// of [`Encoder::encode_delayed`]) among coded frames: a frame
     /// dropped from a flat chain does not take an index.
     pub index: u64,
+    /// The input it codes, drops or holds: its place, from 0, among every
+    /// input given.
+    pub input: u64,
     /// Frame type.
     pub frame_type: FrameType,
     /// Temporal layer (0 = base). Frames of the top layer of a layered
@@ -153,6 +160,11 @@ pub struct FrameMetadata {
     /// ([`RateControlConfig::frame_drop`]): `data` is empty and nothing
     /// must be sent; the decoder keeps showing the previous frame.
     pub dropped: bool,
+    /// Rate control dropped the input, but `data` must be sent: it codes nothing
+    /// of this input and shows the picture coded before it, of the input after this
+    /// one ([`CodecBackend::drop_between`]; AV2's shows that picture twice).
+    /// `dropped` is false, so that it always says whether there is anything to send.
+    pub stands_in: bool,
     /// The frame would not change the picture and was held (`hold.rs`):
     /// `data` is empty, nothing must be sent, and the decoder keeps showing
     /// the previous frame. It takes no place in the stream: `index` is the
@@ -185,6 +197,15 @@ pub struct FrameMetadata {
     pub rate_misprediction: Option<RateMisprediction>,
 }
 
+impl FrameMetadata {
+    /// Whether the input was coded as a picture of its own: not held, dropped or
+    /// stood in for. What to send is `EncodedFrame::data`, empty or not.
+    #[must_use]
+    pub const fn codes_picture(&self) -> bool {
+        !(self.held || self.dropped || self.stands_in)
+    }
+}
+
 /// One coded frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedFrame {
@@ -195,6 +216,10 @@ pub struct EncodedFrame {
     /// Per-spatial-layer picture metadata when `spatial.layers > 1` (empty for
     /// single-layer streams, held frames, and dropped temporal units).
     pub layers: Vec<LayerFrameMetadata>,
+    /// In a spatial stream with a frame of delay, the headers that show the hidden
+    /// anchor's layers, after the pictures of the unit between
+    /// ([`crate::SentUnits`] puts them in their places).
+    pub shows: Vec<crate::spatial::LayerShow>,
 }
 
 /// Engine state that belongs to one coded layer: its picture size, buffers,
@@ -368,6 +393,8 @@ pub struct Encoder<B: CodecBackend> {
     quality_ceiling_step: f64,
     /// `rate.cadence_fixed_qp`: the cadence also applies without rate control.
     cadence_fixed_qp: bool,
+    /// What a B pattern's pictures are coded coarser by without rate control.
+    reordered_offsets: ReorderedOffsets,
     /// The second source frame, handed over before the first is coded
     /// ([`Encoder::look_ahead`]) and consumed by the first frame, unless
     /// `rate.startup_lookahead` turns the lookahead off.
@@ -377,6 +404,9 @@ pub struct Encoder<B: CodecBackend> {
     /// `rate.fixed_qp_key_ln_interval`: QP units finer a fixed-QP key is
     /// planned per unit of the key interval feature (`key_interval.rs`).
     fixed_qp_key_per_ln: f64,
+    /// The input waiting to be coded out of order
+    /// (`structure.delay_frames`); inert in every other stream.
+    delay: delay_queue::DelayQueue,
     /// The frame being coded, when it is on the reuse term's chain
     /// ([`on_reuse_chain`]): the term sees only those frames.
     reuse_frame: Option<u64>,
@@ -541,6 +571,7 @@ struct FrameStart {
     time: FrameTime,
     /// Frame hold found the frame unchanged: it may be coded as a repeat.
     held: bool,
+    turn: Turn,
 }
 
 /// The structure planned before analysis (`frame_schedule.rs`): what the
@@ -561,6 +592,9 @@ struct FrameSchedule {
     /// Frames to the next scheduled key once the frame is coded
     /// (`Encoder::key_horizon`).
     key_horizon: Option<u64>,
+    /// Places the QP cadence's count moved back before the frame
+    /// (`Encoder::align_cadence`).
+    passed_places: u64,
 }
 
 /// The frame's structure decisions once analysed (`frame_schedule.rs`).
@@ -601,18 +635,32 @@ struct FrameLight {
 impl<B: CodecBackend> Encoder<B> {
     /// Encode the caller's stream-size frame `given`, read in place and
     /// captured at `timestamp_us` if known.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the frame's stages in order, each one call; the early exits restore the buffers they hold"
-    )]
     fn encode_frame(&mut self, given: RawFrame<'_>, timestamp_us: Option<i64>) -> EncodedFrame {
+        let time = self.date_input(timestamp_us);
+        self.encode_timed(given, time, Turn::IN_ORDER)
+    }
+
+    /// Encode `given`, captured at `time`, as `turn` says.
+    fn encode_timed(&mut self, given: RawFrame<'_>, time: FrameTime, turn: Turn) -> EncodedFrame {
         if self.spatial.is_some() {
-            return self.encode_spatial_tu(given, timestamp_us);
+            return self.encode_spatial_tu(given, time, turn);
         }
-        // Input and staging: the caller's frame is read in place, in
-        // whichever form it came; only a frame coded smaller than the stream
-        // is resampled, from where it lies, into the layer's own picture
-        // first. Frame hold decides from the frame's pre-analysis.
+        let coded = self.on_input(given, |encoder, source| {
+            encoder.encode_input(given, source, time, turn)
+        });
+        self.adapt_coded_resolution(&coded.metadata);
+        coded
+    }
+
+    /// Run `read` on the caller's frame `given`, begun as the next input. It
+    /// is read in place, in whichever form it came; only a frame coded
+    /// smaller than the stream is resampled, from where it lies, into the
+    /// layer's own picture first.
+    fn on_input<T>(
+        &mut self,
+        given: RawFrame<'_>,
+        read: impl FnOnce(&mut Self, &mut FrameSource<'_>) -> T,
+    ) -> T {
         if self.scaler.is_some() {
             self.scale_source(given);
         }
@@ -633,14 +681,27 @@ impl<B: CodecBackend> Encoder<B> {
             };
         let coded_size = (self.layer.coded_width, self.layer.coded_height);
         let edges = source_padding(&self.backend, coded_size);
-        let mut frame_source = buffers.frame(frame, edges, &deinterleave);
-        let start = match self.begin_frame(&mut frame_source, timestamp_us) {
+        let result = read(self, &mut buffers.frame(frame, edges, &deinterleave));
+        self.source_buffers = buffers;
+        self.layer.input = own_input;
+        result
+    }
+
+    /// Encode the begun input `frame_source`, the caller's `given` at the
+    /// coded size.
+    fn encode_input(
+        &mut self,
+        given: RawFrame<'_>,
+        frame_source: &mut FrameSource<'_>,
+        time: FrameTime,
+        turn: Turn,
+    ) -> EncodedFrame {
+        let frame = frame_source.frame();
+        let coded_size = (self.layer.coded_width, self.layer.coded_height);
+        // Staging: frame hold decides from the frame's pre-analysis.
+        let start = match self.begin_frame(frame_source, time, turn) {
             Ok(start) => start,
-            Err(not_coded) => {
-                self.source_buffers = buffers;
-                self.layer.input = own_input;
-                return *not_coded;
-            }
+            Err(not_coded) => return *not_coded,
         };
         // Frame decisions on structure, around the frame-level pre-pass. The
         // analyzer is moved out of `self` for the frame so its results can be
@@ -670,8 +731,7 @@ impl<B: CodecBackend> Encoder<B> {
             if let Some(a) = analyzer.as_mut().filter(|_| !schedule.repeat) {
                 a.undo_analysis();
             }
-            (self.source_buffers, self.layer.analyzer) = (buffers, analyzer);
-            self.layer.input = own_input;
+            self.layer.analyzer = analyzer;
             return dropped;
         }
         let decision = self.decide_structure(&start, &schedule, own_analyzer);
@@ -721,13 +781,13 @@ impl<B: CodecBackend> Encoder<B> {
             (&given.luma(), &mut coded_source, &*recon),
         );
         let repeat = self.repeating;
-        // A frame coded from its own input is the picture shown.
-        if let Some(hold) = self.hold.as_mut().filter(|_| !repeat) {
+        // A frame coded from its own input is the picture shown; the one
+        // between two anchors is not, the anchor after it is.
+        let shown = !repeat && !decision.references.secondary_follows();
+        if let Some(hold) = self.hold.as_mut().filter(|_| shown) {
             hold.shown_coded(&self.dsp, frame, Some(&*recon));
         }
-        self.source_buffers = buffers;
         self.layer.analyzer = analyzer;
-        self.layer.input = own_input;
         self.update_references(pool, padding, &decision);
         let misprediction = self.last_misprediction();
         coded_frame(

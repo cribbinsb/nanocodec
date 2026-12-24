@@ -137,6 +137,16 @@ impl<B: CodecBackend> Encoder<B> {
             analysis,
             refresh,
         );
+        if let Some((following, _)) = secondary.filter(|&(_, ratio)| ratio < 0.0) {
+            return self.with_merged_pair(
+                node,
+                source,
+                (reference, following),
+                best,
+                analysis.0,
+                refresh,
+            );
+        }
         self.with_primary_pair(
             node,
             source,
@@ -145,6 +155,48 @@ impl<B: CodecBackend> Encoder<B> {
             analysis,
             refresh,
         )
+    }
+
+    /// `best`, or the cheapest merged average of the preceding `reference` and
+    /// the `following` one, in a picture between the two: its neighbours'
+    /// and the collocated motion crossing it cost a few bits, so the
+    /// candidates are priced as they are (`choose_pair_merge`).
+    fn with_merged_pair(
+        &mut self,
+        node: &Block,
+        source: &Source<'_>,
+        (reference, following): (&Picture, &Picture),
+        best: (Choice, ReferenceChoice),
+        moments: Option<&PreAnalysis>,
+        refresh: Option<&RefreshWindow>,
+    ) -> (Choice, ReferenceChoice) {
+        let (choice, _) = best;
+        // An unranked cached planner choice has no cost to beat.
+        if choice.cost <= 0.0 {
+            return best;
+        }
+        let merged = choose_pair_merge(
+            &self.dsp,
+            &mut self.backend,
+            node,
+            source,
+            (reference, Some(following)),
+            choice.mode.prediction(),
+            &mut self.decision_scratch,
+            (&self.frame_decision_params, moments),
+            refresh,
+        );
+        let Some(pair) = merged.filter(|pair| pair.choice.cost < choice.cost) else {
+            // The candidates select no reference: `best`'s stays selected.
+            return best;
+        };
+        // The ranking averaged the pair's exact samples: coded from them.
+        if let PredictionMode::Inter(first_mv) = pair.choice.mode.prediction() {
+            let luma = self.decision_scratch.pair_luma(node);
+            self.backend
+                .cache_pair_luma(node, first_mv, pair.second, luma);
+        }
+        (pair.choice, pair.second)
     }
 
     /// `best`, or low-delay bi-prediction from the primary reference at
@@ -199,11 +251,12 @@ impl<B: CodecBackend> Encoder<B> {
             node,
             source,
             (reference, secondary),
-            first_mv,
+            PredictionMode::Inter(first_mv),
             &mut self.decision_scratch,
             (&self.frame_decision_params, analysis.0),
             refresh,
-        );
+        )
+        .map(|pair| (pair.choice, pair.second, pair.blurred));
         let Some((pair, second, blurred)) = [searched, merged]
             .into_iter()
             .flatten()

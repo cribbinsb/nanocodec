@@ -17,7 +17,7 @@
 
 use crate::rate_control::api::{FrameKind, FrameParams, KeptErrors, KeptStats, PictureCells};
 use crate::rate_control::block_terms::reuse::{
-    BlockRecord, CellErrors, CodedFrame, ReuseFrame, ReuseRefine, SceneChange,
+    BlockRecord, CellErrors, CodedFrame, ReuseFrame, ReuseRefine, SceneChange, on_reuse_chain,
 };
 use crate::still_plan::StillPlan;
 
@@ -116,10 +116,10 @@ impl DefaultReuse {
         self.term.prices_at_level()
     }
 
-    /// Whether `frame` is on the reuse chain (a key or a base-layer
-    /// picture).
+    /// Whether `frame` is on the reuse chain ([`on_reuse_chain`]).
     pub(crate) fn on_chain(frame: &FrameParams<'_>) -> bool {
-        frame.kind == FrameKind::Key || frame.temporal == 0
+        let layer = frame.reordered.map_or(frame.temporal, |p| p.layer);
+        on_reuse_chain(frame.kind == FrameKind::Key, layer, frame.referenced)
     }
 
     /// Whether `frame` (on the chain) has the facts the term plans from.

@@ -347,13 +347,25 @@ fn read_uniform(reader: &mut Reader<'_>, count: u32) -> Result<u32> {
     }
 }
 
-/// Encode one signed vector difference (eighths) at `precision`. Signs
-/// follow both magnitudes, row first. Zero is representable; the caller
+/// Encode one signed vector difference (eighths) at `precision`. Zero is representable; the caller
 /// must enforce any mode-specific nonzero or reference-vector restrictions.
 /// # Errors
 /// Rejects components off the precision's grid and magnitudes above
 /// [`MAX_COMPONENT`] before writing.
 pub fn write_mv(writer: &mut Writer, row: i32, col: i32, precision: MvPrecision) -> Result<()> {
+    write_magnitude(writer, (row, col), precision)?;
+    write_signs(writer, (row, col))
+}
+
+/// The two parts of [`write_mv`]: a compound block codes both vectors'
+/// magnitudes before the signs of either. This is the magnitude.
+/// # Errors
+/// As [`write_mv`].
+pub(crate) fn write_magnitude(
+    writer: &mut Writer,
+    (row, col): (i32, i32),
+    precision: MvPrecision,
+) -> Result<()> {
     if [row, col]
         .iter()
         .any(|&v| !(-MAX_COMPONENT..=MAX_COMPONENT).contains(&v))
@@ -415,6 +427,14 @@ pub fn write_mv(writer: &mut Writer, row: i32, col: i32, precision: MvPrecision)
             )?;
         }
     }
+    Ok(())
+}
+
+/// The signs of a difference's nonzero components, row first
+/// ([`write_magnitude`]).
+/// # Errors
+/// Propagates entropy errors.
+pub(crate) fn write_signs(writer: &mut Writer, (row, col): (i32, i32)) -> Result<()> {
     for component in [row, col] {
         if component != 0 {
             writer.literal(u32::from(component < 0), 1)?;

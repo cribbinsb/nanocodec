@@ -19,10 +19,10 @@ use core::arch::aarch64::{
     vaddlvq_u16, vaddq_s16, vaddq_u16, vaddv_u16, vaddvq_u16, vaddvq_u32, vaddw_u8, vand_u16,
     vbslq_u32, vcle_u16, vcltq_u16, vcombine_s16, vcreate_u8, vcreate_u16, vdup_n_u16, vdupq_n_u8,
     vdupq_n_u16, vdupq_n_u32, vextq_u32, vget_low_s16, vget_low_u16, vgetq_lane_u32, vld1_u8,
-    vld1q_u8, vld1q_u16, vld1q_u32, vmaxv_u16, vminq_u16, vmovl_high_s16, vmovl_s16, vpadalq_u8,
-    vpadalq_u16, vpaddlq_u16, vpaddq_u16, vpmaxq_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16,
-    vreinterpretq_u16_u32, vreinterpretq_u32_s32, vreinterpretq_u32_u16, vst1_u16, vst1q_u16,
-    vst1q_u32, vsubl_u8, vsubq_s16, vuzp1q_s16, vuzp2q_s16, vzip1q_u32,
+    vld1q_u8, vld1q_u16, vld1q_u32, vmaxv_u16, vmaxvq_u16, vminq_u16, vmovl_high_s16, vmovl_s16,
+    vpadalq_u8, vpadalq_u16, vpaddlq_u16, vpaddq_u16, vpmaxq_u16, vreinterpretq_s16_u16,
+    vreinterpretq_u16_s16, vreinterpretq_u16_u32, vreinterpretq_u32_s32, vreinterpretq_u32_u16,
+    vst1_u16, vst1q_u16, vst1q_u32, vsubl_u8, vsubq_s16, vuzp1q_s16, vuzp2q_s16, vzip1q_u32,
 };
 
 use super::{
@@ -56,6 +56,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         sad_quad_max_8x8_row: [sad_quad_max_8x8_row::<false>, sad_quad_max_8x8_row::<true>],
         sad_4x4_macroblock,
         macroblock_sad: Some(macroblock_sad),
+        macroblock_within: Some((luma_within, chroma_skip)),
         sad_scan_16x16_even_rows,
         sad_scan_bounded: None,
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
@@ -1046,6 +1047,13 @@ unsafe fn macroblock_sad(
         luma_quadrants,
         chroma,
     }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn luma_within(luma: BlockPair<'_>, limit: u32) -> bool {
+    // SAFETY: Dsp validated the 16x16 pair.
+    let [top, bottom] = unsafe { luma_sad_lanes(luma) };
+    u32::from(vmaxvq_u16(vmaxq_u16(top, bottom))) <= limit
 }
 
 /// Complete one plane before allocating registers for the other plane.

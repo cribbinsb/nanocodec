@@ -483,6 +483,14 @@ pub struct MacroblockSad {
 pub(crate) type MacroblockSadFn =
     unsafe fn(luma: BlockPair<'_>, chroma: [BlockPair<'_>; 2], limits: [u32; 3]) -> MacroblockSad;
 
+/// Whether every 4x4 SAD of a 16x16 luma pair is within a limit.
+pub(crate) type LumaWithinFn = unsafe fn(luma: BlockPair<'_>, limit: u32) -> bool;
+
+/// Whether every 4x4 SAD of an 8x8 pair is within the first limit and their
+/// sum within the second.
+pub(crate) type ChromaWithinFn =
+    unsafe fn(chroma: BlockPair<'_>, ac_limit: u32, dc_limit: u32) -> bool;
+
 /// Scalar reduction over the exact grid, also used by tiers without a fused reduction.
 pub(crate) fn summarize_macroblock(
     (luma, chroma): ([[u16; 4]; 4], [[u16; 4]; 2]),
@@ -523,6 +531,9 @@ pub(crate) struct PixelFns {
     pub sad_quads_16x16: SadQuadsFn,
     pub sad_4x4_macroblock: SadMacroblockFn,
     pub macroblock_sad: Option<MacroblockSadFn>,
+    /// The two halves of `macroblock_sad`, for a caller that predicts chroma
+    /// only where luma passes.
+    pub macroblock_within: Option<(LumaWithinFn, ChromaWithinFn)>,
     pub satd_4x4: SatdFn,
     pub satd_8x8: SatdFn,
     pub satd_8x8_quads: Option<SatdQuadsFn>,

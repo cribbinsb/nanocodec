@@ -26,7 +26,10 @@ use nc_encoder::{
     EncoderConfig, FilterEffort, FlatGate, FramePlan, FrameReferences, IntraModeSet, Mv,
 };
 use std::rc::Rc;
+mod bidirectional;
 mod codec_backend;
+mod coder_options;
+mod stand_in;
 
 nc_encoder::param_group! {
     struct ToolParams ("av2") {
@@ -271,11 +274,12 @@ pub struct Av2Backend {
     /// `quant.rd_trim`: the shared rate-aware trimming, in place of
     /// `av2.coeff_trim`'s trailing rule alone, while the trellis is off.
     rd_trim: Option<nc_encoder::RateTrim>,
-    order_hint: u16,
-    /// The last committed frame's display order hint (AVM
-    /// `display_order_hint`: the order hint unwrapped, 0 at the key frame),
-    /// and each slot's picture's, for the distances of a second reference.
-    display_order: u32,
+    /// The place in display order, counted from the last key frame, of the
+    /// next frame coded in order: past every committed one.
+    next_display_order: u32,
+    /// Each slot's picture's display order hint (AVM `display_order_hint`:
+    /// the order hint unwrapped, 0 at the key frame), for the distances of a
+    /// second reference.
     slot_display_orders: [u32; REFERENCE_SLOTS as usize],
     /// The AV2 slots of the engine's slots in a stream with a second
     /// reference ([`PhysicalSlots`]); `None` otherwise (the engine's slots
@@ -376,9 +380,15 @@ pub struct Av2Backend {
 fn layering(config: &EncoderConfig) -> Layering {
     Layering {
         temporal_layers: config.temporal_layers,
-        explicit_references: config.temporal_layers > 1
-            || nc_encoder::uses_long_term_slot(&config.params),
+        explicit_references: config.temporal_layers > 1 || maps_slots(config),
     }
+}
+
+/// Whether the stream keeps the engine's slots in AV2 slots of its choice
+/// ([`PhysicalSlots`]): with a long-term slot, and with a frame of delay,
+/// whose two slots both hold the key picture after a key.
+fn maps_slots(config: &EncoderConfig) -> bool {
+    nc_encoder::uses_long_term_slot(&config.params) || nc_encoder::delays_output(&config.params)
 }
 
 impl Av2Backend {
@@ -411,17 +421,24 @@ impl Av2Backend {
             .is_some_and(|search| search.whole_sample)
     }
 
-    /// Whether this frame enables skip mode (`av2.skip_mode`): inter frames
-    /// with one fixed filter (the subset does not track skip-mode blocks'
-    /// switchable filter contexts), lossy.
+    /// Whether this frame enables skip mode, lossy inter frames only: a
+    /// picture between two always, another with `av2.skip_mode` and one
+    /// fixed filter (the subset decoder does not track skip-mode blocks'
+    /// switchable filter contexts).
     fn skip_mode_enabled(&self) -> bool {
-        // With a second reference skip mode would pair the two references
-        // (AVM `av2_setup_skip_mode_allowed`), outside the subset.
-        self.params.skip_mode >= 0.5
-            && !self.key
-            && self.references.secondary.is_none()
-            && self.qindex != 0
-            && matches!(self.frame_filter, FrameFilter::Fixed(_))
+        if self.key || self.qindex == 0 {
+            return false;
+        }
+        // Beside a second reference skip mode averages the two references, as
+        // the engine's pairs do, but only where their distances differ by at
+        // most one: else it averages the first with itself (AV2 §5.18.8.2).
+        if self.references.secondary.is_some() {
+            let even = self
+                .reference_distances()
+                .is_some_and(|d| d[0].abs().abs_diff(d[1].abs()) <= SKIP_MODE_DISTANCE_GAP);
+            return self.averages_references() && even;
+        }
+        self.params.skip_mode >= 0.5 && matches!(self.frame_filter, FrameFilter::Fixed(_))
     }
 
     /// DRL entries offered as ranked candidates (`av2.drl_ranked_entries`).
@@ -461,19 +478,31 @@ impl Av2Backend {
         if let Some(distances) = self.reference_distances().filter(|_| !self.key) {
             coder
                 .set_reference_distances(&distances)
-                .expect("past references at distinct, positive distances");
+                .expect("references other than the picture itself");
         }
         self.coder = Some(coder);
     }
 
-    /// The CDFs the current frame starts from: its reference slot's, for an
-    /// inter frame with `av2.cross_frame_cdf`; `None` for the defaults.
+    /// The CDFs the current frame starts from: its [`Self::context_rank`]
+    /// reference's, for an inter frame with `av2.cross_frame_cdf`; `None` for
+    /// the defaults.
     fn inherited_context(&self) -> Option<&TileCdfs> {
         if self.key || !self.cross_frame_cdf() {
             return None;
         }
-        let (reference, _) = self.slot_signalling();
-        self.slot_contexts[usize::from(reference.unwrap_or(0))].as_deref()
+        let slot = match self.context_rank() {
+            0 => self.slot_signalling().0.unwrap_or(0),
+            _ => self.second_slot()?,
+        };
+        self.slot_contexts[usize::from(slot)].as_deref()
+    }
+
+    /// The rank of the reference whose CDFs an inter frame loads
+    /// (`primary_ref_frame`): the first's, but the following anchor's for a
+    /// picture between two. That anchor started from the preceding one's
+    /// CDFs and adapted them to the scene as it is now.
+    fn context_rank(&self) -> u8 {
+        u8::from(self.references.secondary_follows())
     }
 
     /// The current inter frame's signalled reference slot (`None`:
@@ -509,30 +538,63 @@ impl Av2Backend {
             .map(|link| self.av2_slot(link.slot))
     }
 
-    /// The current frame's display order hint: 0 for a key frame, else one
-    /// past the last committed frame's (a recoded frame keeps its own).
+    /// The current frame's display order hint: 0 for a key frame, else its
+    /// place among the frames coded since. A frame shown after the one coded
+    /// next takes that one's place and leaves it its own, so the frames'
+    /// hints have no gap and a decoder outputs the later one right after the
+    /// earlier (AV2 §7.21.3).
     fn current_display_order(&self) -> u32 {
-        if self.key { 0 } else { self.display_order + 1 }
+        if self.key {
+            0
+        } else if self.references.shown_later() {
+            self.next_display_order + 1
+        } else if self.references.secondary_follows() {
+            self.place_between()
+        } else {
+            self.next_display_order
+        }
     }
 
-    /// Both reference ranks' distances from the current picture in frames
-    /// (AVM `ref_frame_relative_dist`, from display order hints and clamped
-    /// as AVM's `get_relative_dist` clamps them), when the frame has a
-    /// second reference.
+    /// The display order hint of the picture between, once its following anchor
+    /// is coded.
+    fn place_between(&self) -> u32 {
+        self.next_display_order - PLACES_AFTER_BETWEEN
+    }
+
+    /// The order hint of display place `place` as coded.
+    fn order_hint_at(&self, place: u32) -> u16 {
+        let mask = (1_u32 << self.sequence.order_hint_bits) - 1;
+        (place & mask) as u16
+    }
+
+    /// Both reference ranks' distances from the current picture in frames,
+    /// negative for a reference shown after it (AVM
+    /// `ref_frame_relative_dist`, from display order hints and clamped as
+    /// AVM's `get_relative_dist` clamps them), when the frame has a second
+    /// reference.
     fn reference_distances(&self) -> Option<[i32; 2]> {
         let second = self.second_slot()?;
         let first = self.av2_slot(self.references.reference.slot);
         let current = self.current_display_order();
         let distance = |slot: u8| {
-            let frames = current - self.slot_display_orders[usize::from(slot)];
-            i32::try_from(frames.min(MAX_RELATIVE_DISTANCE)).expect("clamped")
+            let frames =
+                i64::from(current) - i64::from(self.slot_display_orders[usize::from(slot)]);
+            frames.clamp(-MAX_RELATIVE_DISTANCE, MAX_RELATIVE_DISTANCE) as i32
         };
         Some([distance(first), distance(second)])
     }
 }
 
+/// How far the next frame coded in order is from a picture between two: that
+/// picture and the following anchor, coded before it.
+const PLACES_AFTER_BETWEEN: u32 = 2;
+
+/// The most by which the distances of skip mode's two references may differ
+/// (AV2 §5.18.8.2 `skip_mode_params`).
+const SKIP_MODE_DISTANCE_GAP: u32 = 1;
+
 /// AVM `RELATIVE_DIST_BITS` 8: reference distances are clamped to 127.
-const MAX_RELATIVE_DISTANCE: u32 = 127;
+const MAX_RELATIVE_DISTANCE: i64 = 127;
 
 /// The `av2.*` settings re-read per frame (`set_frame_params`; the block
 /// coder, filters and quantizer offsets are built from them when a frame

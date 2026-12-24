@@ -36,8 +36,13 @@ equal the stream's own, bit for bit (ffmpeg's decoders, `-f framemd5`):
 GStreamer has no AV1 or VVC payloader in 1.28's good/bad plugin sets, so
 those two codecs are checked against Pion only. Light: under a minute.
 
+With --delay the streams have a frame of delay (`structure.delay_frames`): H.264,
+HEVC and VVC units travel in decoding order with timestamps that step back,
+AV1 and VP9 units may carry a hidden picture. The spatial layers are then left out
+(not coded with delay), and a lost packet may take the two pictures of its pair.
+
 usage: interop.py --nanocodec BIN --pion BIN [--codecs h264,hevc,vvc,av1,vp9]
-                  [--work DIR] [--keep]
+                  [--delay] [--work DIR] [--keep]
 """
 
 import argparse
@@ -202,6 +207,7 @@ def main():
     parser.add_argument("--pion", required=True)
     parser.add_argument("--codecs", default=",".join(CODECS))
     parser.add_argument("--work", default=None)
+    parser.add_argument("--delay", action="store_true")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
     nc, pion = Path(args.nanocodec).resolve(), Path(args.pion).resolve()
@@ -214,6 +220,8 @@ def main():
     checks = Checks()
     encode_common = ["--input", source, "--width", WIDTH, "--height", HEIGHT, "--fps", FPS,
                      "--frames", FRAMES, "--qp", QP, "--intra-period", KEY_INTERVAL]
+    if args.delay:
+        encode_common += ["--param", "structure.delay_frames=1"]
 
     def depacketize(codec, capture, out, *extra):
         run([nc, "depacketize", "--codec", codec, "--input", capture, "--output", out, *extra])
@@ -290,6 +298,13 @@ def main():
             capture = work / f"{codec}-loss.rtp"
             write_framed(capture, [p for i, p in enumerate(packets) if i != victim])
             got = frame_hashes(codec, depacketize(codec, capture, work / f"{codec}-loss.{ext}"))
+            if args.delay:
+                resumed = reference[KEY_INTERVAL:]
+                return (is_subsequence(got, reference) and got[-len(resumed):] == resumed
+                        and got[:lost_unit - 2] == reference[:lost_unit - 2]
+                        and len(got) < len(reference)), (
+                    f"packet {victim} of unit {lost_unit} lost: {len(got)} frames shown, exact, "
+                    f"in order and all from {KEY_INTERVAL} on")
             expected = reference[:lost_unit] + reference[KEY_INTERVAL:]
             return got == expected, (f"packet {victim} of frame {lost_unit} lost: {len(got)} frames "
                                      f"shown, expected frames 0-{lost_unit - 1} and "
@@ -324,7 +339,8 @@ def main():
             packets = read_framed(capture)
             # Frame 3 is a top-layer (T1) frame of the two-layer structure.
             lost = 3
-            gone = set(units_by_timestamp(packets)[lost])
+            units = units_by_timestamp(packets)
+            gone = set(units[lost])
             damaged = work / f"{codec}-t2-loss.rtp"
             write_framed(damaged, [p for i, p in enumerate(packets) if i not in gone])
             got = frame_hashes(codec, depacketize(codec, damaged, work / f"{codec}-t2-out.{ext}", *dd))
@@ -332,7 +348,7 @@ def main():
             return got == expected, f"frame {lost} (T1) lost: {len(got)}/{len(expected)} others shown"
         checks.attempt(f"{codec} top layer lost", top_layer_lost)
 
-    if "av1" in args.codecs.split(","):
+    if "av1" in args.codecs.split(",") and not args.delay:
         for mode, points in SVC_CASES:
             stream = work / f"svc-{mode}.ivf"
             capture = work / f"svc-{mode}.rtp"
@@ -352,7 +368,7 @@ def main():
                                                    f"{sizes[0]} vs {sizes[1]} bytes")
                 checks.attempt(f"av1 {mode} forward S{spatial}T{temporal}", forwarded)
 
-    if "vp9" in args.codecs.split(","):
+    if "vp9" in args.codecs.split(",") and not args.delay:
         for mode, points in VP9_SVC_CASES:
             stream = work / f"vp9svc-{mode}.ivf"
             capture = work / f"vp9svc-{mode}.rtp"

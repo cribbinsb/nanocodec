@@ -631,7 +631,7 @@ fn spatial_hq_slots_stay_disjoint_from_temporal_and_scratch_slots() {
         }
         let mut hq_mask = 0u8;
         for s in 0..nl {
-            if let Some(slot) = spatial_hq_slot(nl, tl, il, s) {
+            if let Some(slot) = spatial_hq_slot(nl, tl, il, false, s) {
                 assert!(slot < MAX_REFERENCE_SLOTS);
                 let bit = 1u8 << slot;
                 assert_eq!(
@@ -648,16 +648,25 @@ fn spatial_hq_slots_stay_disjoint_from_temporal_and_scratch_slots() {
             }
         }
     }
-    assert_eq!(spatial_hq_slot(3, 3, InterLayerMode::On, 0), None);
-    assert_eq!(spatial_hq_slot(3, 1, InterLayerMode::KeyOnly, 0), Some(1));
-    assert_eq!(spatial_hq_slot(3, 1, InterLayerMode::KeyOnly, 1), Some(6));
-    assert_eq!(spatial_hq_slot(3, 1, InterLayerMode::KeyOnly, 2), Some(7));
+    assert_eq!(spatial_hq_slot(3, 3, InterLayerMode::On, false, 0), None);
+    assert_eq!(
+        spatial_hq_slot(3, 1, InterLayerMode::KeyOnly, false, 0),
+        Some(1)
+    );
+    assert_eq!(
+        spatial_hq_slot(3, 1, InterLayerMode::KeyOnly, false, 1),
+        Some(6)
+    );
+    assert_eq!(
+        spatial_hq_slot(3, 1, InterLayerMode::KeyOnly, false, 2),
+        Some(7)
+    );
 }
 
 #[test]
 fn update_layer_references_preserves_primary_picture_index() {
     let mut sched = SpatialStructure::with_layers(2, 1, 1, InterLayerMode::KeyOnly, false);
-    let hq_slot = spatial_hq_slot(2, 1, InterLayerMode::KeyOnly, 1).unwrap();
+    let hq_slot = spatial_hq_slot(2, 1, InterLayerMode::KeyOnly, false, 1).unwrap();
 
     // Key TU 0: S0 pic 0, S1 pic 1 refreshes HQ slot.
     let mut tu0 = sched.next_temporal_unit_layers(true, 2);
@@ -698,7 +707,7 @@ fn update_layer_references_preserves_primary_picture_index() {
 
     // Full SVC: S0 key HQ-slot refresh must not overwrite S1's slot_picture.
     let mut full = SpatialStructure::with_layers(2, 1, 1, InterLayerMode::On, false);
-    let s0_hq = spatial_hq_slot(2, 1, InterLayerMode::On, 0).unwrap();
+    let s0_hq = spatial_hq_slot(2, 1, InterLayerMode::On, false, 0).unwrap();
     let mut f_tu0 = full.next_temporal_unit_layers(true, 2);
     let mut s0_refs = f_tu0.base.references;
     s0_refs.refresh = SlotMask(s0_refs.refresh.0 | SlotMask::only(s0_hq).0);

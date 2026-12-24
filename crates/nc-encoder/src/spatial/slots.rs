@@ -79,12 +79,14 @@ const THREE_LAYER_HQ_SLOT_B: usize = 7;
 
 /// Dedicated same-layer high-quality DPB slot (`0..8`) available to `spatial_id`
 /// for `structure.unified` without colliding with any layer's temporal hierarchy
-/// or disposable `T2` inter-layer scratch (`inter_layer_scratch_slot`).
+/// or disposable `T2` inter-layer scratch (`inter_layer_scratch_slot`). A stream
+/// `with_b_patterns` (`structure.delay_frames`) uses both temporal slots of a layer.
 #[must_use]
 pub const fn spatial_hq_slot(
     num_layers: u8,
     temporal_layers: u8,
     inter_layer: InterLayerMode,
+    with_b_patterns: bool,
     spatial_id: u8,
 ) -> Option<usize> {
     if spatial_id >= num_layers || (spatial_id > 0 && inter_layer.active_on_inter_unit()) {
@@ -96,6 +98,8 @@ pub const fn spatial_hq_slot(
         (3, 0) if temporal_layers == 1 => {
             if inter_layer.active_on_inter_unit() {
                 Some(THREE_LAYER_HQ_SLOT_A)
+            } else if with_b_patterns {
+                None
             } else {
                 Some(THREE_LAYER_T1_S0_KEY_HQ_SLOT)
             }
@@ -122,6 +126,8 @@ pub(super) fn shift_references(refs: FrameReferences, offset: usize) -> FrameRef
             slot: s.slot + offset,
             distance: s.distance,
         }),
+        reordered: refs.reordered,
+        kept: shift_mask(refs.kept, offset),
         context: ContextLink::PRIMARY,
     }
 }

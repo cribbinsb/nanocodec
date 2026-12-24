@@ -16,7 +16,6 @@ h264 fast 0.1993
 h264 faster 0.1651
 h264 medium 0.2071
 h264 slow 0.1227
-h264 slower 0.1221
 h264 veryfast 0.257
 hevc fast 0.2217
 hevc faster 0.2849

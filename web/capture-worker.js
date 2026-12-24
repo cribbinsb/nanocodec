@@ -139,5 +139,8 @@ self.onmessage = ({ data: message }) => {
     views = message.views;
   } else if (message.type === 'frame') {
     previous = previous.then(() => capture(message));
+  } else if (message.type === 'end') {
+    // After the last frame, on the same port: the source has ended (pipeline.js `drain`).
+    previous = previous.then(() => message.views.forEach(i => views[i].port.postMessage({ type: 'end' })));
   }
 };

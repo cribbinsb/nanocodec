@@ -14,9 +14,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use nc_encoder::{
-    Codec, CodecBackend, EncodedFrame, Encoder, rtp_layer_frames, rtp_layer_structure,
-};
+use nc_encoder::{Codec, CodecBackend, Encoder, SentUnit, rtp_layer_frames, rtp_layer_structure};
 use nc_rtp::dump::{self, CapturedPacket, PcapWriter};
 use nc_rtp::{
     Depacketizer, DepacketizerConfig, InterLayer, LayerFilter, Packetizer, PacketizerConfig,
@@ -159,13 +157,13 @@ impl RtpOptions {
     }
 }
 
-/// Packetize one coded frame into `out`, when `--rtp` is on.
+/// Packetize one unit into `out`, when `--rtp` is on.
 pub(crate) fn write<B: CodecBackend>(
     out: Option<&mut RtpOutput>,
-    frame: &EncodedFrame,
+    unit: &SentUnit,
     encoder: &Encoder<B>,
 ) -> Result<(), String> {
-    out.map_or(Ok(()), |out| out.write(frame, encoder))
+    out.map_or(Ok(()), |out| out.write(unit, encoder))
 }
 
 /// `encode --rtp OUT`: packets of every coded unit, written as coded.
@@ -191,23 +189,20 @@ impl RtpOutput {
         })
     }
 
-    /// Packetize one coded frame.
+    /// Packetize one unit.
     fn write<B: CodecBackend>(
         &mut self,
-        frame: &EncodedFrame,
+        unit: &SentUnit,
         encoder: &Encoder<B>,
     ) -> Result<(), String> {
-        let frames = rtp_layer_frames(frame);
-        if frames.is_empty() {
-            return Ok(());
-        }
+        let frames = rtp_layer_frames(unit);
         let structure = rtp_layer_structure(encoder);
-        let time = frame.metadata.timestamp_us;
+        let time = unit.shows.timestamp_us;
         let first = *self.first_us.get_or_insert(time);
         let packets = self
             .packetizer
             .packetize(
-                &frame.data,
+                &unit.data,
                 rtp_timestamp(time),
                 Some(UnitLayers {
                     structure: &structure,

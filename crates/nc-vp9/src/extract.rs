@@ -7,11 +7,14 @@
 //! temporal unit, the frames the target layer's frame reaches: `[S0..=Sk]`
 //! in full SVC, and in K-SVC `[S0..=Sk]` on key units and `[Sk]` alone
 //! otherwise (a hidden `Sk`, in other encoders' streams, with a
-//! `show_existing_frame`). `nanocodec extract` and
+//! `show_existing_frame`). In a stream with a frame of delay a layer may have two
+//! frames in a unit, the anchor hidden before the picture between, or only the header
+//! that shows an anchor: a layer's frames are taken together. `nanocodec extract` and
 //! `Decoder::set_operating_point` use it.
 
 use nc_common::decode::{BitReader, DecodeError, Result};
 
+use crate::superframe::show_existing_frame;
 use crate::superframe::{
     FRAME_MARKER, REFS_PER_FRAME, SYNC_CODE, pack_coded_layers, read_color_config_profile0,
     split_superframe, trim_escape_padding,
@@ -162,6 +165,28 @@ struct ScannedFrame<'a> {
     size: Option<(usize, usize)>,
 }
 
+impl ScannedFrame<'_> {
+    /// Whether this frame and `next`, the one after it in the unit, are of one layer:
+    /// `next` shows this hidden one, or is the picture between that predicts from it,
+    /// the only frames of a spatial stream that are not error resilient
+    /// (`Vp9Backend::context_use`).
+    fn shares_layer(&self, next: &Self) -> bool {
+        !self.prefix.show_frame
+            && self.size == next.size
+            && (next.prefix.show_existing_slot.is_some() || !next.prefix.error_resilient)
+    }
+
+    /// Whether it decodes the same without the frames before `previous`, the one before
+    /// it of its layer: it is error resilient or shows a slot (no previous vectors or
+    /// adapted contexts, VP9 §7.2), or `previous` is hidden (`LastShowFrame` 0).
+    fn stands_alone(&self, previous: Option<&Self>) -> bool {
+        !self.prefix.show_frame
+            || self.prefix.error_resilient
+            || self.prefix.show_existing_slot.is_some()
+            || previous.is_some_and(|p| !p.prefix.show_frame)
+    }
+}
+
 /// Extracted VP9 packet bytes paired with the shown frame's `(width, height)`.
 pub type ExtractedVp9Packet = (Vec<u8>, Option<(usize, usize)>);
 
@@ -173,6 +198,8 @@ pub type ExtractedVp9Packet = (Vec<u8>, Option<(usize, usize)>);
 ///   temporal layer (`temporal_layers - 1`).
 /// - Middle-layer inter frames (`refresh_frame_flags != 0` without slot `0`,
 ///   i.e. `T1` in `L1T3` refreshing slot `1`) return `1.min(temporal_layers - 1)`.
+/// - The packets of a pair coded out of order (`display_order.rs`) return `0`: the
+///   superframe that shows a slot carries the anchor, and the next packet shows it.
 ///
 /// # Errors
 ///
@@ -184,7 +211,19 @@ pub fn access_unit_layer(packet: &[u8], temporal_layers: u8) -> Result<u8> {
             "VP9 temporal layer count out of range",
         ));
     }
-    if split_superframe(packet).is_some() {
+    let shows_slot =
+        |frame: &[u8]| matches!(frame, &[byte] if byte & !0b111 == show_existing_frame(0));
+    let frames = split_superframe(packet);
+    if shows_slot(
+        frames
+            .as_ref()
+            .and_then(|f| f.last())
+            .copied()
+            .unwrap_or(packet),
+    ) {
+        return Ok(0);
+    }
+    if frames.is_some() {
         return Err(DecodeError::Unsupported(
             "VP9 spatial superframe; use --operating-point",
         ));
@@ -319,17 +358,13 @@ impl Vp9StreamExtractor {
         Ok(())
     }
 
-    fn scan_packet<'a>(&mut self, packet: &'a [u8]) -> Result<(Vec<ScannedFrame<'a>>, Option<u8>)> {
+    /// The frames of `packet`, tracked through the slots.
+    fn scan_packet<'a>(&mut self, packet: &'a [u8]) -> Result<Vec<ScannedFrame<'a>>> {
         let raw_frames =
             split_superframe(packet).unwrap_or_else(|| vec![trim_escape_padding(packet)]);
-        let mut coded = Vec::with_capacity(raw_frames.len());
-        let mut lone_sef_slot = None;
+        let mut frames = Vec::with_capacity(raw_frames.len());
         for raw in raw_frames {
             let prefix = parse_frame_prefix(raw)?;
-            if let Some(slot) = prefix.show_existing_slot {
-                lone_sef_slot = Some(slot);
-                continue;
-            }
             let size = prefix.explicit_size.or_else(|| {
                 prefix
                     .size_ref_slot
@@ -345,14 +380,25 @@ impl Vp9StreamExtractor {
                     }
                 }
             }
-            coded.push(ScannedFrame {
+            frames.push(ScannedFrame {
                 raw,
                 prefix,
                 uid,
                 size,
             });
         }
-        Ok((coded, lone_sef_slot))
+        Ok(frames)
+    }
+
+    /// The layers of a unit of `frames`, lowest first: where each ends.
+    fn layer_ends(&self, frames: &[ScannedFrame<'_>]) -> Vec<usize> {
+        // Without spatial layers the unit is one layer's, whatever it holds.
+        let single = self.num_layers == Some(1);
+        (1..=frames.len())
+            .filter(|&end| {
+                end == frames.len() || (!single && !frames[end - 1].shares_layer(&frames[end]))
+            })
+            .collect()
     }
 
     fn resolve_target_sid(&self, coded_len: usize) -> Result<u8> {
@@ -368,18 +414,20 @@ impl Vp9StreamExtractor {
         }
     }
 
-    fn select_top_index(&self, coded: &[ScannedFrame<'_>], target_sid: u8) -> Option<usize> {
+    /// The layer of a unit whose layers have `sizes` that the view of `target_sid`
+    /// shows.
+    fn select_top_index(&self, sizes: &[Option<(usize, usize)>], target_sid: u8) -> Option<usize> {
         let distinct_sizes = self
             .num_layers
             .is_some_and(|n| self.layer_sizes.len() == usize::from(n))
             && self.layer_sizes.windows(2).all(|w| w[0] != w[1]);
-        // With every frame's size matched to a layer, the spatial ids follow
+        // With every layer's size matched to a layer, the spatial ids follow
         // from the sizes.
         let spatial_ids = || -> Option<Vec<u8>> {
-            coded
+            sizes
                 .iter()
-                .map(|c| {
-                    let size = c.size?;
+                .map(|&size| {
+                    let size = size?;
                     let sid = self.layer_sizes.iter().position(|&lsz| lsz == size)?;
                     Some(sid as u8)
                 })
@@ -394,12 +442,12 @@ impl Vp9StreamExtractor {
             }
             return sids.iter().rposition(|&s| s < target_sid);
         }
-        if usize::from(target_sid) < coded.len() {
+        if usize::from(target_sid) < sizes.len() {
             Some(usize::from(target_sid))
         } else if self.stripped_lower {
             None
         } else {
-            Some(coded.len() - 1)
+            Some(sizes.len() - 1)
         }
     }
 
@@ -410,81 +458,82 @@ impl Vp9StreamExtractor {
     /// Returns [`DecodeError`] on malformed headers or an out-of-range operating point.
     pub fn extract_packet(&mut self, packet: &[u8]) -> Result<Option<ExtractedVp9Packet>> {
         let stream_uids_before = self.stream_uids;
-        let (coded, lone_sef_slot) = self.scan_packet(packet)?;
-        if coded.is_empty() {
-            let Some(slot) = lone_sef_slot else {
-                return Ok(None);
-            };
-            let idx = usize::from(slot);
-            if self.kept_uids[idx] != stream_uids_before[idx] {
-                return Ok(None);
-            }
-            return Ok(Some((packet.to_vec(), self.slot_sizes[idx])));
+        let frames = self.scan_packet(packet)?;
+        if frames.first().is_some_and(|f| f.prefix.key_frame) {
+            self.num_layers = None;
         }
-        if coded[0].prefix.key_frame {
-            self.num_layers = Some(coded.len() as u8);
+        let ends = self.layer_ends(&frames);
+        let sizes: Vec<_> = ends.iter().map(|&end| frames[end - 1].size).collect();
+        if frames.first().is_some_and(|f| f.prefix.key_frame) {
+            self.num_layers = Some(ends.len() as u8);
             self.stripped_lower = false;
-            let sizes: Vec<(usize, usize)> = coded.iter().filter_map(|c| c.size).collect();
-            if sizes.len() == coded.len() {
+            if let Some(sizes) = sizes.iter().copied().collect() {
                 self.layer_sizes = sizes;
             }
         }
-        let target_sid = self.resolve_target_sid(coded.len())?;
-        let Some(top_idx) = self.select_top_index(&coded, target_sid) else {
+        let target_sid = self.resolve_target_sid(ends.len())?;
+        let Some(top) = self.select_top_index(&sizes, target_sid) else {
             return Ok(None);
         };
+        let start = top.checked_sub(1).map_or(0, |below| ends[below]);
+        let frames_kept = &frames[..ends[top]];
 
-        // Stripping unreferenced lower layers is safe when the selected frame
-        // decodes the same whatever frame came before it: error resilient
-        // (ours and libvpx's SVC: no previous vectors or adapted contexts,
-        // VP9 §7.2), or hidden (shown by `show_existing_frame`, which leaves
-        // `last_show_frame = 0`). Otherwise the lower layers stay, so the
-        // frame before it is the same as in the whole stream.
-        let top = &coded[top_idx].prefix;
-        let can_strip_lower = !top.show_frame || top.error_resilient;
-        let mut keep = vec![!can_strip_lower; top_idx + 1];
-        keep[top_idx] = true;
-        let needed = if can_strip_lower {
-            let mut mask = coded[top_idx].prefix.needed_mask;
-            for i in (0..top_idx).rev() {
-                let refreshed = coded[i].prefix.refresh_mask;
-                if (refreshed & mask) != 0 {
-                    keep[i] = true;
-                    mask = (mask & !refreshed) | coded[i].prefix.needed_mask;
-                }
+        // Stripping unreferenced lower layers is safe when the target layer's
+        // frames decode the same whatever frame came before them. Otherwise the
+        // lower layers stay, so the frame before is the same as in the whole
+        // stream.
+        let can_strip_lower = (start..ends[top]).all(|at| {
+            let previous = (at > start).then(|| &frames[at - 1]);
+            frames[at].stands_alone(previous)
+        });
+        // A layer's frames stay together, wherever one fills or shows a slot needed.
+        let mut keep = vec![false; frames_kept.len()];
+        let mut needed = 0u8;
+        for layer in (0..=top).rev() {
+            let first = layer.checked_sub(1).map_or(0, |below| ends[below]);
+            let own = first..ends[layer];
+            let provides = |frame: &ScannedFrame<'_>| {
+                let shown = frame
+                    .prefix
+                    .show_existing_slot
+                    .map_or(0, |slot| 1u8 << slot);
+                (frame.prefix.refresh_mask | shown) & needed != 0
+            };
+            if can_strip_lower && layer != top && !frames[own.clone()].iter().any(provides) {
+                continue;
             }
-            mask
-        } else {
-            coded.iter().take(top_idx + 1).rev().fold(0u8, |acc, c| {
-                (acc & !c.prefix.refresh_mask) | c.prefix.needed_mask
-            })
-        };
+            keep[own.clone()].fill(true);
+            for frame in frames[own].iter().rev() {
+                needed = (needed & !frame.prefix.refresh_mask) | frame.prefix.needed_mask;
+            }
+        }
         let missing_ref = (0..8).any(|slot| {
             (needed & (1u8 << slot)) != 0 && self.kept_uids[slot] != stream_uids_before[slot]
         });
         if missing_ref {
             return Ok(None);
         }
-        if keep.iter().any(|&k| !k) {
-            self.stripped_lower = true;
-        }
-        let mut kept_slices = Vec::with_capacity(top_idx + 1);
-        for (c, &k) in coded[..=top_idx].iter().zip(&keep) {
-            if k {
-                for (slot, dst) in self.kept_uids.iter_mut().enumerate() {
-                    if (c.prefix.refresh_mask & (1u8 << slot)) != 0 {
-                        *dst = Some(c.uid);
-                    }
+        let all_kept = keep.iter().all(|&k| k);
+        // Without a header that shows a lower layer, no frame is missing.
+        self.stripped_lower |= frames_kept
+            .iter()
+            .zip(&keep)
+            .any(|(frame, &kept)| !kept && frame.prefix.show_existing_slot.is_none());
+        let mut kept_slices = Vec::with_capacity(frames_kept.len());
+        for (frame, _) in frames_kept.iter().zip(&keep).filter(|(_, k)| **k) {
+            for (slot, dst) in self.kept_uids.iter_mut().enumerate() {
+                if (frame.prefix.refresh_mask & (1u8 << slot)) != 0 {
+                    *dst = Some(frame.uid);
                 }
-                kept_slices.push(c.raw);
             }
+            kept_slices.push(frame.raw);
         }
-        let out = if top_idx + 1 == coded.len() && keep.iter().all(|&k| k) {
+        let out = if all_kept && frames_kept.len() == frames.len() {
             packet.to_vec()
         } else {
             pack_coded_layers(&kept_slices)?
         };
-        Ok(Some((out, coded[top_idx].size)))
+        Ok(Some((out, sizes[top])))
     }
 }
 

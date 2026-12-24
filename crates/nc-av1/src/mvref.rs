@@ -6,8 +6,9 @@
 //! BSD-2-Clause, Alliance for Open Media) for the subset this encoder
 //! produces, where it is exactly equivalent:
 //! - references `LAST_FRAME` and (spatial SVC, compound) `LAST2_FRAME`,
-//!   both with the same sign bias;
-//! - no temporal candidates (`use_ref_frame_mvs = 0`);
+//!   on the same side of the picture or on opposite ones;
+//! - temporal candidates only in streams coded out of display order
+//!   (`backend/temporal_motion.rs`);
 //! - identity global motion for every reference (`GLOBALMV` = zero);
 //! - square blocks of at least 8x8, one tile, 64x64 superblocks.
 //!
@@ -18,6 +19,7 @@
 //! monomorphised copy, so a frame with `LAST_FRAME` only runs the scan it
 //! ran before compound prediction existed.
 
+use crate::backend::{FrameMotion, NO_MOTION, UnitMotion};
 #[cfg(test)]
 use crate::modeinfo::BlockMode;
 use crate::modeinfo::{Av1Mv, InterRefs, MI_LOG2, ModeInfo, ModeInfoGrid};
@@ -60,6 +62,11 @@ const REFMV_OFFSET: u32 = 4;
 const NEWMV_CTX_MASK: u16 = 7;
 const GLOBALMV_CTX_MASK: u16 = 1;
 const REFMV_CTX_MASK: u16 = 15;
+/// Weight of a temporal candidate (AV1 §7.10.2.6).
+const TEMPORAL_WEIGHT: u16 = 2;
+/// A temporal candidate this far (1/8 samples) from the global (zero) vector in a
+/// component sets the `zero_mv` context.
+const TEMPORAL_GLOBAL_DISTANCE: u16 = 16;
 /// Vectors kept for `NEARESTMV` / `NEARMV` (libaom `MAX_MV_REF_CANDIDATES`).
 const MAX_MV_REF_CANDIDATES: usize = 2;
 
@@ -131,10 +138,43 @@ pub trait Collect {
     const ZERO: Self::Entry;
     /// The frame may hold compound neighbours (it has `LAST2_FRAME`).
     const LAYERED: bool;
+    /// Whether `entry` points far from the zero vector, as a temporal candidate
+    /// at the block's corner sets the `zero_mv` context.
+    fn is_far(entry: Self::Entry) -> bool;
     /// The entry neighbour `cand` at (`r`, `c`) contributes, if it predicts
     /// from this list's references (libaom `add_ref_mv_candidate`).
     fn entry(&self, grid: &ModeInfoGrid, at: (usize, usize), cand: ModeInfo)
     -> Option<Self::Entry>;
+    /// The entry of a unit's projected motion (AV1 §7.10.2.6).
+    fn projected(&self, unit: UnitMotion) -> Self::Entry;
+    /// Vector `mv` into `LAST2_FRAME` when `last2`, else `LAST_FRAME`, as the
+    /// list's extension takes it (AV1 §7.10.2.13): mirrored where the
+    /// two references lie on different sides of the picture.
+    fn aligned(&self, mv: Av1Mv, last2: bool) -> Av1Mv;
+}
+
+/// `mv` pointing the other way (`RefFrameSignBias` differs, AV1 §7.10.2.13).
+fn mirrored(mv: Av1Mv) -> Av1Mv {
+    // Components lie strictly within ±2^14: no negation overflows.
+    Av1Mv {
+        row: -mv.row,
+        col: -mv.col,
+    }
+}
+
+/// `lower_mv_precision` (AV1 §7.10.2.10) without eighth-sample vectors: each
+/// component to an even value, toward zero.
+pub(crate) fn quarter_precision(mv: Av1Mv) -> Av1Mv {
+    let even = |v: i16| if v & 1 == 0 { v } else { v - v.signum() };
+    Av1Mv {
+        row: even(mv.row),
+        col: even(mv.col),
+    }
+}
+
+/// Whether `mv` lies [`TEMPORAL_GLOBAL_DISTANCE`] or more from zero.
+fn is_far(mv: Av1Mv) -> bool {
+    mv.row.unsigned_abs().max(mv.col.unsigned_abs()) >= TEMPORAL_GLOBAL_DISTANCE
 }
 
 /// A single-reference `LAST_FRAME` list in a frame that has no other
@@ -146,9 +186,23 @@ impl Collect for LastOnly {
     const ZERO: Av1Mv = Av1Mv::ZERO;
     const LAYERED: bool = false;
 
+    fn is_far(entry: Av1Mv) -> bool {
+        is_far(entry)
+    }
+
     #[inline]
     fn entry(&self, _: &ModeInfoGrid, _: (usize, usize), cand: ModeInfo) -> Option<Av1Mv> {
         cand.is_inter().then_some(cand.mv)
+    }
+
+    #[inline]
+    fn projected(&self, [last, _]: UnitMotion) -> Av1Mv {
+        last
+    }
+
+    #[inline]
+    fn aligned(&self, mv: Av1Mv, _: bool) -> Av1Mv {
+        mv
     }
 }
 
@@ -157,12 +211,18 @@ impl Collect for LastOnly {
 pub struct SingleRef {
     /// The list is for `LAST2_FRAME`.
     pub last2: bool,
+    /// `LAST2_FRAME` is shown after the picture and `LAST_FRAME` before it.
+    pub opposed: bool,
 }
 
 impl Collect for SingleRef {
     type Entry = Av1Mv;
     const ZERO: Av1Mv = Av1Mv::ZERO;
     const LAYERED: bool = true;
+
+    fn is_far(entry: Av1Mv) -> bool {
+        is_far(entry)
+    }
 
     #[inline]
     fn entry(&self, grid: &ModeInfoGrid, (r, c): (usize, usize), cand: ModeInfo) -> Option<Av1Mv> {
@@ -172,6 +232,20 @@ impl Collect for SingleRef {
             }
             (true, InterRefs::LastLast2) => Some(grid.mv2_at(r, c)),
             (false, InterRefs::Last2) | (true, InterRefs::Last) => None,
+        }
+    }
+
+    #[inline]
+    fn projected(&self, [last, last2]: UnitMotion) -> Av1Mv {
+        if self.last2 { last2 } else { last }
+    }
+
+    #[inline]
+    fn aligned(&self, mv: Av1Mv, last2: bool) -> Av1Mv {
+        if self.opposed && last2 != self.last2 {
+            mirrored(mv)
+        } else {
+            mv
         }
     }
 }
@@ -185,6 +259,10 @@ impl Collect for CompoundPair {
     const ZERO: [Av1Mv; 2] = [Av1Mv::ZERO; 2];
     const LAYERED: bool = true;
 
+    fn is_far(entry: [Av1Mv; 2]) -> bool {
+        entry.into_iter().any(is_far)
+    }
+
     #[inline]
     fn entry(
         &self,
@@ -194,6 +272,16 @@ impl Collect for CompoundPair {
     ) -> Option<[Av1Mv; 2]> {
         cand.is_compound().then(|| [cand.mv, grid.mv2_at(r, c)])
     }
+
+    #[inline]
+    fn projected(&self, unit: UnitMotion) -> [Av1Mv; 2] {
+        unit
+    }
+
+    /// The compound extension aligns its own vectors ([`extend_compound`]).
+    fn aligned(&self, mv: Av1Mv, _: bool) -> Av1Mv {
+        mv
+    }
 }
 
 /// Candidates of one list, in scan order until sorted.
@@ -202,6 +290,20 @@ struct Candidates<E> {
     entries: [E; MAX_REF_MV_STACK_SIZE],
     weights: [u16; MAX_REF_MV_STACK_SIZE],
     count: usize,
+}
+
+impl<E: Copy + PartialEq> Candidates<E> {
+    /// Add `weight` to `entry`, listing it if it is new and there is room.
+    #[inline]
+    fn push(&mut self, entry: E, weight: u16) {
+        if let Some(i) = self.entries[..self.count].iter().position(|&e| e == entry) {
+            self.weights[i] += weight;
+        } else if self.count < MAX_REF_MV_STACK_SIZE {
+            self.entries[self.count] = entry;
+            self.weights[self.count] = weight;
+            self.count += 1;
+        }
+    }
 }
 
 /// Running state of the scan (libaom's `refmv_count`, match counts, etc.).
@@ -214,7 +316,8 @@ struct Scan<'a, C: Collect> {
 }
 
 /// What the neighbour scan leaves for the list's extension.
-struct Scanned<E> {
+struct Scanned<C, E> {
+    collect: C,
     list: Candidates<E>,
     mode_context: u16,
     /// Furthest row and column above / left of the block that may be scanned.
@@ -228,7 +331,8 @@ fn scan_neighbours<C: Collect>(
     grid: &ModeInfoGrid,
     target: Target,
     collect: C,
-) -> Scanned<C::Entry> {
+    motion: Option<&FrameMotion>,
+) -> Scanned<C, C::Entry> {
     let mut scan = Scan {
         grid,
         target,
@@ -279,6 +383,7 @@ fn scan_neighbours<C: Collect>(
     for weight in &mut scan.list.weights[..nearest_count] {
         *weight += REF_CAT_LEVEL;
     }
+    let moves = motion.is_some_and(|motion| scan.temporal(motion));
 
     // Outer area: top-left 8x8, then rows/columns 3 and 5 away.
     row_matches += scan.single(-1, -1, false);
@@ -298,8 +403,10 @@ fn scan_neighbours<C: Collect>(
     let count = list.count;
     sort_by_weight(&mut list, nearest_count, count);
     Scanned {
+        collect: scan.collect,
         list,
-        mode_context: mode_context(nearest_match, ref_match, scan.newmv_count),
+        mode_context: mode_context(nearest_match, ref_match, scan.newmv_count)
+            | (u16::from(moves) << GLOBALMV_OFFSET),
         max_offsets: (max_row_offset, max_col_offset),
     }
 }
@@ -316,7 +423,8 @@ fn target_of(x: usize, y: usize, log2_size: u8) -> Target {
 
 /// Build the reference MV list of the square block whose top-left luma
 /// sample is (`x`, `y`) and side is `1 << log2_size` samples, for the
-/// single reference `collect` names ([`LastOnly`] or [`SingleRef`]).
+/// single reference `collect` names ([`LastOnly`] or [`SingleRef`]), with the
+/// candidates of the frame's `motion` field where it has one.
 #[must_use]
 pub fn find_mv_stack<C: Collect<Entry = Av1Mv>>(
     grid: &ModeInfoGrid,
@@ -324,16 +432,23 @@ pub fn find_mv_stack<C: Collect<Entry = Av1Mv>>(
     y: usize,
     log2_size: u8,
     collect: C,
+    motion: Option<&FrameMotion>,
 ) -> MvStack {
     let target = target_of(x, y, log2_size);
-    let scanned = scan_neighbours(grid, target, collect);
+    let scanned = scan_neighbours(grid, target, collect, motion);
     let mut stack = MvStack {
         mvs: scanned.list.entries,
         weights: scanned.list.weights,
         count: scanned.list.count,
         mode_context: scanned.mode_context,
     };
-    extend_single::<C>(grid, target, scanned.max_offsets, &mut stack);
+    extend_single(
+        grid,
+        target,
+        scanned.max_offsets,
+        &scanned.collect,
+        &mut stack,
+    );
     for mv in &mut stack.mvs[..stack.count] {
         *mv = clamp_mv_ref(*mv, target, grid);
     }
@@ -445,6 +560,64 @@ impl<C: Collect> Scan<'_, C> {
         self.add((r, c), cand, (2 * MI_8X8) as u16, count_new)
     }
 
+    /// Add the candidates of the picture's `motion` field (AV1 §7.10.2.5): the
+    /// units under the block, then up to three below and right of it in the
+    /// superblock. Returns the `zero_mv` context: whether the unit at the block's
+    /// corner moves, or has no motion to say so.
+    fn temporal(&mut self, motion: &FrameMotion) -> bool {
+        let Target {
+            mi_row,
+            mi_col,
+            size,
+        } = self.target;
+        let (mi_rows, mi_cols) = (self.grid.mi_rows as i32, self.grid.mi_cols as i32);
+        // In 8x8 units, clipped to the frame; blocks of 64 samples step by two.
+        let (x8, y8) = ((mi_col / MI_8X8) as usize, (mi_row / MI_8X8) as usize);
+        let span = |at: i32, end: i32| (size.min(end - at) / MI_8X8) as usize;
+        let step = if size >= STEP_16_MIN_MI { 2 } else { 1 };
+        let corner = motion.row(y8)[x8];
+        let corner_moves = corner == NO_MOTION || C::is_far(self.collect.projected(corner));
+        // Neighbouring units mostly hold one block's vector: a run of equal ones is
+        // listed with their weights together.
+        let mut run = (NO_MOTION, 0);
+        for y in (y8..y8 + span(mi_row, mi_rows)).step_by(step) {
+            let units = &motion.row(y)[x8..x8 + span(mi_col, mi_cols)];
+            for &unit in units.iter().step_by(step) {
+                self.extend_run(&mut run, unit);
+            }
+        }
+        if (MI_8X8..SB_MI).contains(&size) {
+            let inside = |offset: i32, at: i32| (0..SB_MI).contains(&((at & (SB_MI - 1)) + offset));
+            for (row, col) in [(size, -MI_8X8), (size, size), (size - MI_8X8, size)] {
+                let (at_row, at_col) = (mi_row + row, mi_col + col);
+                if inside(row, mi_row)
+                    && inside(col, mi_col)
+                    && (0..mi_rows).contains(&at_row)
+                    && (0..mi_cols).contains(&at_col)
+                {
+                    let row = motion.row((at_row / MI_8X8) as usize);
+                    self.extend_run(&mut run, row[(at_col / MI_8X8) as usize]);
+                }
+            }
+        }
+        self.extend_run(&mut run, NO_MOTION);
+        corner_moves
+    }
+
+    /// Count `unit` into `run` (its motion and weight), or list the run before it
+    /// and start another.
+    #[inline]
+    fn extend_run(&mut self, run: &mut (UnitMotion, u16), unit: UnitMotion) {
+        if unit == run.0 {
+            run.1 += TEMPORAL_WEIGHT;
+            return;
+        }
+        let (held, weight) = std::mem::replace(run, (unit, TEMPORAL_WEIGHT));
+        if held != NO_MOTION {
+            self.list.push(self.collect.projected(held), weight);
+        }
+    }
+
     /// Add one neighbour's entry with `weight` (libaom
     /// `add_ref_mv_candidate`). Returns 1 if it matched the references.
     #[inline]
@@ -452,14 +625,7 @@ impl<C: Collect> Scan<'_, C> {
         let Some(entry) = self.collect.entry(self.grid, at, cand) else {
             return 0;
         };
-        let list = &mut self.list;
-        if let Some(i) = list.entries[..list.count].iter().position(|&e| e == entry) {
-            list.weights[i] += weight;
-        } else if list.count < MAX_REF_MV_STACK_SIZE {
-            list.entries[list.count] = entry;
-            list.weights[list.count] = weight;
-            list.count += 1;
-        }
+        self.list.push(entry, weight);
         if cand.is_new_mv() && count_new {
             self.newmv_count += 1;
         }
@@ -495,7 +661,7 @@ pub(crate) fn has_top_right(mi_row: i32, mi_col: i32, size: i32) -> bool {
 
 /// Pack the `new_mv` / `zero_mv` / `ref_mv` contexts (libaom
 /// `setup_ref_mv_list`, the `switch (nearest_match)`). The zero-MV context
-/// is always 0: it is only set by temporal candidates, which are off.
+/// is left 0: only temporal candidates set it ([`Scan::temporal`]).
 fn mode_context(nearest_match: u32, ref_match: u32, newmv_count: u32) -> u16 {
     match nearest_match {
         0 => {
@@ -541,12 +707,13 @@ fn sort_by_weight<E>(list: &mut Candidates<E>, start: usize, end: usize) {
 }
 
 /// With fewer than two candidates, take vectors of any inter neighbour in the
-/// nearest row and column (libaom's single-reference extension; every
-/// reference here has the same sign bias, so vectors are used as they are).
+/// nearest row and column (libaom's single-reference extension), each
+/// aligned with the list's reference ([`Collect::aligned`]).
 fn extend_single<C: Collect>(
     grid: &ModeInfoGrid,
     target: Target,
     (max_row_offset, max_col_offset): (i32, i32),
+    collect: &C,
     stack: &mut MvStack,
 ) {
     let Target {
@@ -565,9 +732,9 @@ fn extend_single<C: Collect>(
     };
     let push = |(r, c): (usize, usize), cand: ModeInfo, stack: &mut MvStack| {
         if cand.is_inter() {
-            push_mv(cand.mv, stack);
+            push_mv(collect.aligned(cand.mv, cand.is_last2_only()), stack);
             if C::LAYERED && cand.is_compound() {
-                push_mv(grid.mv2_at(r, c), stack);
+                push_mv(collect.aligned(grid.mv2_at(r, c), true), stack);
             }
         }
     };
@@ -649,16 +816,19 @@ impl CompoundMvStack {
 
 /// Build the compound reference MV list (`[LAST_FRAME, LAST2_FRAME]`) of the
 /// square block whose top-left luma sample is (`x`, `y`) and side is
-/// `1 << log2_size` samples (`AV1 §7.10.2`).
+/// `1 << log2_size` samples (`AV1 §7.10.2`). `opposed`: the two references
+/// lie on different sides of the picture ([`SingleRef::opposed`]).
 #[must_use]
 pub fn find_compound_mv_stack(
     grid: &ModeInfoGrid,
     x: usize,
     y: usize,
     log2_size: u8,
+    opposed: bool,
+    motion: Option<&FrameMotion>,
 ) -> CompoundMvStack {
     let target = target_of(x, y, log2_size);
-    let scanned = scan_neighbours(grid, target, CompoundPair);
+    let scanned = scan_neighbours(grid, target, CompoundPair, motion);
     let mut stack = CompoundMvStack {
         mvs: scanned.list.entries,
         weights: scanned.list.weights,
@@ -666,7 +836,7 @@ pub fn find_compound_mv_stack(
         mode_context: scanned.mode_context,
     };
     if stack.count < MAX_MV_REF_CANDIDATES {
-        extend_compound(grid, target, scanned.max_offsets, &mut stack);
+        extend_compound(grid, target, scanned.max_offsets, opposed, &mut stack);
     }
     for pair in &mut stack.mvs[..stack.count] {
         pair[0] = clamp_mv_ref(pair[0], target, grid);
@@ -683,6 +853,7 @@ fn extend_compound(
     grid: &ModeInfoGrid,
     target: Target,
     (max_row_offset, max_col_offset): (i32, i32),
+    opposed: bool,
     stack: &mut CompoundMvStack,
 ) {
     let Target {
@@ -720,7 +891,8 @@ fn extend_compound(
                         same_count[target_list] += 1;
                     }
                 } else if other_count[target_list] < MAX_MV_REF_CANDIDATES {
-                    other[target_list][other_count[target_list]] = cand_mv;
+                    other[target_list][other_count[target_list]] =
+                        if opposed { mirrored(cand_mv) } else { cand_mv };
                     other_count[target_list] += 1;
                 }
             }
@@ -836,7 +1008,7 @@ mod tests {
     #[test]
     fn top_left_block_has_an_empty_list() {
         let grid = ModeInfoGrid::new(32, 32);
-        let stack = find_mv_stack(&grid, 0, 0, 4, LastOnly);
+        let stack = find_mv_stack(&grid, 0, 0, 4, LastOnly, None);
         assert_eq!(stack.count, 0);
         assert_eq!(stack.vector(0), Av1Mv::ZERO);
         assert_eq!(stack.new_mv_context(), 0);
@@ -851,7 +1023,7 @@ mod tests {
         for (r, c) in [(0, 0), (0, 4), (0, 8), (4, 0)] {
             grid.fill(r, c, inter(2, 8, -16, true));
         }
-        let stack = find_mv_stack(&grid, 16, 16, 4, LastOnly);
+        let stack = find_mv_stack(&grid, 16, 16, 4, LastOnly, None);
         assert_eq!(stack.count, 1);
         assert_eq!(stack.mvs[0], Av1Mv { row: 8, col: -16 });
         assert!(stack.weights[0] >= REF_CAT_LEVEL);
@@ -872,7 +1044,7 @@ mod tests {
         for i in 0..4 {
             grid.fill(6, 2 * i, inter(1, 8 * (i as i16 + 1), 0, false));
         }
-        let stack = find_mv_stack(&grid, 0, 32, 5, LastOnly);
+        let stack = find_mv_stack(&grid, 0, 32, 5, LastOnly, None);
         assert_eq!(stack.count, 4);
         let mut found: Vec<i16> = stack.mvs[..stack.count].iter().map(|m| m.row).collect();
         found.sort_unstable();
@@ -887,12 +1059,32 @@ mod tests {
         grid.fill(0, 4, secondary);
         grid.fill(4, 0, inter(2, 16, -8, true));
 
-        let primary_stack = find_mv_stack(&grid, 16, 16, 4, SingleRef { last2: false });
+        let primary_stack = find_mv_stack(
+            &grid,
+            16,
+            16,
+            4,
+            SingleRef {
+                last2: false,
+                opposed: false,
+            },
+            None,
+        );
         assert_eq!(primary_stack.mvs[0], Av1Mv { row: 16, col: -8 });
         // `extend_single` (§7.10.2.10) appends the other reference's vector.
         assert_eq!(primary_stack.mvs[1], Av1Mv { row: -12, col: 24 });
 
-        let secondary_stack = find_mv_stack(&grid, 16, 16, 4, SingleRef { last2: true });
+        let secondary_stack = find_mv_stack(
+            &grid,
+            16,
+            16,
+            4,
+            SingleRef {
+                last2: true,
+                opposed: false,
+            },
+            None,
+        );
         assert_eq!(secondary_stack.mvs[0], Av1Mv { row: -12, col: 24 });
         assert_eq!(secondary_stack.mvs[1], Av1Mv { row: 16, col: -8 });
     }

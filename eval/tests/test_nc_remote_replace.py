@@ -84,6 +84,9 @@ def world(tmp_path, monkeypatch):
     ledger = []
     monkeypatch.setattr(nc_remote, "Aws", lambda: aws)
     monkeypatch.setattr(nc_remote, "utc_now", lambda: NOW)
+    # The overflow box's own reap is a new process, out of the fake world's reach: it acted on
+    # the real box and could outlast the test's 120 s (2026-12-23).
+    monkeypatch.setattr(nc_remote.subprocess, "call", lambda *a, **k: 0)
     monkeypatch.setattr(nc_remote, "ssh", lambda *a, **k: subprocess.CompletedProcess(a, 0))
     monkeypatch.setattr(nc_remote, "between_jobs",
                         lambda box: aws.jobs.get(box.instance_id, 0) == 0)

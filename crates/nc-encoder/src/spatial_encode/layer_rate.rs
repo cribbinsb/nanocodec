@@ -71,6 +71,7 @@ impl<B: CodecBackend> Encoder<B> {
             ladders: layers
                 .map(|sid| spatial.layer(&self.layer, sid).rate_control_ladder)
                 .collect(),
+            reordered: self.delay.is_on().then_some(self.reordered_offsets),
         }
     }
 

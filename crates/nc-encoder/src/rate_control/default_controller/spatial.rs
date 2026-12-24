@@ -85,7 +85,7 @@ use crate::rate_control::api::{
 };
 use crate::rate_control::{
     LayerShare, LevelEngine, RateControlConfig, RateControlError, RateModel, RecodeRule,
-    quantizer_for_step,
+    ReorderedOffsets, quantizer_for_step,
 };
 use crate::spatial::{InterLayerMode, MAX_SPATIAL_LAYERS};
 use std::collections::VecDeque;
@@ -123,6 +123,9 @@ pub(crate) struct SpatialSetup {
     pub steps: Vec<f64>,
     pub params: RateParams,
     pub ladders: Vec<LayerLadder>,
+    /// How the pictures of B patterns are planned, in a stream with a frame of
+    /// delay.
+    pub reordered: Option<ReorderedOffsets>,
 }
 
 impl SpatialSetup {
@@ -183,6 +186,9 @@ impl SpatialSetup {
                 )?;
                 rc.mark_spatial_layer();
                 rc.set_codec(self.codec);
+                if let Some(offsets) = self.reordered.filter(|_| self.decimation(sid) == 1) {
+                    rc.set_delayed(offsets);
+                }
                 if sid == 1 && self.clears_enhancement_loan() {
                     rc.clear_key_loan();
                 }
@@ -624,10 +630,11 @@ impl DefaultSpatialController {
         self.sent.iter_mut().for_each(VecDeque::clear);
     }
 
-    /// Remember layer `sid`'s picture `picture`, about to be computed, at
+    /// Remember layer `sid`'s picture `frame`, about to be computed, at
     /// its controller's index. Picture ids that restart (a new structure)
     /// leave no older picture to resolve a report against.
-    fn remember(&mut self, sid: usize, picture: u64) {
+    fn remember(&mut self, sid: usize, frame: &FrameParams<'_>) {
+        let picture = frame.ids.picture;
         let restarted = self
             .sent
             .iter()
@@ -636,7 +643,7 @@ impl DefaultSpatialController {
         if restarted {
             self.sent.iter_mut().for_each(VecDeque::clear);
         }
-        let index = self.layers[sid].next_index();
+        let index = self.layers[sid].next_index(frame);
         let sent = &mut self.sent[sid];
         if sent.len() == HISTORY_LEN {
             sent.pop_front();
@@ -825,7 +832,7 @@ impl RateControl for DefaultSpatialController {
     fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
         let sid = usize::from(frame.spatial);
         self.active = sid;
-        self.remember(sid, frame.ids.picture);
+        self.remember(sid, frame);
         self.start_layer(sid, frame);
         if let Some(structure) = &mut self.structure {
             // Every layer codes the base layer's pattern at its allocation;

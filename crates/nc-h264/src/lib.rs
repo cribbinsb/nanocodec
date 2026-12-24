@@ -6,7 +6,8 @@
 //! macroblocks; inter frames are P pictures of `P_L0` 16x16, 16x8, 8x16
 //! and 8x8 partitions (quarter-sample vectors), `P_Skip` and intra
 //! macroblocks, from the references the layer structure keeps (temporal
-//! layers, long-term references). Pictures that are not whole macroblocks
+//! layers, long-term references), and with a frame of delay B pictures
+//! between two of them (16x16 averages, single-list partitions, spatial direct). Pictures that are not whole macroblocks
 //! are padded and cropped (SPS frame cropping). The crate also holds the
 //! standard decoder (`decoder`).
 //!
@@ -20,6 +21,7 @@
 //! - `syntax`: macroblock-layer CABAC syntax; `residual`: residual blocks;
 //!   `residual_rd`: rate-distortion pruning of inter residuals;
 //! - `mbinfo`: per-macroblock state and neighbourhoods; `mvpred`: MV prediction;
+//!   `direct`: the derived motion of B slices;
 //! - `mc`: motion-compensated interpolation; `predict`: intra DC prediction;
 //! - `deblock`: the in-loop deblocking filter;
 //! - `cabac`: the arithmetic encoder and context variables;
@@ -36,6 +38,7 @@ mod cavlc;
 mod chroma_offsets;
 mod deblock;
 mod decoder;
+mod direct;
 mod intra4x4;
 mod intra8x8;
 mod intra_nxn;

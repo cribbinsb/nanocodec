@@ -4,7 +4,7 @@
 
 use super::intra::NxnLuma;
 use super::stress::RandomSyntax;
-use super::{H264Backend, MbChoice, cond_term_flag, write_coded, write_coded_cavlc};
+use super::{H264Backend, InterMotion, MbChoice, cond_term_flag, write_coded, write_coded_cavlc};
 use crate::H264Params;
 use crate::cabac::{MbPart, SliceKind};
 use crate::macroblock::{
@@ -13,7 +13,7 @@ use crate::macroblock::{
     reconstruct_macroblock, transform_macroblock, trellis_chroma_ac, trellis_luma,
     write_prediction,
 };
-use crate::mbinfo::{MbPartition, Neighbours};
+use crate::mbinfo::Neighbours;
 use crate::mc::whole_sample_macroblock;
 use crate::residual_rd::{choose_quadrants, luma_gains, luma_sse, prunable_quadrants};
 use crate::syntax::{CodedMb, write_macroblock};
@@ -173,14 +173,14 @@ impl H264Backend {
         recon: &mut Picture,
         sub_vectors: Option<[Mv; 4]>,
     ) {
-        let (x, y) = (block.x, block.y);
         let (col, row) = Self::mb_index(block);
         if self.static_skip.take() == Some((col, row))
             && let PredictionMode::Inter(mv) = decision.mode
         {
             // Armed by the engine's skip test (`arm_skip`), which already
             // wrote the reconstruction: P_Skip (§7.4.4), nothing else to do.
-            self.write_coded(&CodedMb::Skip(mv), (col, row));
+            let skip = self.armed_skip_syntax(block, mv);
+            self.write_coded(&skip, (col, row));
             return;
         }
         let mut pred = self
@@ -194,46 +194,51 @@ impl H264Backend {
             self.mb_pred = Some(pred);
             return;
         };
-        self.transform_residual(&choice, zero, source, &pred, (x, y));
-        self.trellis_residual(block, source, &pred);
-        if let MbChoice::Inter { partition, mvs } = choice {
-            self.transform_size_rd(block, (partition, mvs), zero, source, &pred, recon);
+        self.code_chosen(block, &choice, zero, source, &pred, recon);
+        self.mb_pred = Some(pred);
+    }
+
+    /// Code and write the macroblock `block` as `choice`, predicted by `pred`,
+    /// with the residual parts in `zero` skipped.
+    #[inline]
+    pub(super) fn code_chosen(
+        &mut self,
+        block: &Block,
+        choice: &MbChoice,
+        zero: ResidualSkip,
+        source: &Source<'_>,
+        pred: &Prediction,
+        recon: &mut Picture,
+    ) {
+        let (x, y) = (block.x, block.y);
+        self.transform_residual(choice, zero, source, pred, (x, y));
+        self.trellis_residual(block, source, pred);
+        if let MbChoice::Inter(motion) = choice {
+            self.transform_size_rd(block, motion, zero, source, pred, recon);
         }
         let reconstructed = match choice {
-            MbChoice::Inter { partition, mvs }
+            MbChoice::Inter(motion)
                 if self.residual_rd_multiplier() > 0.0
                     && self.random.is_none()
                     && !self.residual.is_empty() =>
             {
-                self.prune_inter_residual(block, (partition, mvs), source, &pred, recon)
+                self.prune_inter_residual(block, motion, source, pred, recon)
             }
             _ => false,
         };
         let residual = &*self.residual;
         let coded = match choice {
-            MbChoice::Intra4x4 { modes, ref i4 } => {
+            MbChoice::Intra4x4 { modes, i4 } => {
                 NxnLuma::Blocks4x4(i4).coded(modes.chroma, residual)
             }
-            MbChoice::Intra8x8 { modes, ref i8 } => {
+            MbChoice::Intra8x8 { modes, i8 } => {
                 NxnLuma::Blocks8x8(i8).coded(modes.chroma, residual)
             }
-            MbChoice::Intra16x16(modes) => CodedMb::Intra16x16 { modes, residual },
-            // P_Skip: the skip vector and nothing to code (§7.4.4).
-            MbChoice::Inter { partition, mvs }
-                if partition == MbPartition::P16x16
-                    && Some(mvs[0]) == self.skip_mv_of(block)
-                    && residual.is_empty()
-                    && !self.random.as_ref().is_some_and(RandomSyntax::keeps_coded) =>
-            {
-                CodedMb::Skip(mvs[0])
-            }
-            MbChoice::Inter { partition, mvs } => CodedMb::Inter {
-                partition,
-                mvs,
-                ref_idx: self.coded_ref_idx(),
-                mvp: self.known_mvp(block),
+            MbChoice::Intra16x16(modes) => CodedMb::Intra16x16 {
+                modes: *modes,
                 residual,
             },
+            MbChoice::Inter(motion) => self.inter_syntax(block, motion, residual),
         };
         // Nothing coded: the prediction is the reconstruction. (I_NxN luma
         // was reconstructed block by block and `pred` holds the Intra_16x16
@@ -242,11 +247,12 @@ impl H264Backend {
             // Pruning left the reconstruction of what is coded: no
             // dequantisation, inverse transform, prediction add or store.
         } else if residual.kind.is_inter() && residual.is_empty() {
-            write_prediction(recon, &pred, x, y);
+            write_prediction(recon, pred, x, y);
         } else {
-            reconstruct_macroblock(&self.dsp, recon, &pred, x, y, residual, &self.quantizers);
+            reconstruct_macroblock(&self.dsp, recon, pred, x, y, residual, &self.quantizers);
         }
 
+        let (col, row) = Self::mb_index(block);
         if let Some(cavlc) = self.cavlc.as_mut() {
             write_coded_cavlc(
                 cavlc,
@@ -271,7 +277,6 @@ impl H264Backend {
             );
         }
         self.predicted.set(None);
-        self.mb_pred = Some(pred);
     }
 
     /// The macroblock's choice ([`Self::choose_macroblock`]), or `None`
@@ -456,7 +461,7 @@ impl H264Backend {
     fn transform_size_rd(
         &mut self,
         block: &Block,
-        motion: (MbPartition, [Mv; 4]),
+        motion: &InterMotion,
         zero: ResidualSkip,
         source: &Source<'_>,
         pred: &Prediction,
@@ -482,7 +487,7 @@ impl H264Backend {
     fn choose_transform_size(
         &mut self,
         block: &Block,
-        (partition, mvs): (MbPartition, [Mv; 4]),
+        motion: &InterMotion,
         zero: ResidualSkip,
         source: &Source<'_>,
         pred: &Prediction,
@@ -513,17 +518,9 @@ impl H264Backend {
         if self.residual.cbp_luma != 0 {
             self.trellis_residual_luma(block);
         }
-        let ref_idx = self.coded_ref_idx();
-        let mvp = self.known_mvp(block);
         let mut cost = |residual: &Residual| {
             reconstruct_macroblock(&self.dsp, recon, pred, x, y, residual, &self.quantizers);
-            let coded = CodedMb::Inter {
-                partition,
-                mvs,
-                ref_idx,
-                mvp,
-                residual,
-            };
+            let coded = self.trial_syntax(block, motion, residual);
             luma_sse(&self.dsp, source, recon, (x, y))
                 + self.rd_lambda * self.mb_bits(block, &coded)
         };
@@ -579,23 +576,27 @@ impl H264Backend {
     fn prune_inter_residual(
         &mut self,
         block: &Block,
-        (partition, mvs): (MbPartition, [Mv; 4]),
+        motion: &InterMotion,
         source: &Source<'_>,
         pred: &Prediction,
         recon: &mut Picture,
     ) -> bool {
-        let skip_mv = self.skip_mv_of(block);
-        let ref_idx = self.coded_ref_idx();
-        let mvp = self.known_mvp(block);
         let lambda = self.residual_rd_multiplier() * self.rd_lambda;
-        let residual = &mut *self.residual;
-        let considered = prunable_quadrants(residual, self.lambda_scale > 1.0);
+        let considered = prunable_quadrants(&self.residual, self.lambda_scale > 1.0);
         if considered == 0 {
             return false;
         }
         let (x, y) = (block.x, block.y);
         let (col, row) = Self::mb_index(block);
-        reconstruct_macroblock(&self.dsp, recon, pred, x, y, residual, &self.quantizers);
+        reconstruct_macroblock(
+            &self.dsp,
+            recon,
+            pred,
+            x,
+            y,
+            &self.residual,
+            &self.quantizers,
+        );
         let gains = luma_gains(&self.dsp, source, recon, pred, (x, y), considered);
         let cabac = self.cabac.as_ref().expect("encode_block outside a frame");
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
@@ -616,32 +617,26 @@ impl H264Backend {
         // Only the considered quadrants are priced: dense quadrants and
         // chroma are kept whatever they cost (instructions, crowd QP 32:
         // +6.4% pricing everything, see `residual_rd`).
-        let coded_pattern = (residual.cbp_luma, residual.cbp_chroma);
-        (residual.cbp_luma, residual.cbp_chroma) = (considered, CBP_CHROMA_NONE);
-        let priced = price(&CodedMb::Inter {
-            partition,
-            mvs,
-            ref_idx,
-            mvp,
-            residual,
-        });
-        (residual.cbp_luma, residual.cbp_chroma) = coded_pattern;
-        // Without any residual a skip-vector macroblock becomes P_Skip and
-        // saves its header too.
-        let uncoded_saving_bits = match skip_mv {
-            Some(skip_mv) if partition == MbPartition::P16x16 && mvs[0] == skip_mv => {
-                priced.part_bits(MbPart::Header) - price(&CodedMb::Skip(skip_mv)).bits()
-            }
-            _ => 0.0,
+        let coded_pattern = (self.residual.cbp_luma, self.residual.cbp_chroma);
+        (self.residual.cbp_luma, self.residual.cbp_chroma) = (considered, CBP_CHROMA_NONE);
+        let priced = price(&self.inter_syntax(block, motion, &self.residual));
+        (self.residual.cbp_luma, self.residual.cbp_chroma) = coded_pattern;
+        // Without any residual a macroblock with the skip motion becomes
+        // P_Skip or B_Skip and saves its header too.
+        let uncoded = self.inter_syntax(block, motion, &Residual::EMPTY_INTER);
+        let uncoded_saving_bits = if uncoded.is_skip() {
+            priced.part_bits(MbPart::Header) - price(&uncoded).bits()
+        } else {
+            0.0
         };
         let keep = choose_quadrants(
-            residual,
+            &self.residual,
             (considered, &gains),
             &priced,
             uncoded_saving_bits,
             lambda,
         );
-        if keep != residual.cbp_luma {
+        if keep != self.residual.cbp_luma {
             let residual = &mut *self.residual;
             residual.retain_luma_quadrants(keep);
             if residual.is_empty() {

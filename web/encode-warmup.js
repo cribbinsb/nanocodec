@@ -65,7 +65,8 @@ export async function warmUpEncoder(module, config, stop) {
       syntheticFrame(rgba, index);
       const frameStart = performance.now();
       source.from_rgba(rgba);
-      encoder.encode(source);
+      encoder.encode_input(source, undefined);
+      while (encoder.next_picture()) encoder.take_packet();
       longestFrameMs = Math.max(longestFrameMs, performance.now() - frameStart);
       frames++;
     }

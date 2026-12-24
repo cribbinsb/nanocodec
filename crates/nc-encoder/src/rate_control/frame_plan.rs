@@ -112,7 +112,7 @@ impl LevelEngine {
         hard_room: Option<u64>,
     ) -> u32 {
         self.begin_frame(index, share);
-        self.current_inherited = layer.refreshes_base_chain();
+        self.current_inherited = layer.refreshes_base_chain() && self.reordered.is_base();
         if key {
             self.begin_key(index);
             self.section.key();
@@ -127,6 +127,7 @@ impl LevelEngine {
         self.unscaled_budget = self.budget_at(key, 1.);
         let slot = self.model_slot(key, index, layer);
         let strength = self.cadence_strength(&hint);
+        self.reordered.plan_strength(strength);
         // The learned model's plan: each forecast is planned with its own
         // uncertainty's margin (`LearnedSizeModel::margin`), so a role that
         // has not yet learnt the stream (the network alone under-forecast
@@ -142,6 +143,7 @@ impl LevelEngine {
                 depth_chosen: self.depth_chosen,
                 base_cadence: self.base_cadence(),
                 leaf_penalty: self.leaf_penalty(),
+                reordered: self.reordered.pattern(),
             };
             self.section
                 .advance(layer, shape, self.starts_cycle(layer, distance))
@@ -188,7 +190,10 @@ impl LevelEngine {
         let unslewed = goal.clamp(self.settings.min, self.settings.max);
         // A key has no cycle: it keeps the level as it stands.
         let anchor = (!key).then(|| self.anchor_offset(strength, layer, distance));
-        let level = if let Some(previous) = anchor.and_then(|anchor| self.carried_level(anchor)) {
+        let forced = self.forced_level.filter(|_| !key);
+        let level = if let Some(forced) = forced {
+            forced
+        } else if let Some(previous) = anchor.and_then(|anchor| self.carried_level(anchor)) {
             let step = self.level_step();
             goal.clamp(previous.saturating_sub(step), previous.saturating_add(step))
         } else {
@@ -763,6 +768,9 @@ impl LevelEngine {
     /// 756, the first coding 4,000 bits; 15 retries, each signalling step
     /// 228.5).
     fn retry_room(&self) -> f64 {
+        if self.forced_level.is_some() {
+            return f64::INFINITY;
+        }
         let room = self.recode_room();
         self.coding.hard_room.map_or(room, |hard| room.min(hard))
     }

@@ -5,8 +5,10 @@
 
 use super::LayerBudget;
 
-/// The temporal pattern of one mini-GOP (`structure.rs`): every picture
-/// references one earlier picture, in coding order.
+/// The temporal pattern of one mini-GOP (`structure.rs`). In the first three
+/// every picture references one earlier picture and is coded in display order;
+/// the B patterns ([`Self::reorders`]) code a picture before the one shown just
+/// before it, in a stream with a frame of delay (`structure.delay_frames`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TemporalPattern {
     /// Each picture references the one before it (period 1).
@@ -17,33 +19,55 @@ pub enum TemporalPattern {
     /// L1T3: T0 T2 T1 T2, the T1 picture referenced by the second T2
     /// (period 4).
     ThreeLayer,
+    /// Pairs (period 2): a picture predicted from the base picture two before
+    /// it, then the one shown between the two, from both.
+    Pairs,
+    /// Pairs of pairs (period 4): as [`Self::Pairs`], but every second anchor
+    /// predicts from the one before the whole mini-GOP, and the anchor
+    /// halfway serves its own mini-GOP only.
+    LayeredPairs,
 }
 
 impl TemporalPattern {
-    /// The patterns, fewest layers first.
-    pub const ALL: [Self; 3] = [Self::Flat, Self::TwoLayer, Self::ThreeLayer];
+    /// The patterns, in the order of their codes ([`Self::code`]).
+    pub const ALL: [Self; 5] = [
+        Self::Flat,
+        Self::TwoLayer,
+        Self::ThreeLayer,
+        Self::Pairs,
+        Self::LayeredPairs,
+    ];
 
-    /// Pictures in one mini-GOP of the pattern.
+    /// The pattern's code in `rate.structure_force`, from 1 (0 names none).
     #[must_use]
-    pub const fn period(self) -> u32 {
-        match self {
-            Self::Flat => 1,
-            Self::TwoLayer => 2,
-            Self::ThreeLayer => 4,
-        }
+    pub const fn code(self) -> u8 {
+        self as u8 + 1
     }
 
-    /// Temporal layers the pattern uses.
+    /// The pattern of `code` ([`Self::code`]).
+    #[must_use]
+    pub fn of_code(code: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|pattern| pattern.code() == code)
+    }
+
+    /// Whether it codes pictures out of display order.
+    #[must_use]
+    pub const fn reorders(self) -> bool {
+        matches!(self, Self::Pairs | Self::LayeredPairs)
+    }
+
+    /// Temporal layers its pictures are budgeted in. A B pattern's are one
+    /// layer's, told apart by their places on the QP cadence.
     #[must_use]
     pub const fn layers(self) -> u8 {
         match self {
-            Self::Flat => 1,
+            Self::Flat | Self::Pairs | Self::LayeredPairs => 1,
             Self::TwoLayer => 2,
             Self::ThreeLayer => 3,
         }
     }
 
-    /// The pattern of `layers` temporal layers (1 to 3).
+    /// The pattern of `layers` temporal layers (1 to 3) coded in order.
     #[must_use]
     pub const fn of_layers(layers: u8) -> Option<Self> {
         match layers {
@@ -52,6 +76,64 @@ impl TemporalPattern {
             3 => Some(Self::ThreeLayer),
             _ => None,
         }
+    }
+}
+
+/// Where a picture stands in coding order against display order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodingPlace {
+    /// After every picture shown before it.
+    #[default]
+    InOrder,
+    /// Before the picture shown just before it.
+    Anchor,
+    /// After the anchor shown just after it.
+    Between,
+}
+
+/// What a picture is in its B pattern ([`TemporalPattern::reorders`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReorderedPicture {
+    /// The pattern it is coded in.
+    pub pattern: TemporalPattern,
+    /// Its coding place. [`CodingPlace::InOrder`] where the mini-GOP was cut:
+    /// the picture has no partner and is coded as a flat one.
+    pub place: CodingPlace,
+    /// Its layer in the pattern: 0 the base pictures later mini-GOPs predict
+    /// from, the highest the pictures between, which nothing predicts from.
+    pub layer: u8,
+    /// The temporal id it is signalled with, within the stream's.
+    pub temporal_id: u8,
+}
+
+/// A set of temporal patterns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PatternSet(u8);
+
+impl PatternSet {
+    /// The set of `patterns`.
+    #[must_use]
+    pub fn of(patterns: impl IntoIterator<Item = TemporalPattern>) -> Self {
+        Self(patterns.into_iter().fold(0, |set, p| set | 1 << p as u8))
+    }
+
+    /// Whether it holds `pattern`.
+    #[must_use]
+    pub const fn contains(self, pattern: TemporalPattern) -> bool {
+        self.0 >> pattern as u8 & 1 == 1
+    }
+
+    /// Its patterns, in the order of [`TemporalPattern::ALL`].
+    pub fn iter(self) -> impl Iterator<Item = TemporalPattern> {
+        TemporalPattern::ALL
+            .into_iter()
+            .filter(move |&pattern| self.contains(pattern))
+    }
+
+    /// Its only pattern, where it holds one.
+    #[must_use]
+    pub fn only(self) -> Option<TemporalPattern> {
+        self.iter().next().filter(|_| self.0.is_power_of_two())
     }
 }
 
@@ -166,6 +248,15 @@ pub struct StretchFacts {
     /// pictures): how much of a boosted picture the rest inherit (low:
     /// much).
     pub inheritance_loss: Option<f32>,
+    /// With a frame of delay: mean motion of the superblocks a picture, luma
+    /// samples (`block_motion.rs`, about an eight-picture window).
+    pub block_motion: Option<f32>,
+    /// With a frame of delay: mean change of that motion from one picture
+    /// interval to the next, luma samples.
+    pub motion_change: Option<f32>,
+    /// With a frame of delay: share of the superblocks whose motion changed
+    /// much, 0..1.
+    pub uneven_motion_share: Option<f32>,
 }
 
 /// The choice the encoder offers at a decision point
@@ -180,7 +271,8 @@ pub struct StructureOptions<'a> {
     /// repeat on a base place shifts (it takes no place). A flat boundary
     /// offers cadences where it is a multiple of four.
     pub cadence_distance: u64,
-    /// The legal patterns, never empty, fewest layers first.
+    /// The legal patterns, never empty, in the order of
+    /// [`TemporalPattern::ALL`]: those the stream's layers and its delay admit.
     pub options: &'a [StructureOption<'a>],
     /// The pattern last committed (for switch costs and hysteresis).
     pub current: TemporalPattern,

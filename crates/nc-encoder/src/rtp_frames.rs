@@ -8,7 +8,8 @@
 use nc_rtp::{InterLayer, LayerFrame, LayerStructure};
 
 use crate::backend::{CodecBackend, FrameType};
-use crate::encoder::{EncodedFrame, Encoder};
+use crate::encoder::Encoder;
+use crate::sent_units::SentUnit;
 use crate::spatial::InterLayerMode;
 
 /// Picture sizes on the wire are 16-bit (Dependency Descriptor render
@@ -44,28 +45,26 @@ pub fn rtp_layer_structure<B: CodecBackend>(encoder: &Encoder<B>) -> LayerStruct
     }
 }
 
-/// The layer pictures of one coded frame, in decode order (empty when it
-/// was dropped or held: nothing is sent).
+/// The frames of one unit to send, in decode order: the unit as one, or each of its
+/// spatial layers. A pair's hidden picture is part of the frame of the unit it
+/// is in (docs/handoff/rtp.md "B frames").
 #[must_use]
-pub fn rtp_layer_frames(frame: &EncodedFrame) -> Vec<LayerFrame> {
-    if frame.data.is_empty() {
-        return Vec::new();
-    }
-    if frame.layers.is_empty() {
-        let metadata = &frame.metadata;
+pub fn rtp_layer_frames(unit: &SentUnit) -> Vec<LayerFrame> {
+    if unit.layers.is_empty() {
+        let shows = &unit.shows;
         return vec![LayerFrame {
             spatial_id: 0,
-            temporal_id: metadata.temporal_layer,
-            frame_number: metadata.index,
-            references: metadata.references.iter().collect(),
-            key: metadata.frame_type == FrameType::Key,
+            temporal_id: shows.temporal_layer,
+            frame_number: unit.number,
+            references: unit.reference_numbers.clone(),
+            key: !unit.codes.is_empty() && shows.frame_type == FrameType::Key,
             inter_layer: false,
-            context_saved: metadata.context_saved,
+            context_saved: shows.context_saved,
+            disposable: unit.disposable,
             range: None,
         }];
     }
-    frame
-        .layers
+    unit.layers
         .iter()
         .map(|layer| LayerFrame {
             spatial_id: layer.spatial_id,
@@ -78,6 +77,7 @@ pub fn rtp_layer_frames(frame: &EncodedFrame) -> Vec<LayerFrame> {
             inter_layer: layer.inter_layer_ref,
             range: Some(layer.byte_offset..layer.byte_offset + layer.byte_len),
             context_saved: false,
+            disposable: unit.disposable,
         })
         .collect()
 }

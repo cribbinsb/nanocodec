@@ -31,8 +31,8 @@ use super::spatial_encode::SpatialReferenceStats;
 use crate::backend::{CodecBackend, FrameType};
 use crate::rate_control::RateControlConfig;
 use crate::rate_control::api::{
-    FrameKind, FrameParams, KeyCause, LayerDue, PictureIds, RateControl, ReceiverReport,
-    ReferenceAreas, kept_prefix,
+    CodingPlace, FrameKind, FrameParams, KeyCause, LayerDue, PictureIds, RateControl,
+    ReceiverReport, ReferenceAreas, kept_prefix,
 };
 use crate::rate_control::default_controller::spatial::SpatialUnitDrop;
 use crate::spatial::{MAX_SPATIAL_LAYERS, SpatialLayerPlan, TemporalUnitPlan};
@@ -164,7 +164,11 @@ impl<B: CodecBackend> Encoder<B> {
     /// Ask the plugged controller which of the input's due layers to code
     /// (`RateControl::plan_unit`), before any is analysed: the input is a
     /// scheduled key when `scheduled_key`. The answer is clamped
-    /// ([`kept_prefix`]); 0 drops the whole input.
+    /// ([`kept_prefix`]); 0 drops the whole input. A unit between two anchors is coded
+    /// or dropped as one: an upper layer's anchor without a picture between would be
+    /// coded in the unit that shows it, after the lower layer's header
+    /// (`spatial/pair_framing.rs`), and dav1d then gives both layers' pictures
+    /// (`SpatialStructure::pairs_next`).
     pub(super) fn plugged_unit_plan(&mut self, scheduled_key: bool) -> SpatialUnitDrop {
         let spatial = self.spatial.as_ref().expect("spatial mode");
         let frame_drop = self.plugged.as_ref().is_some_and(|p| p.config.frame_drop);
@@ -194,7 +198,15 @@ impl<B: CodecBackend> Encoder<B> {
         let Some(plugged) = self.plugged.as_mut() else {
             return SpatialUnitDrop::KeepLayers(spatial.config.layers);
         };
-        match kept_prefix(due, plugged.control.plan_unit(due)) {
+        let kept = kept_prefix(due, plugged.control.plan_unit(due));
+        let between = spatial.structure.place() == CodingPlace::Between;
+        let kept = if between && usize::from(kept) < due.len() {
+            let whole = due.iter().all(|layer| layer.droppable);
+            if whole { 0 } else { due.len() as u8 }
+        } else {
+            kept
+        };
+        match kept {
             0 => SpatialUnitDrop::Unit,
             kept => SpatialUnitDrop::KeepLayers(kept),
         }
@@ -268,6 +280,10 @@ impl<B: CodecBackend> Encoder<B> {
         let references = plan.references;
         let intra = plan.frame_type == FrameType::Key;
         let inheritance_strength = self.inheritance_strength(analysis, &references);
+        // Scene: how does the camera move, and how much of the change does
+        // motion compensation remove?
+        let motion =
+            analysis.and_then(|a| self.cadence_motion(a.scene(), references.reference.distance));
         // The schedule's own horizon (`Encoder::key_horizon`), read once the
         // unit is recorded, in the layer's pictures: a late periodic key
         // counts to the deadline it has not served, a requested one a period.
@@ -279,14 +295,18 @@ impl<B: CodecBackend> Encoder<B> {
         // layered single-layer picture's (`plugged_cadence`: position,
         // period, base on T0); none on a restart, nor on a flat layer (the
         // single-layer flat cadence is that stream's own, not a layer's).
-        let cadence = (!restart && references.position.layers > 1)
-            .then(|| self.plugged_cadence(plan.layer_frame_index, references.position))
-            .flatten();
+        // With a frame of delay a B pattern's pictures have theirs, as in a
+        // single-layer stream.
+        let cadence = (!restart
+            && (references.position.layers > 1 || references.reordered.is_some()))
+        .then(|| self.plugged_cadence(plan.layer_frame_index, references.position))
+        .flatten();
+        let passed_places = self.spatial.as_ref().map_or(0, |s| s.passed_places);
         let Some(mut plugged) = self.plugged.take() else {
             return;
         };
         let reserve = plugged.unit.container_reserve(room_bytes, |lengths, last| {
-            self.backend.spatial_unit_overhead_bytes(lengths, last)
+            self.unit_container_bytes(lengths, last)
         });
         let size = (self.layer.width, self.layer.height);
         let blocks = plugged
@@ -304,6 +324,8 @@ impl<B: CodecBackend> Encoder<B> {
             referenced: !references.is_disposable(),
             droppable: false,
             protected_after: 0,
+            // Looked for only where the pattern is chosen
+            // (`TemporalStructure::observe_prediction`), not beside layers.
             scene_change: false,
             key_cause: restart.then(|| {
                 // An enhancement repair is requested (a receiver's loss);
@@ -314,7 +336,7 @@ impl<B: CodecBackend> Encoder<B> {
             repeat: false,
             hold: None,
             cadence,
-            complexity: complexity(analysis, references.reference.distance, self.layer.width),
+            complexity: complexity(analysis, motion),
             reference_step: plugged.slot_steps[references.reference.slot].filter(|_| !intra),
             hard_room_bits: plugged.strict.then(|| {
                 let reserve = BITS_PER_BYTE * reserve as u64;
@@ -328,6 +350,8 @@ impl<B: CodecBackend> Encoder<B> {
                 primary: referenced.next().filter(|_| !intra),
                 secondary: referenced.next(),
             },
+            reordered: references.reordered,
+            passed_places,
             inheritance_strength,
             // A forced quantizer is refused on a spatial stream
             // (`Encoder::force_next_quantizer`).
@@ -337,6 +361,26 @@ impl<B: CodecBackend> Encoder<B> {
         let dropped = self.plugged_decide(&mut plugged, &frame, analysis);
         debug_assert!(!dropped, "a picture that is not droppable is never dropped");
         self.plugged = Some(plugged);
+    }
+
+    /// What the container adds to the unit being coded, of pictures of `lengths` bytes
+    /// whose last ends in `last_byte` (`None`: not known yet): with a frame of
+    /// delay the unit between is charged both units of its pair, which only then
+    /// have their sizes, and the anchor unit nothing.
+    fn unit_container_bytes(&self, lengths: &[usize], last_byte: Option<u8>) -> usize {
+        let overhead =
+            |lengths: &[usize], last| self.backend.spatial_unit_overhead_bytes(lengths, last);
+        let Some(spatial) = self.spatial.as_ref() else {
+            return 0;
+        };
+        match (spatial.structure.place(), spatial.hidden.as_ref()) {
+            (CodingPlace::Anchor, _) => 0,
+            (CodingPlace::Between, Some(hidden)) => {
+                let between = std::array::from_fn(|layer| lengths.get(layer).copied());
+                hidden.container_bytes(&between, B::SPATIAL_FRAMING, overhead)
+            }
+            _ => overhead(lengths, last_byte),
+        }
     }
 
     /// The active layer's reference counters before its picture is coded,
@@ -389,8 +433,7 @@ impl<B: CodecBackend> Encoder<B> {
         lengths[unit.kept] = data.len();
         let kept = unit.kept + 1;
         let container_bytes = if kept == unit.pictures {
-            self.backend
-                .spatial_unit_overhead_bytes(&lengths[..kept], data.last().copied())
+            self.unit_container_bytes(&lengths[..kept], data.last().copied())
         } else {
             0
         };

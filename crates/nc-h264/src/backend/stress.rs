@@ -13,7 +13,9 @@
 //! - inter macroblocks: the macroblock partition and each partition's
 //!   vector, the transform size, dropped residual (per 8x8 luma block, per
 //!   chroma component, or all of it, which makes `P_Skip` likely) and coding
-//!   a skippable macroblock as `P_L0_16x16` instead.
+//!   a skippable macroblock as `P_L0_16x16` instead;
+//! - in B slices, the derived motion in place of the engine's (`B_Skip` and
+//!   `B_Direct_16x16`, with vectors that differ between quadrants).
 //!
 //! Real encodes never construct [`RandomSyntax`]; the backend's normal
 //! decision code only checks whether it exists.
@@ -21,8 +23,9 @@
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{Block, DebugRng, Mv, PredictionMode};
 
-use super::{H264Backend, MbChoice};
+use super::{H264Backend, InterMotion, MbChoice};
 use crate::cabac::CABAC_INIT_IDC_COUNT;
+use crate::cabac::SliceKind;
 use crate::deblock::{
     DEBLOCK_IDC_NO_SLICE_EDGES, DEBLOCK_IDC_OFF, DEBLOCK_IDC_ON, DEBLOCK_OFFSET_DIV2_MAX,
     DeblockControl,
@@ -67,6 +70,9 @@ const TRANSFORM_4X4_CHANCE: u64 = 128;
 /// Chance (in 1/256) that a macroblock which could be `P_Skip` is coded as
 /// `P_L0_16x16` with zero `mvd` and no residual instead.
 const KEEP_CODED_CHANCE: u64 = 64;
+/// Chance (in 1/256) that a macroblock of a B slice takes the derived motion
+/// of `B_Direct_16x16`, whatever its vectors in each quadrant.
+const DIRECT_CHANCE: u64 = 96;
 
 /// The random source and the choices made for the macroblock being coded.
 #[derive(Debug, Clone)]
@@ -128,6 +134,41 @@ impl RandomSyntax {
     /// Whether the current macroblock must not become `P_Skip`.
     pub(super) fn keeps_coded(&self) -> bool {
         self.keep_coded
+    }
+
+    /// The residual parts an inter macroblock drops, its transform size, and
+    /// whether it stays coded where it could be skipped.
+    pub(super) fn residual(&mut self) -> ResidualSkip {
+        let mut zero = ResidualSkip::NONE;
+        if self.rng.chance(DROP_ALL_CHANCE) {
+            zero.luma_quadrants = ALL_QUADRANTS;
+        } else {
+            for b8 in 0..4 {
+                if self.rng.chance(DROP_PART_CHANCE) {
+                    zero.luma_quadrants |= 1 << b8;
+                }
+            }
+            zero.chroma = [
+                self.rng.chance(DROP_PART_CHANCE),
+                self.rng.chance(DROP_PART_CHANCE),
+            ];
+        }
+        if zero.luma_quadrants == ALL_QUADRANTS {
+            zero.luma = true;
+            zero.chroma = [true; 2];
+        }
+        self.inter_kind = if self.rng.chance(TRANSFORM_4X4_CHANCE) {
+            ResidualKind::Inter
+        } else {
+            ResidualKind::Inter8x8
+        };
+        self.keep_coded = self.rng.chance(KEEP_CODED_CHANCE);
+        zero
+    }
+
+    /// Whether a macroblock of a B slice takes the derived motion.
+    pub(super) fn takes_direct(&mut self) -> bool {
+        self.rng.chance(DIRECT_CHANCE)
     }
 
     /// A random element of `options` (not empty).
@@ -302,31 +343,16 @@ impl H264Backend {
                 }
             }
         }
-        let mut zero = ResidualSkip::NONE;
-        if rng.chance(DROP_ALL_CHANCE) {
-            zero.luma_quadrants = ALL_QUADRANTS;
-        } else {
-            for b8 in 0..4 {
-                if rng.chance(DROP_PART_CHANCE) {
-                    zero.luma_quadrants |= 1 << b8;
-                }
-            }
-            zero.chroma = [rng.chance(DROP_PART_CHANCE), rng.chance(DROP_PART_CHANCE)];
-        }
-        if zero.luma_quadrants == ALL_QUADRANTS {
-            zero.luma = true;
-            zero.chroma = [true; 2];
-        }
-        random.inter_kind = if random.rng.chance(TRANSFORM_4X4_CHANCE) {
-            ResidualKind::Inter
-        } else {
-            ResidualKind::Inter8x8
-        };
-        random.keep_coded = random.rng.chance(KEEP_CODED_CHANCE);
+        let zero = random.residual();
         if !self.refresh_allows_quadrants(x, &mvs) {
             (partition, mvs) = (MbPartition::P16x16, [mv; 4]);
         }
+        if self.slice == SliceKind::B
+            && let Some(direct) = self.random_direct(block)
+        {
+            (partition, mvs) = (MbPartition::P8x8, direct);
+        }
         predict_inter(&self.mc, reference, x, y, &mvs, pred);
-        (MbChoice::Inter { partition, mvs }, zero)
+        (MbChoice::Inter(InterMotion::single(partition, mvs)), zero)
     }
 }

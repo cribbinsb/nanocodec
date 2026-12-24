@@ -68,6 +68,13 @@
 use nc_analysis::noise::LUMA_SIGMA_PER_LEVEL_SIGMA;
 use nc_common::detmath::DetMath;
 
+/// Whether a picture is on the reuse chain: a `key`, or one that later
+/// mini-GOPs predict from (`referenced`, in `layer` 0 of its pattern). The term
+/// sees only those, so that each measures its reuse against the one before.
+pub(crate) const fn on_reuse_chain(key: bool, layer: u8, referenced: bool) -> bool {
+    key || (layer == 0 && referenced)
+}
+
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
 
 /// QP units finer per octave of `1 + R` (reuse count): the step scales with

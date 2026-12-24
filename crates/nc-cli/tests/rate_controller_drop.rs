@@ -7,7 +7,8 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Decision, Encoder, EncoderConfig, Feedback, FrameParams, FrameRate, ParamOverrides, RateConfig,
-    RateControl, RateControlConfig, Retry, StreamSignal,
+    RateControl, RateControlConfig, Retry, StreamSignal, StructureChoice, StructureOptions,
+    TemporalPattern,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -70,10 +71,12 @@ impl RateControl for DropOne {
 /// An H.264 encoder of `layers` temporal layers: a layered stream fixed at
 /// its pattern (not adaptive, which would hold this small picture flat).
 fn encoder(layers: u8) -> Encoder<nc_h264::H264Backend> {
+    encoder_of(layers, layers == 1)
+}
+
+fn encoder_of(layers: u8, adaptive: bool) -> Encoder<nc_h264::H264Backend> {
     let mut params = ParamOverrides::default();
-    if layers > 1 {
-        params.set("layers.adaptive", 0.0);
-    }
+    params.set("layers.adaptive", f32::from(u8::from(adaptive)));
     let config = EncoderConfig {
         codec: nc_encoder::Codec::H264,
         width: WIDTH,
@@ -174,4 +177,71 @@ fn a_droppable_picture_is_told_the_protected_pictures_after_it() {
         lookahead(2),
         [(1, true, 1), (0, false, 0), (1, true, 1), (0, false, 0)]
     );
+}
+
+/// Chooses one L1T3 mini-GOP, then flat ones, and drops the first input that
+/// may be dropped in sub-layer 0: the first of the flat ones.
+#[derive(Default)]
+struct DropAtTheSwitch {
+    asked: usize,
+    dropped: bool,
+}
+
+impl RateControl for DropAtTheSwitch {
+    fn configure(&mut self, _: &RateConfig) {}
+
+    fn advance(&mut self, _: Duration) {}
+
+    fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
+        if frame.droppable && frame.temporal == 0 && !self.dropped {
+            self.dropped = true;
+            return Decision::Drop;
+        }
+        Decision::code(STEP)
+    }
+
+    fn feedback(&mut self, _: Feedback<'_>) -> Option<Retry> {
+        None
+    }
+
+    fn plan_structure(&mut self, _: &StructureOptions<'_>) -> StructureChoice {
+        self.asked += 1;
+        StructureChoice::Pattern {
+            pattern: if self.asked == 1 {
+                TemporalPattern::ThreeLayer
+            } else {
+                TemporalPattern::Flat
+            },
+            flat_cadence: None,
+        }
+    }
+}
+
+/// An input dropped where flat mini-GOPs follow layered ones leaves the next
+/// input to start them, and the decoder shows what was coded.
+#[test]
+fn a_drop_at_a_switch_to_flat_keeps_the_new_pattern() {
+    let mut encoder = encoder_of(3, true);
+    let mut rate = RateControlConfig::new(500_000);
+    rate.frame_drop = true;
+    encoder
+        .set_rate_controller(Box::<DropAtTheSwitch>::default(), rate)
+        .unwrap();
+    let mut decoder = nc_h264::Decoder::new();
+    let mut layers = Vec::new();
+    for index in 0..FRAMES {
+        let coded = encoder.encode(&frame(index));
+        layers.push((!coded.metadata.dropped).then_some(coded.metadata.temporal_layer));
+        if !coded.metadata.dropped {
+            let shown = decoder.decode(&coded.data).unwrap();
+            for plane in PlaneIndex::ALL {
+                let recon = encoder.reconstruction().plane(plane);
+                let same = shown.plane(plane).view().rows().eq(recon.view().rows());
+                assert!(same, "input {index}, {plane:?}");
+            }
+        }
+    }
+    let mut expected = vec![Some(0); FRAMES];
+    expected[..5].copy_from_slice(&[Some(0), Some(2), Some(1), Some(2), None]);
+    assert_eq!(layers, expected);
 }

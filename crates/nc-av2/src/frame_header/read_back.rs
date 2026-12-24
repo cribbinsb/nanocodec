@@ -3,7 +3,7 @@
 //! [`crate::general::frame_header`].
 use super::{
     DELTA_Q_BITS, InterHeader, KeyframeHeader, LOG_SWITCHABLE_FILTERS, PRIMARY_REF_BITS,
-    REFERENCE_COUNT_BITS, REFERENCE_SLOTS, REFRESH_ALL, SLOT_BITS, primary_reference, validate,
+    PRIMARY_REF_NONE, REFERENCE_COUNT_BITS, REFERENCE_SLOTS, REFRESH_ALL, SLOT_BITS, validate,
     validate_inter,
 };
 use crate::ccso::CcsoParams;
@@ -108,15 +108,20 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
 }
 
 /// Read what [`write_primary_reference`] writes, or the form that leaves
-/// the primary reference to the decoder; returns whether the frame
-/// inherits a reference's CDFs and whether the decoder chooses which.
-fn read_primary_reference(bits: &mut BitReader<'_>) -> Result<(bool, bool)> {
+/// the primary reference to the decoder; returns the rank whose CDFs the
+/// frame inherits (rank 0 where the decoder chooses) and whether the
+/// decoder chooses.
+fn read_primary_reference(bits: &mut BitReader<'_>) -> Result<(Option<u8>, bool)> {
     let signalled = bits.read_bit()?;
-    let cross_frame_context = !bits.read_bit()?;
-    if signalled && bits.read_bits(PRIMARY_REF_BITS)? != primary_reference(cross_frame_context) {
+    let inherits = !bits.read_bit()?;
+    if !signalled {
+        return Ok((inherits.then_some(0), true));
+    }
+    let rank = bits.read_bits(PRIMARY_REF_BITS)?;
+    if inherits == (rank == PRIMARY_REF_NONE) {
         return Err(DecodeError::Unsupported("AV2 primary reference context"));
     }
-    Ok((cross_frame_context, !signalled))
+    Ok((inherits.then_some(rank as u8), false))
 }
 
 /// `allow_screen_content_tools` where the sequence leaves it to the frame,
@@ -233,7 +238,9 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
             tx_set: TxSetMode::IntraDct,
             levels: LevelCoding::Plain,
             adaptive_cdf: false,
-            cross_frame_context: false,
+            context_reference: None,
+            shown_later: false,
+            compound: false,
             derived_primary: false,
             refresh_flags: REFRESH_ALL,
             reference: seq.layering.explicit_references.then_some(0),
@@ -256,10 +263,13 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         return Err(DecodeError::Malformed("AV2 frame sequence id mismatch"));
     }
     fixed(&mut bits, 1, 1, "AV2 regular intra-only frame")?;
-    fixed(&mut bits, 1, 1, "AV2 delayed picture output")?;
+    let shown_later = !bits.read_bit()?;
+    if shown_later {
+        fixed(&mut bits, 1, 1, "AV2 picture without output")?;
+    }
     fixed(&mut bits, 0, 1, "AV2 frame size override")?;
     let order_hint = bits.read_bits(u32::from(seq.order_hint_bits))? as u16;
-    let (cross_frame_context, derived_primary) = read_primary_reference(&mut bits)?;
+    let (context_reference, derived_primary) = read_primary_reference(&mut bits)?;
     let refresh_flags = bits.read_bits(u32::from(REFERENCE_SLOTS))? as u8;
     let (reference, second_reference) = if seq.layering.explicit_references {
         read_reference_map(&mut bits)?
@@ -284,7 +294,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         ccso,
         transform_select,
     } = read_lossy_tools(&mut bits, seq, (quantizer, false, false))?;
-    fixed(&mut bits, 0, 1, "AV2 compound reference selection")?;
+    let compound = bits.read_bit()?;
     let skip_mode = bits.read_bit()?;
     let tx_set = TxSetMode::from_header(bits.read_bits(tx_type::HEADER_BITS)?)?;
     while !bits.is_byte_aligned() {
@@ -294,16 +304,18 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
     }
     let frame = InterHeader {
         order_hint,
+        shown_later,
         quantizer,
         quant_deltas,
         transform_select,
         tx_set,
         adaptive_cdf,
-        cross_frame_context,
+        context_reference,
         derived_primary,
         refresh_flags,
         reference,
         second_reference,
+        compound,
         deblock,
         cdef,
         ccso,

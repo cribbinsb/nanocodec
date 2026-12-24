@@ -80,7 +80,48 @@ pub(crate) fn predict_cu_view(
             let field = model.field(cu.width(), cu.height());
             crate::affine::predict(dsp, reference, plane, cu, &field, prediction);
         }
+        Motion::Pair(_) => unreachable!("a pair predicts from two pictures (predict_pair_into)"),
     }
+}
+
+/// The average of `references` (list 0's picture, then list 1's) at the
+/// quarter-sample vectors `mvs` over `plane` of CU `cu`, into `prediction`
+/// as [`predict_cu_into`] (H.266 §8.5.6.6.2, default weights). `first` is
+/// scratch: list 0's samples, kept between CUs.
+///
+/// On the quarter-sample grid both the filters and the average are HEVC's
+/// (eq. 8-251), so its two-list kernels do the work.
+pub(crate) fn predict_pair_into(
+    dsp: &Dsp,
+    references: [&Picture; 2],
+    plane: PlaneIndex,
+    cu: &Block,
+    mvs: [Mv16; 2],
+    (first, prediction): (&mut Vec<i16>, &mut Vec<u8>),
+) {
+    debug_assert!(mvs.into_iter().all(on_hevc_grid));
+    let shift = usize::from(plane != PlaneIndex::Y);
+    let at = (cu.x >> shift, cu.y >> shift);
+    let (w, h) = (cu.width() >> shift, cu.height() >> shift);
+    let filter = if plane == PlaneIndex::Y {
+        Filter::HevcLuma
+    } else {
+        Filter::HevcChroma
+    };
+    let size = BlockSize::new(w, h).expect("prediction blocks are 4..64 a side");
+    if first.len() < w * h {
+        first.resize(w * h, 0);
+    }
+    let first = &mut first[..w * h];
+    prediction.resize(w * h, 0);
+    let [preceding, following] = references.map(|picture| picture.plane(plane));
+    with_window(filter, preceding, at, (w, h), mvs[0], |window, frac| {
+        dsp.predict_compound(filter, size, window, frac, first, w);
+    });
+    let mut out = packed(prediction, (w, h));
+    with_window(filter, following, at, (w, h), mvs[1], |window, frac| {
+        dsp.hevc_predict_bi(filter, size, window, frac, (first, w), &mut out);
+    });
 }
 
 /// Predict the `w`x`h` luma block at `(x, y)` from `reference` displaced by
@@ -138,15 +179,34 @@ pub(crate) fn predict_with<T: Pixel>(
     mv: Mv16,
     out: &mut PlaneViewMut<'_, T>,
 ) {
+    let size = BlockSize::new(w, h).expect("prediction blocks are 4..64 a side");
+    with_window(filter, reference, (x, y), (w, h), mv, |window, frac| {
+        dsp.predict(filter, size, window, frac, out);
+    });
+}
+
+/// `run` on the `filter` window of the `w`x`h` block at `(x, y)` of
+/// `reference` displaced by `mv`, clamped to the picture past its padding,
+/// and the vector's sub-sample parts.
+#[inline]
+fn with_window<T: Pixel>(
+    filter: Filter,
+    reference: &Plane<T>,
+    (x, y): (usize, usize),
+    (w, h): (usize, usize),
+    mv: Mv16,
+    run: impl FnOnce(&PlaneView<'_, T>, (usize, usize)),
+) {
     let ((wx, wy), frac) = window_of(filter, (x, y), mv);
     let (ww, wh) = (w + filter.taps() - 1, h + filter.taps() - 1);
-    let size = BlockSize::new(w, h).expect("prediction blocks are 4..64 a side");
     if let Some(window) = reference.region(wx as isize, wy as isize, ww, wh) {
-        dsp.predict(filter, size, &window, frac, out);
+        run(&window, frac);
     } else {
         let samples = gather(reference, wx, wy, ww, wh);
-        let window = PlaneView::new(&samples, ww, ww, wh).expect("gathered window");
-        dsp.predict(filter, size, &window, frac, out);
+        run(
+            &PlaneView::new(&samples, ww, ww, wh).expect("gathered window"),
+            frac,
+        );
     }
 }
 

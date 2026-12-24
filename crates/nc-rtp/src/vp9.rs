@@ -7,11 +7,16 @@
 //! (§4.3); the descriptor carries a 15-bit picture ID, the layer indices,
 //! and either the references as picture-ID diffs (flexible mode, `F = 1`)
 //! or a TL0PICIDX (non-flexible mode). The SS goes on the first packet of a
-//! key picture (§4.2.1). A superframe is never sent whole: the caller
-//! gives each frame's byte range.
+//! key picture (§4.2.1). The spatial layers of a superframe are sent apart: the
+//! caller gives each frame's byte range. A superframe that bundles a hidden
+//! frame with the one shown goes whole, as one picture. That departs from a MUST:
+//! §4.2 gives a frame with `show_frame` 0 a picture ID of its own, and all
+//! frames of a picture one `show_frame`. Chrome plays only this form
+//! (docs/handoff/rtp.md "B frames" has the measurement).
 
 use crate::error::{Result, RtpError};
 use crate::payload::{FrameTag, OutPayload, PacketInfo, ParsedPayload, Piece};
+use crate::vp9_pair;
 
 /// First octet bits (§4.2).
 const I_PICTURE_ID: u8 = 0x80;
@@ -229,6 +234,8 @@ pub(crate) struct FrameToSend<'a> {
     pub data: &'a [u8],
     pub index: usize,
     pub descriptor: Descriptor,
+    /// Where a second frame starts in `data` (`vp9_pair.rs`).
+    pub second: Option<usize>,
 }
 
 /// Fragment each frame into payloads of at most `budget` bytes; the SS
@@ -247,9 +254,12 @@ pub(crate) fn packetize(frames: &[FrameToSend<'_>], budget: usize) -> Result<Vec
         if frame.data.is_empty() {
             return Err(RtpError::Malformed("empty VP9 frame"));
         }
-        let count = frame.data.len().div_ceil(capacity);
-        let size = frame.data.len().div_ceil(count);
-        for (index, chunk) in frame.data.chunks(size).enumerate() {
+        let lengths = vp9_pair::chunk_lengths(frame.data, frame.second, capacity);
+        let count = lengths.len();
+        let mut rest = frame.data;
+        for (index, length) in lengths.into_iter().enumerate() {
+            let (chunk, after) = rest.split_at(length);
+            rest = after;
             let mut descriptor = frame.descriptor.clone();
             descriptor.start = index == 0;
             descriptor.end = index == count - 1;
@@ -304,6 +314,7 @@ pub(crate) fn depacketize(
             start: d.start,
             end: d.end,
             references,
+            disposable: false,
             spatial_id: sid,
             temporal_id: tid,
         }
@@ -386,6 +397,7 @@ mod tests {
         let frame = FrameToSend {
             data: &data,
             index: 0,
+            second: None,
             descriptor: Descriptor {
                 picture_id: Some(1),
                 flexible: true,

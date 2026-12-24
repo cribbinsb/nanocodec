@@ -31,8 +31,6 @@ const ENCODER_COLUMNS: &str = "width,height,key_loan_bits,buffer_overflows,repla
 /// The encoder's facts of one input after it was encoded, for its line.
 #[derive(Clone, Debug)]
 pub(super) struct InputFacts {
-    /// Input ordinal, as the trace numbers inputs (`InputRow::input`).
-    index: u64,
     /// The coded picture size.
     size: (usize, usize),
     /// The encoder's overflow count and the quantizer as `--qp-replay`
@@ -46,17 +44,15 @@ pub(super) struct InputFacts {
 }
 
 impl InputFacts {
-    /// The facts of input `index`, just encoded in `encode_us` at `size`.
+    /// The facts of the input just encoded in `encode_us` at `size`.
     pub(super) fn of<B: CodecBackend>(
         encoder: &Encoder<B>,
-        index: u64,
         size: (usize, usize),
         encode_us: u128,
     ) -> Self {
         // The loan comes with the controller's state, read once below.
         let stats = encoder.rate_buffer_stats();
         Self {
-            index,
             size,
             overflows: stats.map_or(0, |s| s.buffer_overflows),
             replay_qp: stats.map_or(0, |s| s.current_quantizer),
@@ -83,6 +79,9 @@ pub(super) struct TracedRateLog {
     /// The facts of inputs whose trace rows have not completed yet (a row
     /// completes at the next input's `advance`).
     pending: VecDeque<InputFacts>,
+    /// The trace's number of the first of them (`InputRow::input`): it counts
+    /// inputs in coding order, as they are noted.
+    first_pending: u64,
 }
 
 impl TracedRateLog {
@@ -95,6 +94,7 @@ impl TracedRateLog {
         Ok(Self {
             lines: 0,
             pending: VecDeque::new(),
+            first_pending: 0,
         })
     }
 
@@ -103,16 +103,18 @@ impl TracedRateLog {
         self.pending.push_back(facts);
     }
 
-    /// The noted facts of input `index`, dropping any older ones.
-    fn facts_of(&mut self, index: u64) -> Option<InputFacts> {
-        while self.pending.front().is_some_and(|f| f.index < index) {
-            self.pending.pop_front();
+    /// The noted facts of the input the trace numbers `input`, dropping any
+    /// older ones.
+    fn facts_of(&mut self, input: u64) -> Option<InputFacts> {
+        while self.first_pending < input && self.pending.pop_front().is_some() {
+            self.first_pending += 1;
         }
-        if self.pending.front()?.index == index {
-            self.pending.pop_front()
-        } else {
-            None
+        if self.first_pending != input {
+            return None;
         }
+        let facts = self.pending.pop_front()?;
+        self.first_pending += 1;
+        Some(facts)
     }
 
     /// Write every completed input to `log` and print every new warning.

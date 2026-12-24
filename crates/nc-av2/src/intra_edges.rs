@@ -622,6 +622,7 @@ mod tests {
                             filter: None,
                             skip_mode: false,
                             reference: 0,
+                            compound: false,
                             chroma_mode: if index % 2 == 0 {
                                 Mode::SmoothVertical
                             } else {

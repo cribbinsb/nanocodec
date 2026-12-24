@@ -12,6 +12,7 @@ mod alf_aps;
 #[cfg(feature = "analysis")]
 mod analysis;
 mod backend;
+mod bi_contexts;
 mod cabac;
 mod cclm;
 mod chroma;
@@ -68,3 +69,5 @@ mod pinned_ffmpeg;
 mod refresh_tests;
 #[cfg(test)]
 mod shape_tests;
+#[cfg(test)]
+mod sub_layer_tests;

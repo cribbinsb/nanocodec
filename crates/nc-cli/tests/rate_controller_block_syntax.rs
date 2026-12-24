@@ -42,7 +42,7 @@ fn frame(index: usize, width: usize) -> Picture {
 
 /// Codes every picture at `step`; with `maps`, its left half `offset`
 /// from it ([`STEP`] and [`FINER`] but in [`Fixed::at`]).
-struct Fixed {
+pub(crate) struct Fixed {
     maps: bool,
     step: f64,
     offset: f64,
@@ -50,7 +50,7 @@ struct Fixed {
 }
 
 impl Fixed {
-    fn boxed(maps: bool) -> Box<Self> {
+    pub(crate) fn boxed(maps: bool) -> Box<Self> {
         Box::new(Self::at(maps, STEP, FINER))
     }
 

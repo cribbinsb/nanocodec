@@ -86,20 +86,24 @@ use crate::config::{ConfigError, EncoderConfig};
 use crate::feedback::ReferencedFrames;
 use crate::layer::LayerPosition;
 use crate::params::{LtrParams, RefreshParams, ResolutionParams, SpatialParams};
+use crate::rate_control::api::{CodingPlace, TemporalPattern};
 use crate::second_reference::second_reference_enabled;
-use crate::structure::{ContextLink, FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
+use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
-use slots::{first_slot, shift_mask, shift_references};
+use slots::{first_slot, shift_references};
 use std::collections::VecDeque;
 
 mod layer_frame;
 mod operating_points;
+mod pair_framing;
 mod slots;
 pub use layer_frame::SpatialLayerFrame;
 pub use operating_points::{
     OperatingPointSpec, ScalabilityMode, base_layer_size, build_operating_points,
     build_three_layer_operating_points, decimated_enhancement_temporal_id, three_layer_sizes,
 };
+pub(crate) use pair_framing::{HiddenUnit, PairLayers, UnitPart};
+pub use pair_framing::{LayerShow, SpatialFraming};
 pub use slots::{
     BASE_SLOT_OFFSET, BASE_TEMPORAL_SLOTS, ENHANCEMENT_TEMPORAL_SLOTS, INTER_LAYER_SCRATCH_MASK,
     INTER_LAYER_SCRATCH_SLOT, SPATIAL_POOL_SLOTS, TOP_ENHANCEMENT_TEMPORAL_SLOTS,
@@ -450,6 +454,9 @@ pub struct SpatialLayerPlan {
     pub references: FrameReferences,
     /// Earlier coded `picture_index` values this picture predicts from.
     pub referenced_pictures: ReferencedFrames,
+    /// The pattern of the mini-GOP this picture starts in its layer, with a frame
+    /// of delay ([`TemporalStructure::pattern_started`]).
+    pub(crate) starts: Option<TemporalPattern>,
 }
 
 impl SpatialLayerPlan {
@@ -520,7 +527,12 @@ pub struct SpatialStructure {
     enhancement_interval: u32,
     inter_layer: InterLayerMode,
     s1_min_temporal_id: u8,
+    /// Where the next unit stands in its mini-GOP ([`Self::start_unit`]).
+    place: CodingPlace,
+    /// The next unit in display order among those not coded.
     tu_index: u64,
+    /// One past the last unit coded, in display order.
+    coded_until: u64,
     last_key_tu: u64,
     next_picture_index: u64,
     coded_counts: [u64; MAX_SPATIAL_LAYERS],
@@ -569,7 +581,9 @@ impl SpatialStructure {
                 interval,
                 inter_layer.active_on_inter_unit(),
             ),
+            place: CodingPlace::InOrder,
             tu_index: 0,
+            coded_until: 0,
             last_key_tu: 0,
             next_picture_index: 0,
             coded_counts: [0; MAX_SPATIAL_LAYERS],
@@ -580,6 +594,92 @@ impl SpatialStructure {
             }),
             repair_layers: [false; MAX_SPATIAL_LAYERS - 1],
         }
+    }
+
+    /// The schedule where units may leave one input late (`structure.delay_frames`,
+    /// `delay.rs`): the B patterns join those offered, or every mini-GOP has the
+    /// pattern `fixed`. Every layer follows, but for a decimated `S1`, whose units
+    /// are too far apart to pair: it is coded in order, in the units it is due in.
+    #[must_use]
+    pub(crate) fn with_delay(mut self, fixed: Option<TemporalPattern>, layered: bool) -> Self {
+        if self.enhancement_interval > 1 && fixed.is_none() {
+            // `S1`'s temporal id is fixed for a fixed phase of its units in `S0`'s
+            // layers: no layered pattern is chosen beside one.
+            self.temporal[0] = TemporalStructure::new(1);
+        }
+        let layers = if self.enhancement_interval > 1 {
+            1
+        } else {
+            usize::from(self.num_layers)
+        };
+        for structure in &mut self.temporal[..layers] {
+            *structure = structure.clone().with_delay(fixed, layered);
+        }
+        self
+    }
+
+    /// The next unit is coded at `place` of its mini-GOP, where the stream has a
+    /// frame of delay: an anchor unit before the one shown ahead of it, which
+    /// follows as the unit between. Set before the unit is planned.
+    pub(crate) fn start_unit(&mut self, place: CodingPlace) {
+        self.place = place;
+        for structure in &mut self.temporal {
+            structure.set_in_order(place == CodingPlace::InOrder);
+        }
+    }
+
+    /// Where the unit being coded stands in its mini-GOP.
+    pub(crate) fn place(&self) -> CodingPlace {
+        self.place
+    }
+
+    /// The display index of the next unit.
+    #[must_use]
+    pub(crate) fn unit_index(&self) -> u64 {
+        self.tu_index + u64::from(self.place == CodingPlace::Anchor)
+    }
+
+    /// [`Self::layer_index`] of `spatial_id`.
+    pub(crate) fn next_layer_index(&self, spatial_id: u8) -> u64 {
+        self.layer_index(usize::from(spatial_id))
+    }
+
+    /// The display index of layer `s`'s next picture among its own.
+    fn layer_index(&self, s: usize) -> u64 {
+        let ahead = self.place == CodingPlace::Anchor && self.temporal[s].is_delayed();
+        self.coded_counts[s] + u64::from(ahead)
+    }
+
+    /// Layer `s`'s next picture is coded: it takes its place in the layer's
+    /// count.
+    fn count_picture(&mut self, s: usize) {
+        self.coded_counts[s] += if self.temporal[s].is_delayed() {
+            places_taken(self.place)
+        } else {
+            1
+        };
+    }
+
+    /// Layer `s`'s next picture is skipped. The picture between two anchors keeps
+    /// its place in the count; any other is as if it had never come.
+    fn skip_picture(&mut self, s: usize) -> Option<u8> {
+        if self.place == CodingPlace::Between && self.temporal[s].is_delayed() {
+            self.count_picture(s);
+        }
+        self.temporal[s].drop_next()
+    }
+
+    /// Whether the next unit repairs an enhancement layer: a pending repair waits
+    /// while the unit between two anchors is coded (`delay.rs`, "Losses").
+    fn repairs(&self) -> bool {
+        self.place != CodingPlace::Between && self.enhancement_repair_pending()
+    }
+
+    /// The pattern of the mini-GOP the base layer's next picture starts.
+    pub(crate) fn base_pattern_started(&self) -> Option<TemporalPattern> {
+        self.temporal[0]
+            .pattern_started()
+            .filter(|_| !self.restarts_for_repair())
     }
 
     /// Configured spatial layer count (`2` or `3`).
@@ -611,7 +711,7 @@ impl SpatialStructure {
     /// enhancement layer (`next_temporal_unit_layers`).
     #[must_use]
     pub fn restarts_for_repair(&self) -> bool {
-        self.temporal_layers > 1 && self.repair_layers.iter().any(|&r| r)
+        self.temporal_layers > 1 && self.repairs()
     }
 
     /// Forget a pattern staged for a unit that is not coded (held or dropped
@@ -622,30 +722,37 @@ impl SpatialStructure {
         }
     }
 
-    /// Every spatial layer's next mini-GOP takes `pattern` layers (within
+    /// Every spatial layer's next mini-GOP takes `pattern` (within
     /// each layer's own legal patterns): the layers follow the base layer's
     /// choice.
-    pub fn choose_next_pattern(&mut self, pattern: u8) {
+    pub(crate) fn choose_next_pattern(&mut self, pattern: TemporalPattern) {
         let patterns = self.layer_patterns(pattern);
         let layers = usize::from(self.num_layers);
         for (structure, &layer) in self.temporal[..layers].iter_mut().zip(&patterns) {
-            structure.choose_next_pattern(Some(layer));
+            let own = if structure.legal_patterns().contains(pattern) {
+                Some(pattern)
+            } else {
+                TemporalPattern::of_layers(layer)
+            };
+            structure.choose_next_pattern(own);
         }
     }
 
     /// Each spatial layer's temporal layers when the base layer's choice is
-    /// `pattern` layers ([`Self::choose_next_pattern`]: within each layer's
+    /// `pattern` ([`Self::choose_next_pattern`]: within each layer's
     /// own legal patterns); the stream's configured count past the last
     /// layer.
     #[must_use]
-    pub fn layer_patterns(&self, pattern: u8) -> [u8; MAX_SPATIAL_LAYERS] {
+    pub(crate) fn layer_patterns(&self, pattern: TemporalPattern) -> [u8; MAX_SPATIAL_LAYERS] {
         let mut patterns = [self.temporal_layers; MAX_SPATIAL_LAYERS];
         for (slot, structure) in patterns
             .iter_mut()
             .zip(&self.temporal[..usize::from(self.num_layers)])
         {
             let legal = structure.legal_patterns();
-            *slot = pattern.clamp(*legal.start(), *legal.end());
+            let layers = || legal.iter().map(TemporalPattern::layers);
+            let most = layers().filter(|&l| l <= pattern.layers()).max();
+            *slot = most.or_else(|| layers().min()).unwrap_or(1);
         }
         patterns
     }
@@ -670,7 +777,7 @@ impl SpatialStructure {
             return false;
         }
         tu_index >= self.layer_repaired_from_tu[s]
-            && tu_index < self.tu_index
+            && tu_index < self.coded_until
             && !self.layer_non_reference_tus[s].contains(&tu_index)
     }
 
@@ -698,7 +805,7 @@ impl SpatialStructure {
         self.repair_layers.contains(&true)
     }
 
-    /// Next temporal unit's index.
+    /// The index of the next temporal unit shown after those coded.
     #[must_use]
     pub const fn next_tu_index(&self) -> u64 {
         self.tu_index
@@ -715,6 +822,19 @@ impl SpatialStructure {
         }
     }
 
+    /// Whether the next two units can be a pair, the second coded first: not where a
+    /// decimated `S1` is due in the second alone. Its picture would follow the header
+    /// that shows the base layer's anchor in one unit, and dav1d (1.5, browsers') marks
+    /// a new unit on the first picture coded in it, not on a header: it gives the base
+    /// layer's picture too, and WebRTC's receiver, which takes one a unit, falls
+    /// behind.
+    pub(crate) fn pairs_next(&self) -> bool {
+        self.num_layers == 3
+            || self.enhancement_interval == 1
+            || !(self.tu_index + 1 - self.last_key_tu)
+                .is_multiple_of(u64::from(self.enhancement_interval))
+    }
+
     /// Whether `spatial_id` (`0..num_layers`) is scheduled in the next temporal
     /// unit if coded (`key_unit` and a pending repair always schedule all layers).
     #[must_use]
@@ -725,10 +845,10 @@ impl SpatialStructure {
         if spatial_id == 0 || self.num_layers == 3 {
             return true;
         }
-        if key_unit || self.tu_index == 0 || self.enhancement_repair_pending() {
+        if key_unit || self.tu_index == 0 || self.repairs() {
             return true;
         }
-        (self.tu_index - self.last_key_tu).is_multiple_of(u64::from(self.enhancement_interval))
+        (self.unit_index() - self.last_key_tu).is_multiple_of(u64::from(self.enhancement_interval))
     }
 
     /// Preview the base layer's references for the next temporal unit (for
@@ -736,12 +856,13 @@ impl SpatialStructure {
     #[must_use]
     pub fn peek_base(&self, key_unit: bool) -> FrameReferences {
         let key = key_unit || self.tu_index == 0;
-        if !key && self.enhancement_repair_pending() && self.temporal_layers > 1 {
-            let mut refs = self.temporal[0].peek(self.coded_counts[0], true);
+        let index = self.layer_index(0);
+        if !key && self.repairs() && self.temporal_layers > 1 {
+            let mut refs = self.temporal[0].peek(index, true);
             refs.refresh = BASE_TEMPORAL_SLOTS;
             return refs;
         }
-        self.temporal[0].peek(self.coded_counts[0], key)
+        self.temporal[0].peek(index, key)
     }
 
     /// Preview `spatial_id`'s temporal references (`spatial_id >= 1`, with slots
@@ -750,7 +871,7 @@ impl SpatialStructure {
     pub fn peek_layer_temporal(&self, spatial_id: u8) -> FrameReferences {
         let s = usize::from(spatial_id).min(MAX_SPATIAL_LAYERS - 1);
         shift_references(
-            self.temporal[s].peek(self.coded_counts[s], false),
+            self.temporal[s].peek(self.layer_index(s), false),
             layer_slot_offset(spatial_id),
         )
     }
@@ -762,7 +883,7 @@ impl SpatialStructure {
         let s = usize::from(spatial_id);
         s < usize::from(self.num_layers)
             && !key_unit
-            && !self.enhancement_repair_pending()
+            && !self.repairs()
             && self.tu_index > 0
             && self.temporal[s].next_is_droppable()
     }
@@ -812,17 +933,17 @@ impl SpatialStructure {
     /// layers are absent or dropped, and [`Self::layer_is_droppable`]`(0)`): returns
     /// the dropped `temporal_id`.
     pub fn drop_temporal_unit(&mut self) -> u8 {
-        let dropped_tu = self.tu_index;
+        let dropped_tu = self.unit_index();
         for s in 0..usize::from(self.num_layers) {
             push_bounded(&mut self.layer_non_reference_tus[s], dropped_tu);
         }
         for s in 1..usize::from(self.num_layers) {
             if self.layer_due(s as u8, false) && self.enhancement_interval == 1 {
-                let _ = self.temporal[s].drop_next();
+                let _ = self.skip_picture(s);
             }
         }
-        let layer = self.temporal[0].drop_next().unwrap_or(0);
-        self.tu_index += 1;
+        let layer = self.skip_picture(0).unwrap_or(0);
+        self.tu_index += places_taken(self.place);
         layer
     }
 
@@ -837,7 +958,9 @@ impl SpatialStructure {
         let key = key_unit || self.tu_index == 0;
         let repaired = if key {
             self.repair_layers = [false; MAX_SPATIAL_LAYERS - 1];
-            self.last_key_tu = self.tu_index;
+            self.last_key_tu = self.unit_index();
+            [false; MAX_SPATIAL_LAYERS - 1]
+        } else if self.place == CodingPlace::Between {
             [false; MAX_SPATIAL_LAYERS - 1]
         } else {
             std::mem::take(&mut self.repair_layers)
@@ -864,11 +987,13 @@ impl SpatialStructure {
         for (s, &coded) in code_layer.iter().enumerate().take(n).skip(1) {
             let due = any_repair || self.layer_due(s as u8, key);
             if due && !coded && self.enhancement_interval == 1 {
-                let _ = self.temporal[s].drop_next();
+                let _ = self.skip_picture(s);
             }
         }
 
-        let (base, mut lower_slot) = self.advance_base_layer(key, any_repair, code_layer[1]);
+        let s1_reads_base =
+            code_layer[1] && self.inter_layer.active_on_inter_unit() && !self.reads_both_anchors(1);
+        let (base, mut lower_slot) = self.advance_base_layer(key, any_repair, s1_reads_base);
         let mut lower_temporal_id = base.temporal_id;
         let mut upper = [None; MAX_SPATIAL_LAYERS - 1];
         // Upper layers code in order while the layer below them was coded
@@ -904,9 +1029,10 @@ impl SpatialStructure {
             upper[s - 1] = Some(plan);
         }
 
-        let current_tu = self.tu_index;
+        let current_tu = self.unit_index();
         self.record_repair_tracking(current_tu, key, repaired, &base, &upper);
-        self.tu_index += 1;
+        self.tu_index += places_taken(self.place);
+        self.coded_until = self.coded_until.max(current_tu + 1);
         TemporalUnitPlan {
             tu_index: current_tu,
             key_unit: key,
@@ -916,22 +1042,28 @@ impl SpatialStructure {
         }
     }
 
+    /// Whether layer `s`'s next picture is the one between two anchors of its own,
+    /// which are its references: it reads no lower layer.
+    fn reads_both_anchors(&self, s: usize) -> bool {
+        self.place == CodingPlace::Between && self.temporal[s].next_is_between()
+    }
+
     fn advance_base_layer(
         &mut self,
         key: bool,
         cascade_repair: bool,
-        code_s1: bool,
+        s1_reads_base: bool,
     ) -> (SpatialLayerPlan, usize) {
-        let base_layer_index = self.coded_counts[0];
-        self.coded_counts[0] += 1;
+        let base_layer_index = self.layer_index(0);
+        self.count_picture(0);
         let restart_base = key || (cascade_repair && self.temporal_layers > 1);
+        let starts = self.temporal[0].pattern_started().filter(|_| !restart_base);
         let mut base_refs = self.temporal[0].next(base_layer_index, restart_base);
         if key {
             base_refs.refresh = SlotMask::ALL;
         } else if cascade_repair && self.temporal_layers > 1 {
             base_refs.refresh = BASE_TEMPORAL_SLOTS;
-        } else if code_s1 && self.inter_layer.active_on_inter_unit() && base_refs.refresh.is_empty()
-        {
+        } else if s1_reads_base && base_refs.refresh.is_empty() {
             // Disposable S0 frame needed as S1's inter-layer reference in this TU:
             // place it in S0's dedicated scratch slot (4 in 2-layer, 6 in 3-layer)
             // so slots 0..=1 stay untouched.
@@ -943,7 +1075,11 @@ impl SpatialStructure {
         let base_referenced = if key {
             ReferencedFrames::NONE
         } else {
-            ReferencedFrames::from_pair(self.slot_picture[base_refs.reference.slot], None)
+            let following = base_refs.secondary.map(|link| link.slot);
+            ReferencedFrames::from_pair(
+                self.slot_picture[base_refs.reference.slot],
+                following.and_then(|slot| self.slot_picture[slot]),
+            )
         };
         for (slot, held) in self.slot_picture.iter_mut().enumerate() {
             if key || base_refs.refresh.contains(slot) {
@@ -970,6 +1106,7 @@ impl SpatialStructure {
             predicts_from_lower: false,
             references: base_refs,
             referenced_pictures: base_referenced,
+            starts,
         };
         (plan, base_slot_for_s1)
     }
@@ -988,20 +1125,23 @@ impl SpatialStructure {
         let restart_temporal = layer_reset || matches!(mode, UpperLayerMode::RestartIntactTemporal);
         let inter_layer_active = self
             .inter_layer
-            .active_in_unit(matches!(mode, UpperLayerMode::KeyUnit));
-        let layer_index = self.coded_counts[s];
-        self.coded_counts[s] += 1;
-        let raw = self.temporal[s].next(layer_index, restart_temporal);
+            .active_in_unit(matches!(mode, UpperLayerMode::KeyUnit))
+            && !self.reads_both_anchors(s);
+        let layer_index = self.layer_index(s);
+        self.count_picture(s);
+        let starts = self.temporal[s]
+            .pattern_started()
+            .filter(|_| !restart_temporal);
+        let next_reads_lower = code_next_upper
+            && self.inter_layer.active_on_inter_unit()
+            && !self.reads_both_anchors(s + 1);
+        let raw = shift_references(self.temporal[s].next(layer_index, restart_temporal), offset);
         let mut shifted_refresh = if restart_temporal {
             layer_temporal_slots(spatial_id)
         } else {
-            shift_mask(raw.refresh, offset)
+            raw.refresh
         };
-        if !layer_reset
-            && code_next_upper
-            && self.inter_layer.active_on_inter_unit()
-            && shifted_refresh.is_empty()
-        {
+        if !layer_reset && next_reads_lower && shifted_refresh.is_empty() {
             // Disposable (`T2`) picture the layer above predicts from in this
             // TU: place it in this layer's scratch slot so its own `T0`/`T1`
             // slots stay untouched.
@@ -1029,9 +1169,11 @@ impl SpatialStructure {
         };
         let (frame_type, intra_only, references, referenced_pictures) = self
             .build_upper_layer_references(
-                position,
-                raw.reference,
-                shifted_refresh,
+                FrameReferences {
+                    position,
+                    refresh: shifted_refresh,
+                    ..raw
+                },
                 offset,
                 interval,
                 lower_slot,
@@ -1057,16 +1199,18 @@ impl SpatialStructure {
             predicts_from_lower: inter_layer_active,
             references,
             referenced_pictures,
+            starts,
         };
         (plan, slot_for_next)
     }
 
+    /// The references of an enhancement picture whose layer's own structure gives
+    /// `own` (in the layer's slots, from `first` on), one of its pictures every
+    /// `interval` units, with the layer below in `lower_slot`.
     fn build_upper_layer_references(
         &self,
-        position: LayerPosition,
-        raw_ref: ReferenceLink,
-        shifted_refresh: SlotMask,
-        offset: usize,
+        own: FrameReferences,
+        first: usize,
         interval: u32,
         lower_slot: usize,
         layer_reset: bool,
@@ -1074,49 +1218,42 @@ impl SpatialStructure {
     ) -> (FrameType, bool, FrameReferences, ReferencedFrames) {
         if layer_reset && inter_layer_active {
             let refs = FrameReferences {
-                position,
                 reference: ReferenceLink {
                     slot: lower_slot,
                     distance: 1,
                 },
-                refresh: shifted_refresh,
                 secondary: None,
-                context: ContextLink::PRIMARY,
+                ..own
             };
             let dep = ReferencedFrames::from_pair(self.slot_picture[lower_slot], None);
             (FrameType::Inter, false, refs, dep)
         } else if layer_reset {
             let refs = FrameReferences {
-                position,
                 reference: ReferenceLink {
-                    slot: offset,
+                    slot: first,
                     distance: 1,
                 },
-                refresh: shifted_refresh,
                 secondary: None,
-                context: ContextLink::PRIMARY,
+                ..own
             };
             (FrameType::Key, true, refs, ReferencedFrames::NONE)
         } else {
-            let primary_slot = raw_ref.slot + offset;
-            let primary_distance = raw_ref.distance.saturating_mul(interval);
-            let secondary = inter_layer_active.then_some(ReferenceLink {
+            let lower = inter_layer_active.then_some(ReferenceLink {
                 slot: lower_slot,
                 distance: 0,
             });
             let refs = FrameReferences {
-                position,
                 reference: ReferenceLink {
-                    slot: primary_slot,
-                    distance: primary_distance,
+                    distance: own.reference.distance.saturating_mul(interval),
+                    ..own.reference
                 },
-                refresh: shifted_refresh,
-                secondary,
-                context: ContextLink::PRIMARY,
+                // The following anchor's, on the picture between.
+                secondary: lower.or(own.secondary),
+                ..own
             };
             let dep = ReferencedFrames::from_pair(
-                self.slot_picture[primary_slot],
-                secondary.and_then(|sec| self.slot_picture[sec.slot]),
+                self.slot_picture[refs.reference.slot],
+                refs.secondary.and_then(|sec| self.slot_picture[sec.slot]),
             );
             (FrameType::Inter, false, refs, dep)
         }
@@ -1181,6 +1318,16 @@ struct UpperLayerAdvance {
     code_next_upper: bool,
     lower_temporal_id: u8,
     lower_slot: usize,
+}
+
+/// Display places a unit coded at `place` uses up: an anchor's waits for the
+/// unit between, which takes both.
+fn places_taken(place: CodingPlace) -> u64 {
+    match place {
+        CodingPlace::InOrder => 1,
+        CodingPlace::Anchor => 0,
+        CodingPlace::Between => 2,
+    }
 }
 
 fn push_bounded(queue: &mut VecDeque<u64>, value: u64) {

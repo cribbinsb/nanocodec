@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 use crate::assembler::{AssembledUnit, Assembler, Stored};
 use crate::av1;
-use crate::dependency_descriptor::{DependencyDescriptor, TemplateStructure};
+use crate::dependency_descriptor::{DependencyDescriptor, Dti, TemplateStructure};
 use crate::error::Result;
 use crate::nal::{self, h264::H264, hevc::Hevc, vvc::Vvc};
 use crate::packet::{RtpHeader, RtpPacket};
@@ -23,6 +23,7 @@ use crate::packetizer::PayloadFormat;
 use crate::payload::{FrameTag, ParsedPayload};
 use crate::seq::Unwrapper;
 use crate::vp9;
+use crate::vp9_pair;
 
 /// Default reorder window in packets: about a frame of 1200-byte packets
 /// at 10 Mbit/s, 30 fps.
@@ -71,7 +72,8 @@ pub struct ReceivedUnit {
     /// The RTP timestamp.
     pub timestamp: u32,
     /// Decoder input: H.264/HEVC/VVC one Annex-B access unit, AV1 one
-    /// temporal unit; VP9 one entry per layer frame (pack several with
+    /// temporal unit; VP9 one entry per layer frame, or two where a layer holds
+    /// a hidden frame and the one shown before it (pack several with
     /// `nc_vp9::pack_superframe`).
     pub frames: Vec<Vec<u8>>,
     /// A key unit: decoding can start here.
@@ -323,6 +325,10 @@ impl Depacketizer {
                     .filter_map(|&d| id.checked_sub(u64::from(d)))
                     .collect(),
             ),
+            disposable: frame
+                .dtis
+                .iter()
+                .all(|dti| matches!(dti, Dti::Discardable | Dti::NotPresent)),
             spatial_id: frame.spatial_id,
             temporal_id: frame.temporal_id,
         })
@@ -424,7 +430,7 @@ impl Depacketizer {
                     self.lost_frames.pop_front();
                 }
                 self.lost_frames.push_back(tag.id);
-                if tag.references.is_none() || tag.spatial_id == 0 {
+                if tag.references.is_none() || (tag.spatial_id == 0 && !tag.disposable) {
                     self.start_waiting();
                 }
                 continue;
@@ -437,7 +443,13 @@ impl Depacketizer {
                 self.decoded.pop_first();
             }
             let packets = run.packets.iter().map(|&i| &unit.packets[i].1);
-            objects_out.extend(objects(packets));
+            if self.config.format == PayloadFormat::Vp9 {
+                let pieces = packets.flat_map(|packet| &packet.parsed.pieces);
+                let parts: Vec<&[u8]> = pieces.map(|piece| &piece.data[..]).collect();
+                objects_out.extend(vp9_pair::split(&parts));
+            } else {
+                objects_out.extend(objects(packets));
+            }
             spatial_ids.push(tag.spatial_id);
             frame_ids.push(tag.id);
         }
@@ -589,6 +601,104 @@ mod tests {
             inter_layer: spatial > 0,
             range: None,
             context_saved: false,
+            disposable: false,
+        }
+    }
+
+    /// A stream with a frame of delay, one packet a unit: a key, a pair (a hidden
+    /// picture and the one shown before it), the header that shows the hidden one,
+    /// and an ordinary picture that refers to the pair.
+    fn pair_stream(format: PayloadFormat) -> Vec<Vec<u8>> {
+        let structure = LayerStructure::single(320, 180, 1);
+        let shows = LayerFrame {
+            disposable: true,
+            ..frame(0, 2, &[1], false)
+        };
+        let frames = [
+            frame(0, 0, &[], true),
+            frame(0, 1, &[0], false),
+            shows,
+            frame(0, 3, &[1], false),
+        ];
+        let mut packetizer = Packetizer::new(PacketizerConfig::new(format)).unwrap();
+        let mut packets = Vec::new();
+        for (time, frame) in (0..).step_by(3000).zip(&frames) {
+            let unit = if format == PayloadFormat::Vp9 {
+                vec![if frame.key { 0x82 } else { 0x86 }; 50]
+            } else {
+                [obu(2, None, 0), obu(6, None, 50)].concat()
+            };
+            let layers = UnitLayers {
+                structure: &structure,
+                frames: std::slice::from_ref(frame),
+            };
+            packets.extend(packetizer.packetize(&unit, time, Some(layers)).unwrap());
+        }
+        packets
+    }
+
+    /// Losing the header that shows a picture costs that picture alone; losing the
+    /// pair, which later pictures refer to, asks for a key.
+    #[test]
+    fn a_lost_unit_nothing_needs_asks_for_no_key() {
+        for format in [PayloadFormat::Av1, PayloadFormat::Vp9] {
+            let packets = pair_stream(format);
+            assert_eq!(packets.len(), 4, "{format:?}");
+            for (lost, delivered, asks) in [(1, 1, true), (2, 3, false)] {
+                let mut receiver = Depacketizer::new(DepacketizerConfig::new(format));
+                for (at, packet) in packets.iter().enumerate() {
+                    if at != lost {
+                        receiver.push(packet).unwrap();
+                    }
+                }
+                receiver.flush();
+                let units = std::iter::from_fn(|| receiver.pop()).count();
+                assert_eq!(units, delivered, "{format:?}, {lost} lost");
+                assert_eq!(
+                    receiver.take_keyframe_request(),
+                    asks,
+                    "{format:?}, {lost} lost"
+                );
+            }
+        }
+    }
+
+    /// L1T2 with a Dependency Descriptor: a top-layer frame that lost a packet
+    /// costs itself, a base-layer one asks for a key.
+    #[test]
+    fn a_damaged_top_layer_frame_asks_for_no_key() {
+        let structure = LayerStructure::single(320, 180, 2);
+        let top = LayerFrame {
+            temporal_id: 1,
+            ..frame(0, 1, &[0], false)
+        };
+        let frames = [frame(0, 0, &[], true), top, frame(0, 2, &[0], false)];
+        let mut packetizer = Packetizer::new(PacketizerConfig::new(PayloadFormat::Av1)).unwrap();
+        let units: Vec<Vec<Vec<u8>>> = (0..)
+            .step_by(3000)
+            .zip(&frames)
+            .map(|(time, frame)| {
+                let unit = [obu(2, None, 0), obu(6, None, 2000)].concat();
+                let layers = UnitLayers {
+                    structure: &structure,
+                    frames: std::slice::from_ref(frame),
+                };
+                packetizer.packetize(&unit, time, Some(layers)).unwrap()
+            })
+            .collect();
+        for (damaged, delivered, asks) in [(1, 2, false), (2, 2, true)] {
+            let mut receiver = Depacketizer::new(DepacketizerConfig::new(PayloadFormat::Av1));
+            for (at, unit) in units.iter().enumerate() {
+                assert!(unit.len() > 1);
+                let kept = unit.len() - usize::from(at == damaged);
+                for packet in &unit[..kept] {
+                    receiver.push(packet).unwrap();
+                }
+            }
+            receiver.flush();
+            let got = std::iter::from_fn(|| receiver.pop()).count();
+            assert_eq!(got, delivered, "unit {damaged}");
+            assert_eq!(receiver.take_keyframe_request(), asks, "unit {damaged}");
         }
     }
 
@@ -628,12 +738,6 @@ mod tests {
             .collect()
     }
 
-    /// An MTU the packetizer accepts can still leave no payload room beside
-    /// a key unit's Dependency Descriptor (its template structure): an
-    /// error, not an arithmetic underflow. The refused unit was never sent,
-    /// so the packetizer is left as before it: the next unit, which then
-    /// still has to carry the structure, is refused too (it fitted without
-    /// it), and no sequence number was used.
     #[test]
     fn a_descriptor_filling_the_mtu_is_an_error() {
         let structure = LayerStructure {
@@ -821,6 +925,54 @@ mod tests {
             );
         }
         packets
+    }
+
+    /// Two layers of a hidden frame and the one shown before it: four frames, though
+    /// no index says so, and two of a receiver of the base layer.
+    #[test]
+    fn vp9_layers_of_a_pair_arrive_as_a_frame_for_each_picture() {
+        let structure = LayerStructure {
+            spatial_sizes: vec![(320, 180), (640, 360)],
+            temporal_layers: 1,
+            inter_layer: InterLayer::Full,
+        };
+        let hidden = |length| [vec![0b1000_0101], vec![7; length]].concat();
+        let shown = |length| [vec![0b1000_0110, 0, 0], vec![9; length]].concat();
+        let pictures = [hidden(3000), shown(300), hidden(4000), vec![0b1000_1010]];
+        let sizes: Vec<usize> = pictures.iter().map(Vec::len).collect();
+        let base = sizes[0] + sizes[1];
+        let mut unit = pictures.concat();
+        // The superframe index (VP9 Annex B): four sizes of two bytes.
+        let marker = 0b1100_1011;
+        unit.push(marker);
+        unit.extend(sizes.iter().flat_map(|&size| (size as u16).to_le_bytes()));
+        unit.push(marker);
+        let frames = [
+            LayerFrame {
+                range: Some(0..base),
+                ..frame(0, 0, &[], true)
+            },
+            LayerFrame {
+                inter_layer: true,
+                range: Some(base..base + sizes[2] + sizes[3]),
+                ..frame(1, 1, &[0], true)
+            },
+        ];
+        let mut packetizer = Packetizer::new(PacketizerConfig::new(PayloadFormat::Vp9)).unwrap();
+        let layers = UnitLayers {
+            structure: &structure,
+            frames: &frames,
+        };
+        let packets = packetizer.packetize(&unit, 0, Some(layers)).unwrap();
+        let whole = receive_vp9(&packets);
+        assert_eq!(whole.len(), 1);
+        assert_eq!(whole[0].frames, pictures);
+        assert_eq!(whole[0].spatial_ids, [0, 1]);
+        let filter = LayerFilter::vp9(InterLayer::Full, 0, 0);
+        assert_eq!(
+            receive_vp9(&forward(&packets, filter))[0].frames,
+            pictures[..2]
+        );
     }
 
     fn receive_vp9(packets: &[Vec<u8>]) -> Vec<ReceivedUnit> {

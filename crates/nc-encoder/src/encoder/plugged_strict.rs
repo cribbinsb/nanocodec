@@ -19,13 +19,10 @@ use crate::backend::CodecBackend;
 use crate::rate_control::api::{Attempt, Feedback, RateConfig, RateControl};
 use std::time::Duration;
 
-/// The strict buffer's queue, bits.
+/// Bits sent and not yet drained, by one clock.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct StrictQueue {
-    /// The buffer, bits (`RateConfig::buffer_bits`).
-    capacity: f64,
-    /// The target drain, bits per second.
-    drain_bps: f64,
+struct Backlog {
+    queued: f64,
     /// The drain of the interval running now, bits per second: the target
     /// in force at the input that started it. A rate change made after an
     /// input takes effect from the next interval, as the benchmark's
@@ -38,18 +35,49 @@ pub(super) struct StrictQueue {
     /// dip15for1s, H.264 medium flat) had a controller room of 11,032 bits
     /// against the encoder's 7,399 and was coded four times.
     interval_bps: f64,
-    /// Bits queued now.
-    queued: f64,
+}
+
+impl Backlog {
+    /// The interval of `elapsed` ends; the next drains at `next_bps`.
+    fn drain(&mut self, elapsed: Duration, next_bps: f64) {
+        self.queued = (self.queued - self.interval_bps * elapsed.as_secs_f64()).max(0.);
+        self.interval_bps = next_bps;
+    }
+}
+
+/// The strict buffer's queue, bits, counted by two clocks. The room keeps
+/// both within the buffer.
+///
+/// They differ only where a picture waits for the next input
+/// (`structure.delay_frames`), and then either may be the fuller: between two
+/// packets that leave together no time passes, and before them two intervals
+/// may, which an empty channel cannot use.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StrictQueue {
+    /// The buffer, bits (`RateConfig::buffer_bits`).
+    capacity: f64,
+    /// The target drain, bits per second.
+    drain_bps: f64,
+    /// Drained by each picture's own interval before its packet: the pictures
+    /// in coding order, as the controllers and the benchmark's replay count.
+    coded: Backlog,
+    /// Drained as inputs arrive, which is when packets leave: what the channel
+    /// really holds.
+    channel: Backlog,
 }
 
 impl StrictQueue {
     /// A queue for `config`, starting at its `initial_queued_bits`.
     pub(super) fn new(config: &RateConfig) -> Self {
+        let start = Backlog {
+            queued: (config.initial_queued_bits as f64).min(config.buffer_bits as f64),
+            interval_bps: config.target_bps as f64,
+        };
         Self {
             capacity: config.buffer_bits as f64,
             drain_bps: config.target_bps as f64,
-            interval_bps: config.target_bps as f64,
-            queued: (config.initial_queued_bits as f64).min(config.buffer_bits as f64),
+            coded: start,
+            channel: start,
         }
     }
 
@@ -74,12 +102,14 @@ impl StrictQueue {
         self.drain_bps = config.target_bps as f64;
     }
 
-    /// The channel drained the queue for `elapsed`, the interval that ends
-    /// at the input now starting; the next interval drains at the target
-    /// in force now.
+    /// An input arrived `elapsed` after the one before it; packets leave now.
+    pub(super) fn arrive(&mut self, elapsed: Duration) {
+        self.channel.drain(elapsed, self.drain_bps);
+    }
+
+    /// The picture coded next covers `elapsed`, its own input's interval.
     pub(super) fn drain(&mut self, elapsed: Duration) {
-        self.queued = (self.queued - self.interval_bps * elapsed.as_secs_f64()).max(0.);
-        self.interval_bps = self.drain_bps;
+        self.coded.drain(elapsed, self.drain_bps);
     }
 
     /// The buffer, bits.
@@ -89,19 +119,20 @@ impl StrictQueue {
 
     /// The most bits the next packet may take without overrunning.
     pub(super) fn room_bits(&self) -> u64 {
-        (self.capacity - self.queued).max(0.) as u64
+        (self.capacity - self.coded.queued.max(self.channel.queued)).max(0.) as u64
     }
 
     /// The share of the buffer queued (0 to 1): frame hold's
     /// `refine_fullness` gate, reported as
     /// `RateControlStats::buffer_fullness`.
     pub(super) fn fullness(&self) -> f64 {
-        (self.queued / self.capacity.max(1.)).clamp(0., 1.)
+        (self.coded.queued / self.capacity.max(1.)).clamp(0., 1.)
     }
 
-    /// A kept packet of `bits` arrived.
+    /// A kept packet of `bits` left.
     pub(super) fn charge(&mut self, bits: u64) {
-        self.queued += bits as f64;
+        self.coded.queued += bits as f64;
+        self.channel.queued += bits as f64;
     }
 }
 
@@ -182,6 +213,12 @@ mod tests {
         }
     }
 
+    /// An input arrives after `elapsed` and is coded at once.
+    fn pass(queue: &mut StrictQueue, elapsed: Duration) {
+        queue.arrive(elapsed);
+        queue.drain(elapsed);
+    }
+
     #[test]
     fn the_room_is_the_buffer_less_the_queue_after_the_drain() {
         let mut queue = StrictQueue::new(&config(50_000, 10_000));
@@ -189,10 +226,42 @@ mod tests {
         queue.charge(30_000);
         assert_eq!(queue.room_bits(), 10_000);
         // A tenth of a second at 100 kbit/s drains 10,000 bits.
-        queue.drain(Duration::from_millis(100));
+        pass(&mut queue, Duration::from_millis(100));
         assert_eq!(queue.room_bits(), 20_000);
-        queue.drain(Duration::from_secs(5));
+        pass(&mut queue, Duration::from_secs(5));
         assert_eq!(queue.room_bits(), 50_000);
+    }
+
+    /// Packets that fill the room they are given, in calls of none, one or
+    /// two, after intervals of any length: neither the pictures counted in
+    /// coding order nor the channel ever holds more than the buffer.
+    #[test]
+    fn packets_leaving_together_stay_within_the_buffer() {
+        let (capacity, bps) = (50_000, 100_000.);
+        let mut rng = nc_common::SplitMix64::new(3);
+        let mut queue = StrictQueue::new(&config(capacity, 0));
+        let mut channel = 0_f64;
+        let mut waiting: Vec<Duration> = Vec::new();
+        for input in 0..5000 {
+            let elapsed = Duration::from_millis(rng.next_u64() % 250);
+            queue.arrive(elapsed);
+            channel = (channel - bps * elapsed.as_secs_f64()).max(0.);
+            waiting.push(elapsed);
+            // At most one input waits for the next.
+            let leaving = if waiting.len() > 1 {
+                1 + rng.next_u64() as usize % 2
+            } else {
+                rng.next_u64() as usize % 2
+            };
+            for own in waiting.drain(..leaving) {
+                queue.drain(own);
+                let bits = queue.room_bits() / (1 + rng.next_u64() % 3);
+                queue.charge(bits);
+                channel += bits as f64;
+                assert!(channel <= capacity as f64 + 1., "{input}: {channel}");
+                assert!(queue.coded.queued <= capacity as f64);
+            }
+        }
     }
 
     #[test]
@@ -203,7 +272,7 @@ mod tests {
         assert_eq!(queue.room_bits(), 0);
         // A drain at the new rate makes no room while the queue is still
         // over the smaller buffer: 10,000 bits drained of 45,000.
-        queue.drain(Duration::from_millis(100));
+        pass(&mut queue, Duration::from_millis(100));
         assert_eq!(queue.room_bits(), 0);
         // Restored: the bits still queued, none lost to the cut.
         queue.reconfigure(&config(50_000, 0));
@@ -224,7 +293,7 @@ mod tests {
     #[test]
     fn the_interval_before_a_rate_change_drains_at_the_old_rate() {
         let mut queue = StrictQueue::new(&config(50_000, 0));
-        queue.drain(Duration::ZERO);
+        pass(&mut queue, Duration::ZERO);
         queue.charge(30_000);
         // Cut to a tenth of the rate after the packet: the tenth of a
         // second it was sent in still drains at 100 kbit/s.
@@ -232,10 +301,10 @@ mod tests {
             target_bps: 10_000,
             ..config(50_000, 0)
         });
-        queue.drain(Duration::from_millis(100));
+        pass(&mut queue, Duration::from_millis(100));
         assert_eq!(queue.room_bits(), 30_000);
         // The interval started after the cut drains at the new rate.
-        queue.drain(Duration::from_millis(100));
+        pass(&mut queue, Duration::from_millis(100));
         assert_eq!(queue.room_bits(), 31_000);
     }
 }

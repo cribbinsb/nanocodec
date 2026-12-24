@@ -52,14 +52,9 @@ impl GlobalMotion {
     };
 }
 
-/// `get_relative_dist(a, b)` (§7.12.4... §5.9.2 order hints).
+/// `get_relative_dist(a, b)` (§5.9.3) in `seq`.
 pub(crate) fn relative_distance(seq: &Sequence, a: u32, b: u32) -> i32 {
-    if !seq.enable_order_hint {
-        return 0;
-    }
-    let diff = a as i32 - b as i32;
-    let m = 1 << (seq.order_hint_bits - 1);
-    (diff & (m - 1)) - (diff & m)
+    crate::display_order::relative_distance(seq.order_hint_bits, a, b)
 }
 
 /// `set_frame_refs()` (§7.8): `ref_frame_idx[]` from LAST and GOLDEN.

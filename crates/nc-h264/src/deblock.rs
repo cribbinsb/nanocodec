@@ -290,22 +290,35 @@ fn mb_strengths_with(
     }))
 }
 
-/// An inter macroblock with no coded luma and one vector: all its internal
-/// edges have bS 0 and its edges to another such macroblock one bS.
+/// An inter macroblock with no coded luma and one vector per list: all its
+/// internal edges have bS 0 and its edges to another such macroblock one bS.
 fn is_uniform_inter(mb: &MbInfo) -> bool {
-    !mb.is_intra() && mb.luma_coded == 0 && mb.mvs.iter().all(|&mv| mv == mb.mvs[0])
+    let [list0, list1] = &mb.motion;
+    !mb.is_intra()
+        && mb.luma_coded == 0
+        && list0.is_uniform()
+        && (!list1.is_used() || list1.is_uniform())
 }
 
 /// bS 1 if quadrant `q_quadrant` of `q` and `p_quadrant` of `p` predict
 /// from different reference pictures or with vectors at least one sample
 /// apart, else 0 (§8.7.2.1). Every partition of a macroblock uses its one
-/// reference index, and the indices of the one slice name distinct
-/// pictures, so comparing indices compares pictures.
+/// reference index per list, and the indices of the one slice name distinct
+/// pictures, as do the two lists of a B slice (the pictures before and after
+/// it): comparing list by list compares picture by picture.
 fn motion_strength(q: &MbInfo, q_quadrant: usize, p: &MbInfo, p_quadrant: usize) -> u8 {
-    if q.ref_idx != p.ref_idx {
+    let ([q0, q1], [p0, p1]) = (&q.motion, &p.motion);
+    if (q0.ref_idx, q1.ref_idx) != (p0.ref_idx, p1.ref_idx) {
         return 1;
     }
-    mv_strength(q.mvs[q_quadrant], p.mvs[p_quadrant])
+    // An unused list has zero vectors on both sides; list 1 is tested only
+    // where used, which P pictures never pay for.
+    let first = mv_strength(q0.mvs[q_quadrant], p0.mvs[p_quadrant]);
+    if q1.is_used() {
+        first | mv_strength(q1.mvs[q_quadrant], p1.mvs[p_quadrant])
+    } else {
+        first
+    }
 }
 
 /// bS 1 if two vectors differ by at least one sample in either component,
@@ -509,16 +522,25 @@ mod tests {
         if mb.luma_block_coded(q_blk.0, q_blk.1) || p_mb.luma_block_coded(p_blk.0, p_blk.1) {
             return 2;
         }
-        // Vectors of the 8x8 quadrants holding the q and p blocks.
-        mv_strength(
-            mb.mvs[(q_blk.1 / 2) * 2 + q_blk.0 / 2],
-            p_mb.mvs[(p_blk.1 / 2) * 2 + p_blk.0 / 2],
-        )
+        // The pictures the 8x8 quadrants holding the q and p blocks predict
+        // from (list and index name one), then the vectors into each.
+        let motion = |mb: &MbInfo, (bx, by): (usize, usize)| {
+            [0, 1].map(|list| {
+                let motion = &mb.motion[list];
+                (motion.ref_idx >= 0).then(|| (motion.ref_idx, motion.mvs[(by / 2) * 2 + bx / 2]))
+            })
+        };
+        let (q, p) = (motion(mb, q_blk), motion(p_mb, p_blk));
+        if q.map(|m| m.map(|m| m.0)) != p.map(|m| m.map(|m| m.0)) {
+            return 1;
+        }
+        let mut used = q.into_iter().flatten().zip(p.into_iter().flatten());
+        u8::from(used.any(|((_, q), (_, p))| mv_strength(q, p) != 0))
     }
 
     #[test]
     fn edge_strengths_match_the_per_segment_rule() {
-        use crate::mbinfo::MbKind;
+        use crate::mbinfo::{ListMotion, MbKind};
         use crate::predict::ChromaMode;
         let mv = |x, y| Mv { x, y };
         let vectors = [mv(0, 0), mv(3, 0), mv(4, 0), mv(0, -4), mv(9, 2)];
@@ -530,7 +552,22 @@ mod tests {
             state % n
         };
         for _ in 0..2000 {
-            let mut random_mb = || MbInfo {
+            // P (index 0 or 1 of list 0) and B macroblocks (either list or both).
+            let mut random_motion = || {
+                let mut list = |ref_idx| ListMotion {
+                    ref_idx,
+                    ..ListMotion::new(0, core::array::from_fn(|_| vectors[next(5) as usize]))
+                };
+                let (l0, l0_second, l1) = (list(0), list(1), list(0));
+                match next(5) {
+                    0 | 1 => [l0, ListMotion::UNUSED],
+                    2 => [l0_second, ListMotion::UNUSED],
+                    3 => [ListMotion::UNUSED, l1],
+                    _ => [l0, l1],
+                }
+            };
+            let motions = [random_motion(), random_motion()];
+            let mut random_mb = |motion| MbInfo {
                 kind: match next(4) {
                     0 => MbKind::Intra16x16,
                     1 => MbKind::Skip,
@@ -546,15 +583,13 @@ mod tests {
                 },
                 chroma_dc_coded: [false; 2],
                 chroma_ac_coded: [0; 2],
-                mvs: core::array::from_fn(|_| vectors[next(5) as usize]),
-                abs_mvd: [[0; 2]; 4],
+                motion,
                 transform_8x8: false,
                 chroma_pred_mode: ChromaMode::Dc,
                 intra_modes: [2; 16],
                 qp: 0,
-                ref_idx: 0,
             };
-            let (mb, neighbour) = (random_mb(), random_mb());
+            let (mb, neighbour) = (random_mb(motions[0]), random_mb(motions[1]));
             for dir in [Direction::Vertical, Direction::Horizontal] {
                 for edge in 0..4 {
                     for n in [None, Some(&neighbour)] {

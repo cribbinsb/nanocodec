@@ -1,10 +1,10 @@
 /*
  * Encode a raw NV12 or I420 file with the nanocodec C API.
  *
- *   encode CODEC FORMAT WIDTH HEIGHT FRAMES KBPS IN OUT
+ *   encode CODEC FORMAT WIDTH HEIGHT FRAMES KBPS IN OUT [DELAY]
  *
  * CODEC: h264 | hevc | av1 | vp9; FORMAT: nv12 | i420; KBPS 0 = fixed
- * quantizer. Writes the packets back to back (Annex-B for H.264/HEVC, raw
+ * quantizer; DELAY 1 = B frames, at one frame of delay. Writes the packets back to back (Annex-B for H.264/HEVC, raw
  * OBUs for AV1, raw frames for VP9) and stamps frames at 30 fps. A live application would also call
  * nc_encoder_request_keyframe, nc_encoder_set_bitrate and
  * nc_encoder_set_intra_refresh between frames. Under rate control it holds
@@ -43,8 +43,8 @@ static nc_frame wrap_frame(uint8_t *buffer, int nv12, uint32_t width, uint32_t h
 }
 
 int main(int argc, char **argv) {
-    if (argc != 9) {
-        fprintf(stderr, "usage: encode h264|hevc|av1|vp9 nv12|i420 W H FRAMES KBPS IN OUT\n");
+    if (argc != 9 && argc != 10) {
+        fprintf(stderr, "usage: encode h264|hevc|av1|vp9 nv12|i420 W H FRAMES KBPS IN OUT [0|1]\n");
         return 2;
     }
     uint32_t codec = strcmp(argv[1], "av1") == 0    ? NC_CODEC_AV1
@@ -62,7 +62,8 @@ int main(int argc, char **argv) {
     config.target_kbps = kbps;
 
     nc_encoder *encoder = NULL;
-    if ((status = nc_encoder_create(&config, NULL, 0, &encoder)) != NC_OK)
+    nc_param params[] = {{"structure.delay_frames", argc == 10 ? (float)atoi(argv[9]) : 0}};
+    if ((status = nc_encoder_create(&config, params, 1, &encoder)) != NC_OK)
         return fail("create", status);
 
     FILE *in = fopen(argv[7], "rb"), *out = fopen(argv[8], "wb");
@@ -87,12 +88,19 @@ int main(int argc, char **argv) {
         nc_packet packet;
         if ((status = nc_encoder_encode(encoder, &frame, &packet)) != NC_OK)
             return fail("encode", status);
-        if (packet.size > 0) fwrite(packet.data, 1, packet.size, out);
+        /* One packet a frame, or none; with a frame of delay up to two. */
+        while (packet.size > 0) {
+            fwrite(packet.data, 1, packet.size, out);
+            if ((status = nc_encoder_next_packet(encoder, &packet)) != NC_OK)
+                return fail("next_packet", status);
+        }
         have = next_read || read_frame(in, buffers[(i + 1) % 2], size);
         next_read = 0;
     }
-    nc_packet tail;
-    nc_encoder_flush(encoder, &tail);
+    nc_packet tail; /* what a frame of delay still holds */
+    while ((status = nc_encoder_flush(encoder, &tail)) == NC_OK && tail.size > 0)
+        fwrite(tail.data, 1, tail.size, out);
+    if (status != NC_OK) return fail("flush", status);
     nc_encoder_destroy(encoder);
     free(buffers[0]);
     free(buffers[1]);

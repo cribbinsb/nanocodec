@@ -215,7 +215,6 @@ const REFERENCE_COUNT_BITS: u32 = 3;
 /// `primary_ref_frame` bits and values: the frame's first (here only)
 /// reference, or none (`PRIMARY_REF_NONE`: default CDFs).
 const PRIMARY_REF_BITS: u32 = 3;
-const PRIMARY_REF_FIRST: u32 = 0;
 const PRIMARY_REF_NONE: u32 = 7;
 /// Every slot (`refresh_frame_flags` of a picture that replaces them all).
 pub const REFRESH_ALL: u8 = u8::MAX;
@@ -229,6 +228,10 @@ pub const REGULAR_TILE_GROUP: u8 = 7;
 pub struct InterHeader {
     /// Coding/display order hint modulo the sequence order-hint width.
     pub order_hint: u16,
+    /// Output after the picture coded next (`immediate_output_frame` 0 and
+    /// `implicit_output_frame` 1, AV2 §7.21.6); only in a sequence whose
+    /// output order is not its coding order.
+    pub shown_later: bool,
     /// Native eight-bit quantizer; zero selects reversible lossless transforms.
     pub quantizer: u8,
     /// Quantizer offsets, as [`KeyframeHeader::quant_deltas`].
@@ -239,11 +242,10 @@ pub struct InterHeader {
     pub tx_set: TxSetMode,
     /// Update tile-local CDFs.
     pub adaptive_cdf: bool,
-    /// Start from a reference picture's final CDFs instead of the defaults
-    /// (AVM `cross_frame_context` forward): our encoder's frames name
-    /// their first reference (`primary_ref_frame` 0). Requires
-    /// `adaptive_cdf`.
-    pub cross_frame_context: bool,
+    /// The rank of the reference whose final CDFs the frame starts from
+    /// (AVM `cross_frame_context` forward, `primary_ref_frame`); `None`
+    /// for the defaults. Requires `adaptive_cdf`.
+    pub context_reference: Option<u8>,
     /// The frame leaves the choice of that reference to the decoder
     /// (`signal_primary_ref_frame` 0: the reference nearest in quantizer
     /// and order, [`crate::general::references::context_sources`]). Our
@@ -260,6 +262,9 @@ pub struct InterHeader {
     /// The slot of a second reference (`refs.second`: rank 1, so
     /// `num_total_refs` 2); only with an explicit `reference`.
     pub second_reference: Option<u8>,
+    /// Blocks may average both references (`reference_select`); only with a
+    /// second reference.
+    pub compound: bool,
     /// Deblocking parameters (off for lossless frames).
     pub deblock: DeblockParams,
     /// CDEF parameters (off for lossless frames).
@@ -300,7 +305,17 @@ fn validate_inter(seq: &SequenceHeader, frame: &InterHeader) -> Result<()> {
     if seq.single_picture {
         return Err(DecodeError::Unsupported("AV2 inter pictures require video"));
     }
-    if frame.cross_frame_context && !frame.adaptive_cdf {
+    if frame.shown_later && seq.variants.monotonic_output {
+        return Err(DecodeError::Malformed(
+            "AV2 delayed output in a sequence output as coded",
+        ));
+    }
+    if frame.compound && frame.second_reference.is_none() {
+        return Err(DecodeError::Unsupported(
+            "AV2 compound prediction from one reference",
+        ));
+    }
+    if frame.context_reference.is_some() && !frame.adaptive_cdf {
         return Err(DecodeError::Unsupported(
             "AV2 cross-frame context without CDF updates",
         ));
@@ -326,22 +341,18 @@ fn validate_inter(seq: &SequenceHeader, frame: &InterHeader) -> Result<()> {
     }
 }
 
-/// The primary reference: signalled, with cross-frame context from the
-/// frame's first reference, or none (default CDFs).
-fn primary_reference(cross_frame_context: bool) -> u32 {
-    if cross_frame_context {
-        PRIMARY_REF_FIRST
-    } else {
-        PRIMARY_REF_NONE
-    }
+/// The primary reference: signalled, the rank of the reference whose CDFs
+/// the frame starts from, or none (default CDFs).
+fn primary_reference(context_reference: Option<u8>) -> u32 {
+    context_reference.map_or(PRIMARY_REF_NONE, u32::from)
 }
 
 /// `signal_primary_ref_frame`, `cross_frame_context` and
 /// `primary_ref_frame` (AVM `read_uncompressed_header`).
-fn write_primary_reference(bits: &mut BitWriter, cross_frame_context: bool) {
+fn write_primary_reference(bits: &mut BitWriter, context_reference: Option<u8>) {
     bits.put_bit(true); // signal primary reference
-    bits.put_bit(!cross_frame_context); // disable cross-frame context
-    bits.put_bits(primary_reference(cross_frame_context), PRIMARY_REF_BITS);
+    bits.put_bit(context_reference.is_none()); // disable cross-frame context
+    bits.put_bits(primary_reference(context_reference), PRIMARY_REF_BITS);
 }
 
 /// Write a forward inter header referencing the sole previous reconstructed picture.
@@ -388,10 +399,13 @@ pub fn write_inter_with_qm(
     bits.put_uvlc(0); // no multi-frame header
     bits.put_uvlc(u32::from(seq.id));
     bits.put_bit(true); // INTER_FRAME
-    bits.put_bit(true); // immediate output
+    bits.put_bit(!frame.shown_later); // immediate_output_frame
+    if frame.shown_later {
+        bits.put_bit(true); // implicit_output_frame
+    }
     bits.put_bit(false); // frame size override
     bits.put_bits(u32::from(frame.order_hint), u32::from(seq.order_hint_bits));
-    write_primary_reference(&mut bits, frame.cross_frame_context);
+    write_primary_reference(&mut bits, frame.context_reference);
     bits.put_bits(u32::from(frame.refresh_flags), u32::from(REFERENCE_SLOTS));
     if let Some(slot) = frame.reference {
         bits.put_bit(true); // explicit_ref_frame_map
@@ -428,7 +442,7 @@ pub fn write_inter_with_qm(
         }
         bits.put_bit(frame.transform_select);
     }
-    bits.put_bit(false); // SINGLE_REFERENCE
+    bits.put_bit(frame.compound); // reference_select
     // Final AV2 allows skip mode even with one distinct reference (AVM
     // `av2_setup_skip_mode_allowed`: both skip references are then slot 0).
     bits.put_bit(frame.skip_mode);
@@ -599,7 +613,9 @@ mod tests {
                     reference: None,
                     second_reference: None,
                     adaptive_cdf,
-                    cross_frame_context: false,
+                    context_reference: None,
+                    shown_later: false,
+                    compound: false,
                     derived_primary: false,
                     deblock: DeblockParams::from_qindex(quantizer),
                     cdef: CdefParams::OFF,
@@ -662,7 +678,9 @@ mod tests {
                 tx_set: TxSetMode::IntraDct,
                 levels: LevelCoding::Plain,
                 adaptive_cdf: true,
-                cross_frame_context: false,
+                context_reference: None,
+                shown_later: false,
+                compound: false,
                 derived_primary: false,
                 refresh_flags,
                 reference: Some(slot),
@@ -741,7 +759,9 @@ mod tests {
             reference: None,
             second_reference: None,
             adaptive_cdf: true,
-            cross_frame_context: false,
+            context_reference: None,
+            shown_later: false,
+            compound: false,
             derived_primary: false,
             deblock: DeblockParams::from_qindex(120),
             cdef: CdefParams::OFF,
@@ -880,7 +900,9 @@ mod tests {
                     tx_set: TxSetMode::IntraDct,
                     levels: LevelCoding::Plain,
                     adaptive_cdf: false,
-                    cross_frame_context: false,
+                    context_reference: None,
+                    shown_later: false,
+                    compound: false,
                     derived_primary: false,
                     refresh_flags: 255,
                     reference: None,
@@ -897,7 +919,9 @@ mod tests {
                 assert_eq!(prefix, INTER_REFERENCE[index]);
                 let adaptive = InterHeader {
                     adaptive_cdf: true,
-                    cross_frame_context: false,
+                    context_reference: None,
+                    shown_later: false,
+                    compound: false,
                     derived_primary: false,
                     ..frame
                 };

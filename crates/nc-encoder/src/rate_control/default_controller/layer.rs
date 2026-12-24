@@ -13,14 +13,14 @@ use super::structure_features::EnteringState;
 use crate::layer::LayerPosition;
 use crate::qp_cadence::{MotionHint, nearest_quantizer};
 use crate::rate_control::api::{
-    Attempt, BlockMap, CodeDecision, CodingIntent, ControllerStats, Decision, Feedback, ForcedStep,
-    FrameKind, FrameParams, Grid8, HoldVerdict, HoldView, KEY_LOAN_STATE, KeyRequest, Measurements,
-    PictureCells, RealisedOffsets, ReceiverReport, Retry,
+    Attempt, BlockMap, CodeDecision, CodingIntent, CodingPlace, ControllerStats, Decision,
+    Feedback, ForcedStep, FrameKind, FrameParams, Grid8, HoldVerdict, HoldView, KEY_LOAN_STATE,
+    KeyRequest, Measurements, PictureCells, RealisedOffsets, ReceiverReport, Retry,
 };
 use crate::rate_control::block_terms::first_key::{FirstKeyRefinement, RefineCell};
 use crate::rate_control::block_terms::pool::pool_squares;
 use crate::rate_control::block_terms::price::effective_block_offset;
-use crate::rate_control::{Complexity, ForcedQuantizer, LayerShare, LevelEngine};
+use crate::rate_control::{Complexity, ForcedQuantizer, LayerShare, LevelEngine, reordered};
 
 /// Static-block share from which a coded input counts as a duplicate of its
 /// reference (`Encoder::plan_rate`'s `DUPLICATE_STATIC_SHARE`).
@@ -134,9 +134,8 @@ pub(crate) struct Layer {
     pooled_cells: Vec<usize>,
     /// The reuse map's non-zero cells, ascending (scratch).
     nonzero: Vec<usize>,
-    /// The first-key refinement term, on the presets that refine the first
-    /// key (those whose encoder builds a block planner to refine through),
-    /// and the composed map of a refining picture (scratch).
+    /// The first-key refinement term, on the single-layer presets that
+    /// refine the first key (`rate.first_key_refine_qp`), and the composed map of a refining picture (scratch).
     first_key: Option<FirstKeyRefinement>,
     composed: Vec<f64>,
     /// The cells of `composed` the pooled reuse offsets set (scratch).
@@ -160,7 +159,7 @@ pub(crate) struct Layer {
     /// ([`Self::in_spatial_stream`]), the pictures it has computed (the
     /// layer's index of the next); `None` on a single-layer
     /// stream.
-    spatial_pictures: Option<u64>,
+    spatial_pictures: Option<PictureCount>,
     /// The block terms as built (before any picture), what a new picture
     /// size restarts them from, and whether the size changed since the last
     /// picture ([`Self::picture_size_changed`]).
@@ -173,6 +172,42 @@ pub(crate) struct Layer {
 struct InitialTerms {
     reuse: Option<DefaultReuse>,
     propagation: Option<DefaultPropagation>,
+}
+
+/// The pictures of one spatial layer, counted in display order.
+#[derive(Clone, Copy, Debug, Default)]
+struct PictureCount {
+    /// The index of the next picture shown after those computed.
+    next: u64,
+    /// An anchor was computed and the picture between that is shown before it was
+    /// not: it takes `next`, or was dropped if another comes.
+    between_due: bool,
+}
+
+impl PictureCount {
+    /// The index of the picture computed next, coded at `place`.
+    fn take(&mut self, place: CodingPlace) -> u64 {
+        if std::mem::take(&mut self.between_due) {
+            let between = self.next;
+            self.next += 2;
+            if place == CodingPlace::Between {
+                return between;
+            }
+        }
+        if place == CodingPlace::Anchor {
+            self.between_due = true;
+            return self.next + 1;
+        }
+        self.next += 1;
+        self.next - 1
+    }
+}
+
+/// Where `frame` stands in its mini-GOP.
+fn place_of(frame: &FrameParams<'_>) -> CodingPlace {
+    frame
+        .reordered
+        .map_or(CodingPlace::InOrder, |picture| picture.place)
 }
 
 impl Layer {
@@ -253,8 +288,8 @@ impl Layer {
     }
 
     /// The layer refining the first key (`rate.first_key_refine_*`, which
-    /// its controller plans) where `refines` (the encoder builds a block
-    /// planner to refine through).
+    /// its controller plans) where `refines` (it is on and the codec has
+    /// block quantizers to refine through).
     pub(crate) fn with_first_key(mut self, refines: bool) -> Self {
         self.first_key = refines.then(FirstKeyRefinement::default);
         self
@@ -297,7 +332,7 @@ impl Layer {
         self.reuse.clone_from(&self.initial.reuse);
         self.restart_other_terms();
         if self.spatial_pictures.is_some() {
-            self.spatial_pictures = Some(0);
+            self.spatial_pictures = Some(PictureCount::default());
         }
     }
 
@@ -326,7 +361,7 @@ impl Layer {
     /// spatial path's layer controller did; with the prekey hold kept, S1
     /// differed from the picture before the second key on (key period 20).
     pub(crate) fn in_spatial_stream(mut self) -> Self {
-        self.spatial_pictures = Some(0);
+        self.spatial_pictures = Some(PictureCount::default());
         self
     }
 
@@ -336,10 +371,11 @@ impl Layer {
         (self.layered, self.stream_layers) = (layered, stream_layers);
     }
 
-    /// The index of the next picture of a spatial layer (its count so
-    /// far), or of the last picture computed.
-    pub(super) fn next_index(&self) -> u64 {
-        self.spatial_pictures.unwrap_or(self.index)
+    /// The index of `frame`, the next picture of a spatial layer (its place in the
+    /// layer's count), or of the last picture computed.
+    pub(super) fn next_index(&self, frame: &FrameParams<'_>) -> u64 {
+        self.spatial_pictures
+            .map_or(self.index, |mut count| count.take(place_of(frame)))
     }
 
     /// The sample-level step of planned quantizer `q`.
@@ -409,6 +445,9 @@ impl Layer {
                 .low_motion_share()
                 .is_some_and(|share| f64::from(share) >= DUPLICATE_STATIC_SHARE)
             && flat
+            // A place passed on would put the pictures between on the
+            // anchors' places.
+            && !self.rc.in_reordered_pattern()
             && self.rc.in_motion()
             && self.rc.is_cadence_base(self.index);
         self.deferred_last = duplicate;
@@ -429,11 +468,17 @@ impl Layer {
             });
             self.rc.plan_learned_key(cell_sd as f32);
         } else {
-            self.rc.plan_learned(
-                &picture_facts(frame),
-                &role_inputs(frame, self.layered, self.stream_layers),
-                picture_inputs(frame),
-            );
+            let (roles, picture) = match frame.reordered {
+                Some(picture) => (
+                    reordered::role_inputs(picture.pattern),
+                    reordered::picture_inputs(frame, picture),
+                ),
+                None => (
+                    role_inputs(frame, self.layered, self.stream_layers),
+                    picture_inputs(frame),
+                ),
+            };
+            self.rc.plan_learned(&picture_facts(frame), &roles, picture);
         }
     }
 
@@ -820,16 +865,14 @@ impl Layer {
         // A spatial layer indexes its own pictures (its count of them); a
         // single-layer stream, by the picture's id.
         self.index = match self.spatial_pictures.as_mut() {
-            Some(count) => {
-                let index = *count;
-                *count += 1;
-                index
-            }
+            Some(count) => count.take(place_of(frame)),
             None => frame.ids.picture,
         };
+        self.rc.note_place(frame, self.index);
         if self.spatial_pictures.is_none() {
+            let to_key = frame.frames_to_next_key.map(u64::from);
             self.rc
-                .set_frames_to_key(frame.frames_to_next_key.map(u64::from));
+                .set_frames_to_key(to_key.map(|frames| self.rc.coded_to_key(frames)));
         }
         if self.resized {
             self.restart_terms(frame);

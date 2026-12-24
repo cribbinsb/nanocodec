@@ -67,6 +67,9 @@ class PageTest:
     timed: bool = False
 
 
+#: What the tests of one frame of delay exercise, and the module they share.
+DELAY_FILES = ("web/pipeline.js", "web/decode-worker.js", "web/encode-worker.js", "web/options.js", "web/tests/delay_page.py")
+
 TESTS = (
     PageTest("browser-product-smoke.py"),
     PageTest("warmup-interrupt.py", ("web/warmup.js", "web/tests/warmup-interrupt.html")),
@@ -77,6 +80,10 @@ TESTS = (
     PageTest("clip-pauses.py", ("web/clip-source.js", "web/exact-source.js", "web/clips/"), timed=True),
     PageTest("live-skip.py", timed=True),
     PageTest("speed-hint.py", ("web/speed-hint.js",), timed=True),
+    PageTest("one-frame-delay.py", (*DELAY_FILES, "tools/web/replay-debug-report.py"), native=True),
+    PageTest("one-frame-delay-files.py", DELAY_FILES),
+    PageTest("one-frame-delay-sampled.py", DELAY_FILES),
+    PageTest("one-frame-delay-links.py", (*DELAY_FILES, "tools/web/replay-debug-report.py"), native=True),
     PageTest("results-pages.py", ("web/results/",), demo=False),
     PageTest("deep-links.py", ("web/results/", "web/deep-link.js")),
     PageTest("docs-pages.py", ("web/docs/",), demo=False),
@@ -95,6 +102,7 @@ TESTS = (
     PageTest("view-layout.py", ("web/layout.js", "web/view-zoom.js", "web/view-settings.js", "web/analysis-view.js")),
     PageTest("layout-stability.py", ("web/styles.css", "web/analysis-view.js", "web/link-panel.js")),
     PageTest("rtp-layer-switch.py", ("web/rtp-link.js", "web/link-panel.js", "web/decode-worker.js")),
+    PageTest("link-resilience.py", ("web/link-panel.js", "web/tests/delay_page.py")),
     PageTest("compare-tools.py", ("web/deltas.js", "web/mirror.js", "web/view-zoom.js", "web/layout.js")),
     PageTest("mp4-formats.py", ("web/mp4.js", "web/clip-source.js", "web/tests/data/")),
     PageTest("full-hd.py", ("web/clips.js", "web/view-settings.js", "web/clips/nasa-")),

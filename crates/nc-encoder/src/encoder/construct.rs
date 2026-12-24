@@ -5,6 +5,7 @@
 
 use super::block_walk::LeafRecording;
 use super::decision_replay::DecisionReplay;
+use super::delay_queue::DelayQueue;
 use super::spatial_encode::SpatialSession;
 use super::staging::{Padding, padding_buffers};
 use super::{CHROMA_SUBSAMPLING, Encoder, LayerState, RECON_BORDER, StopRule};
@@ -13,6 +14,7 @@ use crate::backend::{CodecBackend, PictureUse};
 use crate::config::{Codec, ConfigError, EncoderConfig};
 use crate::context_chain::ContextChain;
 use crate::decision::DecisionScratch;
+use crate::delay::{delays_output, fixed_pattern, pattern_setting, search_config};
 use crate::depth_context::DepthContext;
 use crate::effort_class::{LIGHT_PREFIX, LightOverlay};
 use crate::encoder_info::EncoderInfo;
@@ -24,7 +26,7 @@ use crate::hold::{FrameHold, signalled_timing};
 use crate::in_frame_rate::InFrameRate;
 use crate::inheritance::Inheritance;
 use crate::key_clock::KeyClock;
-use crate::ltr::{LongTermReference, long_term_slot, reference_reach};
+use crate::ltr::{LongTermReference, configured_long_term_slot, reference_reach};
 use crate::moving_camera::MovingCamera;
 use crate::noise_skip::NoiseMap;
 use crate::params::{
@@ -37,9 +39,10 @@ use crate::psy_rd::{PsyParams, SourceEnergies};
 use crate::qp_cadence::{QpCadence, cadence_grid_refusal};
 use crate::quality_cap::max_quality_step;
 use crate::random_decisions::{DebugRng, RandomDecisions};
+use crate::rate_control::api::TemporalPattern;
 use crate::rate_control::api::selects_default_controller;
 use crate::rate_control::block_terms::reuse::ReuseRefine;
-use crate::rate_control::rate_cadence;
+use crate::rate_control::{ReorderedOffsets, rate_cadence};
 use crate::references::ReferencePool;
 use crate::refresh::IntraRefresh;
 use crate::resolution::{ResolutionPolicy, half_size};
@@ -61,15 +64,36 @@ use nc_common::detmath::DetMath;
 use nc_dsp::Dsp;
 
 impl<B: CodecBackend> Encoder<B> {
-    /// Create an encoder for `config`.
+    /// Create an encoder for `config`, whose caller gets each frame's packet
+    /// as it gives the frame ([`Encoder::encode`], [`Encoder::encode_raw`]).
+    ///
+    /// # Errors
+    ///
+    /// A [`ConfigError`] if the engine or the backend rejects the settings,
+    /// or if they ask for a frame of delay, whose first frames wait for the
+    /// next: those take [`Encoder::new_delayed`].
+    pub fn new(config: EncoderConfig) -> Result<Self, ConfigError> {
+        let encoder = Self::new_delayed(config)?;
+        if encoder.delay.is_on() {
+            return Err(ConfigError::Unsupported(
+                "structure.delay_frames: not where every frame's packet is returned at once",
+            ));
+        }
+        Ok(encoder)
+    }
+
+    /// Create an encoder for `config`, whose caller gives its frames to
+    /// [`Encoder::encode_delayed`] and takes packets in coding order: any
+    /// stream, one with a frame of delay (`structure.delay_frames`) too.
     ///
     /// # Errors
     ///
     /// A [`ConfigError`] if the engine or the backend rejects the settings.
     #[allow(clippy::too_many_lines)]
-    pub fn new(mut config: EncoderConfig) -> Result<Self, ConfigError> {
+    pub fn new_delayed(mut config: EncoderConfig) -> Result<Self, ConfigError> {
         let caller_temporal_layers = config.temporal_layers;
         fixed_layers_for_refresh(&mut config);
+        fixed_layers_for_pattern(&mut config);
         let caller_params = config.params.clone();
         let layered = config.params.layered_over(&backend_defaults::<B>(&config));
         // Both rate profiles are checked before the rate mode drops the
@@ -81,6 +105,7 @@ impl<B: CodecBackend> Encoder<B> {
         config.signal.timing = signalled_timing(&config);
         let info = EncoderInfo::new(&config, &caller_params);
         validate_stream(&config)?;
+        crate::delay::check(&config, B::REORDERED_LAYERS)?;
         let (effort_overlay, light_overlay) = validated_profile::<B>(config.codec, &config.params)?;
         let planner_params = PlannerParams::from_overrides(&config.params);
         let psy_params = PsyParams::from_overrides(&config.params);
@@ -96,7 +121,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(ref scfg) = spatial_cfg {
             backend.configure_spatial(scfg)?;
         }
-        let structure = temporal_structure(&config);
+        let structure = temporal_structure(&config, B::REORDERED_LAYERS);
         let multiple = 1usize << backend.min_block_log2();
         let (picture, (coded_width, coded_height)) = picture_geometry(&config, &backend)?;
         let (width, height) = (picture.width, picture.height);
@@ -119,11 +144,14 @@ impl<B: CodecBackend> Encoder<B> {
         });
         let rate_params = RateParams::from_overrides(&config.params);
         let cadence_fixed_qp = rate_params.cadence_fixed_qp >= 0.5;
+        let reordered_offsets =
+            ReorderedOffsets::of(&rate_params, &LayerParams::from_overrides(&config.params));
         let quality_ceiling_step =
             max_quality_step(&rate_params, backend.rate_model().sample_step_scale);
         let lookahead = StartupLookahead::new(&rate_params);
         let moving_camera = MovingCamera::new(&rate_params, config.key_qp_offset.is_some());
         let fixed_qp_key_per_ln = f64::from(rate_params.fixed_qp_key_ln_interval);
+        let delay = DelayQueue::new(&config)?;
         let use_aq = aq.is_some();
         let still = StillPlan::new(
             &rate_params,
@@ -280,9 +308,11 @@ impl<B: CodecBackend> Encoder<B> {
             rate_steps,
             quality_ceiling_step,
             cadence_fixed_qp,
+            reordered_offsets,
             lookahead,
             moving_camera,
             fixed_qp_key_per_ln,
+            delay,
             reuse_frame: None,
             leaf_recording: LeafRecording::default(),
             block_offsets: Vec::new(),
@@ -567,7 +597,8 @@ pub(super) fn long_term_reference<B: CodecBackend>(
     if interval == 0 {
         return Ok(None);
     }
-    if long_term_slot(config.temporal_layers) >= MAX_REFERENCE_SLOTS {
+    let slot = configured_long_term_slot(config);
+    if slot >= MAX_REFERENCE_SLOTS {
         return Err(ConfigError::LongTermReference(
             "no reference slot left beside this many temporal layers",
         ));
@@ -577,11 +608,12 @@ pub(super) fn long_term_reference<B: CodecBackend>(
             "not supported by this codec yet",
         ));
     }
-    Ok(Some(LongTermReference::new(
-        interval,
-        long_term_slot(config.temporal_layers),
-        config.intra_period,
-    )))
+    let ltr = LongTermReference::new(interval, slot, config.intra_period);
+    Ok(Some(if delays_output(&config.params) {
+        ltr.with_base_step(TemporalPattern::LayeredPairs.period())
+    } else {
+        ltr
+    }))
 }
 
 /// Reference slots the pool keeps: the structure's, and the long-term slot
@@ -592,7 +624,7 @@ pub(super) fn pool_slots(
     long_term: bool,
 ) -> usize {
     let long_term_slots = if long_term {
-        long_term_slot(config.temporal_layers) + 1
+        configured_long_term_slot(config) + 1
     } else {
         1
     };
@@ -626,7 +658,7 @@ pub(super) fn second_reference<B: CodecBackend>(
             Ok(None)
         };
     }
-    let slot = long_term_slot(config.temporal_layers);
+    let slot = configured_long_term_slot(config);
     if !backend.supports_second_reference() {
         return Err(ConfigError::SecondReference(
             "not supported by this codec yet",
@@ -660,7 +692,7 @@ pub(super) fn context_chain<B: CodecBackend>(
     config: &EncoderConfig,
     layers: &LayerParams,
 ) -> Option<ContextChain> {
-    let slot = long_term_slot(config.temporal_layers) + 1;
+    let slot = configured_long_term_slot(config) + 1;
     (B::CONTEXT_CHAIN.provided() && config.temporal_layers > 1 && slot < MAX_REFERENCE_SLOTS).then(
         || {
             ContextChain::new(
@@ -677,8 +709,10 @@ pub(super) fn context_chain<B: CodecBackend>(
 /// (`layers.adaptive` 0, unless the caller set it): an adaptive one is held
 /// flat for the sweep, which would silently code none of the layers, while a
 /// fixed one sweeps on its base-layer frames (`Encoder::set_intra_refresh`).
+/// With a frame of delay the sweep runs in any structure.
 pub(super) fn fixed_layers_for_refresh(config: &mut EncoderConfig) {
     if config.temporal_layers > 1
+        && !delays_output(&config.params)
         && RefreshParams::from_overrides(&config.params).period > 0.0
         && !config.params.contains(LAYER_ADAPTIVE_PARAM)
     {
@@ -686,15 +720,35 @@ pub(super) fn fixed_layers_for_refresh(config: &mut EncoderConfig) {
     }
 }
 
+/// A pattern fixed for the whole stream (`structure.pattern`) is a fixed layer
+/// structure to every reader of `layers.adaptive`.
+fn fixed_layers_for_pattern(config: &mut EncoderConfig) {
+    if pattern_setting(&config.params).is_some() {
+        config.params.set(LAYER_ADAPTIVE_PARAM, 0.0);
+    }
+}
+
 /// The parameter that chooses adaptive or fixed temporal layers.
 pub(super) const LAYER_ADAPTIVE_PARAM: &str = "layers.adaptive";
 
-/// The reference structure `config` asks for: fixed or adaptive layers.
-pub(super) fn temporal_structure(config: &EncoderConfig) -> TemporalStructure {
-    if LayerParams::from_overrides(&config.params).chooses() && config.temporal_layers > 1 {
-        TemporalStructure::adaptive(config.temporal_layers)
+/// The reference structure `config` asks for: fixed or adaptive layers, and
+/// what a frame of delay adds to them (`reordered_layers`:
+/// [`CodecBackend::REORDERED_LAYERS`]).
+pub(super) fn temporal_structure(
+    config: &EncoderConfig,
+    reordered_layers: bool,
+) -> TemporalStructure {
+    let layers = config.temporal_layers;
+    let chooses = LayerParams::from_overrides(&config.params).chooses();
+    let structure = if chooses && layers > 1 {
+        TemporalStructure::adaptive(layers)
     } else {
-        TemporalStructure::new(config.temporal_layers)
+        TemporalStructure::new(layers)
+    };
+    if delays_output(&config.params) {
+        structure.with_delay(fixed_pattern(config), reordered_layers)
+    } else {
+        structure
     }
 }
 
@@ -784,7 +838,7 @@ pub(super) fn frame_analyzer(
     // Frame hold confirms a repeat on the marks of the luma rows
     // (`hold.rs`, "Decision").
     analyzer.set_row_marks(crate::hold::holds_frames(config));
-    analyzer.set_search_config(analysis.search_config());
+    analyzer.set_search_config(search_config(&config.params));
     analyzer.set_refined_fractions(
         analysis.refined_step,
         analysis.refined_luma,

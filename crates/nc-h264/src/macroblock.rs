@@ -13,8 +13,8 @@ use crate::mc::McKernels;
 use crate::tables::chroma_qp;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut, Source, SourcePlane};
 use nc_dsp::{
-    BlockSize, Dsp, H264Quantizer, H264Scaling, HadamardEdge, HadamardTile8x8, copy_square,
-    copy_square_samples,
+    BlockCopy, BlockSize, Dsp, H264Quantizer, H264Scaling, HadamardEdge, HadamardTile8x8,
+    copy_square, copy_square_samples,
 };
 use nc_encoder::Mv;
 
@@ -58,6 +58,20 @@ impl Prediction {
         luma: [0; 256],
         chroma: [[0; 64]; 2],
     };
+}
+
+/// Average the luma of `other` into `pred`'s (§8.4.2.3.1, `(a + b + 1) >> 1`):
+/// the bi-predicted macroblock of its two single predictions.
+pub fn average_luma(kernels: BlockCopy, other: &Prediction, pred: &mut Prediction) {
+    kernels.copy_rect(&other.luma, MB, &mut pred.luma, MB, (MB, MB), true);
+}
+
+/// The chroma of [`average_luma`].
+pub fn average_chroma(kernels: BlockCopy, other: &Prediction, pred: &mut Prediction) {
+    let side = MB_CHROMA;
+    for (from, to) in other.chroma.iter().zip(&mut pred.chroma) {
+        kernels.copy_rect(from, side, to, side, (side, side), true);
+    }
 }
 
 /// The intra modes chosen for an `I_16x16` macroblock.

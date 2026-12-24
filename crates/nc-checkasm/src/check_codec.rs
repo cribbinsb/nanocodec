@@ -31,12 +31,15 @@ const FILTERS: [Filter; 13] = [
 ];
 /// The filters with compound-precision prediction: AV1's families and
 /// HEVC's 14-bit `predSamplesLX`.
-const COMPOUND_FILTERS: [Filter; 5] = [
+const COMPOUND_FILTERS: [Filter; 8] = [
     Filter::Av1,
     Filter::Av1Smooth,
     Filter::Av1Sharp,
     Filter::HevcLuma,
     Filter::HevcChroma,
+    Filter::Vp9,
+    Filter::Vp9Smooth,
+    Filter::Vp9Sharp,
 ];
 /// Magnitude bound of a compound prediction sample: 255 in the compound
 /// domain (x16) with the sharp filter's overshoot, below `2^14`.
@@ -219,19 +222,29 @@ fn check_average_compound(
     // well beyond 0..255 after rounding.
     let sample =
         |rng: &mut Rng| rng.below(2 * COMPOUND_MAGNITUDE) as i16 - COMPOUND_MAGNITUDE as i16 / 4;
-    let p0: Vec<i16> = (0..len).map(|_| sample(rng)).collect();
-    let p1: Vec<i16> = (0..len).map(|_| sample(rng)).collect();
     let (start, stride) = destination(w, h, rng);
-    let run = |dsp: &Dsp| {
-        let mut out = start.clone();
-        let mut dst = PlaneViewMut::new(&mut out, stride, w, h).expect("buffer fits");
-        dsp.average_compound(size, (&p0, &p1), src_stride, &mut dst);
-        out
-    };
-    let same = run(candidate) == run(reference);
-    record(report, candidate.isa(), same, || {
-        format!("average_compound {w}x{h}")
-    });
+    for filter in [Filter::Av1, Filter::HevcLuma] {
+        // HEVC's average saturates, so it takes any two words.
+        let mut prediction = || -> Vec<i16> {
+            (0..len)
+                .map(|_| match filter {
+                    Filter::HevcLuma => rng.below(1 << 16) as u16 as i16,
+                    _ => sample(rng),
+                })
+                .collect()
+        };
+        let (p0, p1) = (prediction(), prediction());
+        let run = |dsp: &Dsp| {
+            let mut out = start.clone();
+            let mut dst = PlaneViewMut::new(&mut out, stride, w, h).expect("buffer fits");
+            dsp.average_compound_for(filter, size, (&p0, &p1), src_stride, &mut dst);
+            out
+        };
+        let same = run(candidate) == run(reference);
+        record(report, candidate.isa(), same, || {
+            format!("average_compound {filter:?} {w}x{h}")
+        });
+    }
 }
 
 fn check_residuals(

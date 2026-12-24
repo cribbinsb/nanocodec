@@ -10,13 +10,15 @@ use std::fmt::Write as _;
 use nc_av1::Av1Backend;
 use nc_av2::Av2Backend;
 use nc_encoder::{
-    Codec, CodecBackend, ConfigError, Encoder, EncoderConfig, FrameRate, ParamOverrides, ParamSpec,
+    Codec, CodecBackend, ConfigError, EncoderConfig, FrameRate, ParamOverrides, ParamSpec,
     StreamSignal, engine_specs, validate_params,
 };
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
 use nc_vp9::Vp9Backend;
 use nc_vvc::VvcBackend;
+
+use crate::engine::EncoderKind;
 
 /// The codec named `name` ("h264", "hevc", "av1", "vp9", "av2", "vvc").
 pub(crate) fn parse_codec(name: &str) -> Option<Codec> {
@@ -48,16 +50,22 @@ pub(crate) enum CuratedOption {
     IntraRefresh,
     /// Long-term references for loss recovery (`ltr.interval`).
     LongTermReference,
+    /// Both of those in one stream.
+    IntraRefreshWithLongTermReference,
+    /// One frame of delay (`structure.delay_frames`).
+    OneFrameDelay,
 }
 
 impl CuratedOption {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::FilmGrain,
         Self::BlockQp,
         Self::TemporalLayers,
         Self::SecondReference,
         Self::IntraRefresh,
         Self::LongTermReference,
+        Self::IntraRefreshWithLongTermReference,
+        Self::OneFrameDelay,
     ];
 
     /// The option's key in the page's JSON.
@@ -69,6 +77,8 @@ impl CuratedOption {
             Self::SecondReference => "secondReference",
             Self::IntraRefresh => "intraRefresh",
             Self::LongTermReference => "longTermReference",
+            Self::IntraRefreshWithLongTermReference => "intraRefreshWithLongTermReference",
+            Self::OneFrameDelay => "oneFrameDelay",
         }
     }
 }
@@ -115,19 +125,25 @@ pub(crate) fn offers(codec: Codec, option: CuratedOption) -> bool {
             nc_av1::enable_film_grain(codec, None, &mut ParamOverrides::default()).is_ok()
         }
         CuratedOption::BlockQp => backend(codec).block_qp,
-        CuratedOption::TemporalLayers => accepts(codec, LAYER_COUNT, 2.0),
-        CuratedOption::SecondReference => accepts(codec, SECOND_REFERENCE, 1.0),
-        CuratedOption::IntraRefresh => accepts(codec, REFRESH_PERIOD, PROBE_PERIOD),
-        CuratedOption::LongTermReference => accepts(codec, LTR_INTERVAL, PROBE_PERIOD),
+        CuratedOption::TemporalLayers => accepts(codec, &[(LAYER_COUNT, 2.0)]),
+        CuratedOption::SecondReference => accepts(codec, &[(SECOND_REFERENCE, 1.0)]),
+        CuratedOption::IntraRefresh => accepts(codec, &[(REFRESH_PERIOD, PROBE_PERIOD)]),
+        CuratedOption::LongTermReference => accepts(codec, &[(LTR_INTERVAL, PROBE_PERIOD)]),
+        CuratedOption::IntraRefreshWithLongTermReference => accepts(
+            codec,
+            &[(REFRESH_PERIOD, PROBE_PERIOD), (LTR_INTERVAL, PROBE_PERIOD)],
+        ),
+        CuratedOption::OneFrameDelay => accepts(codec, &[(DELAY_FRAMES, 1.0)]),
     }
 }
 
-/// The parameters behind the layer, second-reference, intra-refresh and
-/// long-term-reference options.
+/// The parameters behind the layer, second-reference, intra-refresh,
+/// long-term-reference and frame-of-delay options.
 const LAYER_COUNT: &str = "layers.count";
 const SECOND_REFERENCE: &str = "refs.second";
 const REFRESH_PERIOD: &str = "refresh.period";
 const LTR_INTERVAL: &str = "ltr.interval";
+const DELAY_FRAMES: &str = "structure.delay_frames";
 /// Any valid refresh period or LTR interval for the probe.
 const PROBE_PERIOD: f32 = 15.0;
 /// The probe encoder's size: the smallest the page allows.
@@ -135,10 +151,12 @@ const PROBE_SIZE: usize = 64;
 /// Any valid fixed quantizer for the probe (every codec's range holds it).
 const PROBE_QUANTIZER: u32 = 30;
 
-/// Whether the engine builds a `codec` encoder with `name = value`.
-fn accepts(codec: Codec, name: &str, value: f32) -> bool {
+/// Whether the engine builds a `codec` encoder with `settings` (name, value).
+fn accepts(codec: Codec, settings: &[(&str, f32)]) -> bool {
     let mut params = ParamOverrides::default();
-    params.set(name, value);
+    for &(name, value) in settings {
+        params.set(name, value);
+    }
     let config = EncoderConfig {
         codec,
         width: PROBE_SIZE,
@@ -152,14 +170,7 @@ fn accepts(codec: Codec, name: &str, value: f32) -> bool {
         signal: StreamSignal::default(),
         params,
     };
-    match codec {
-        Codec::H264 => Encoder::<H264Backend>::new(config).is_ok(),
-        Codec::Hevc => Encoder::<HevcBackend>::new(config).is_ok(),
-        Codec::Av1 => Encoder::<Av1Backend>::new(config).is_ok(),
-        Codec::Vp9 => Encoder::<Vp9Backend>::new(config).is_ok(),
-        Codec::Av2 => Encoder::<Av2Backend>::new(config).is_ok(),
-        Codec::Vvc => Encoder::<VvcBackend>::new(config).is_ok(),
-    }
+    EncoderKind::new(config).is_ok()
 }
 
 /// A bad line of a free-form override list.
@@ -318,6 +329,7 @@ mod tests {
         ];
         for codec in codecs {
             assert!(offers(codec, CuratedOption::SecondReference));
+            assert!(offers(codec, CuratedOption::OneFrameDelay));
         }
         assert!(offers(Codec::H264, CuratedOption::TemporalLayers));
         assert!(offers(Codec::Av1, CuratedOption::BlockQp));
@@ -327,6 +339,11 @@ mod tests {
         }
         for codec in [Codec::Vp9, Codec::Av2] {
             assert!(!offers(codec, CuratedOption::IntraRefresh));
+        }
+        let both = CuratedOption::IntraRefreshWithLongTermReference;
+        for codec in codecs {
+            let together = matches!(codec, Codec::H264 | Codec::Hevc | Codec::Vvc);
+            assert_eq!(offers(codec, both), together, "{codec:?}");
         }
         for codec in [
             Codec::H264,

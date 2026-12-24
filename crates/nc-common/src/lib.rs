@@ -33,6 +33,8 @@
 //! - [`detmath`]: deterministic transcendentals (exp, log, pow, hypot,
 //!   ...), the same bits on every machine, for anything that reaches a
 //!   stream decision.
+//! - [`DisplayQueue`] / [`DisplayTurn`]: when a picture decoded early or late
+//!   is shown; [`DisplayLabels`]: whose picture it is.
 //! - [`fnv1a`]: the FNV-1a fingerprint tests compare samples by.
 //! - [`propagate_carry`]: the carry step of the 64-bit-window range
 //!   encoders (AV1, AV2, VP9).
@@ -53,6 +55,7 @@ pub mod cell_grid;
 pub mod colour;
 pub mod decode;
 pub mod detmath;
+mod display_order;
 pub mod eob;
 mod error;
 mod fnv;
@@ -75,6 +78,7 @@ pub mod yuv;
 
 pub use bitwriter::{BitWriter, leb128};
 pub use colour::{ColourDescription, ColourInfo};
+pub use display_order::{DisplayLabels, DisplayQueue, DisplayTurn};
 pub use error::{Error, Result};
 pub use fnv::{FNV1A_OFFSET, fnv1a, fnv1a_step};
 pub use output::{DecodedPicture, OutputPicture, ShownFrame};

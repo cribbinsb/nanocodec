@@ -8,12 +8,12 @@
 //! adaptation into frame context 0 (except error-resilient frames, which
 //! decode from default probabilities without previous-frame vectors), one
 //! interpolation filter per frame (any of the four) or per block
-//! (switchable), single references only (no compound prediction), one
-//! tile, segmentation with an explicit map and per-segment filter levels
+//! (switchable), one reference a block, or in a picture between two others
+//! one or both (`reference_select`), hidden frames, one tile, segmentation with an explicit map and per-segment filter levels
 //! only, no loop-filter deltas, per-block transform sizes
 //! (`TX_MODE_SELECT`; lossless: 4x4), and a compressed header that updates
-//! the coefficient models and, on spatial-layer frames, the mode and
-//! vector probabilities.
+//! the coefficient models and, on frames that do not adapt (spatial layers, a
+//! picture between two others), the mode and vector probabilities.
 
 use nc_common::BitWriter;
 
@@ -74,6 +74,8 @@ impl ColourSpace {
 }
 /// Logical references of an inter frame (LAST, GOLDEN, ALTREF).
 const REFS_PER_FRAME: usize = 3;
+/// `GOLDEN_FRAME` among them.
+const GOLDEN: usize = 1;
 /// `literal_to_filter`: the frame filter's 2-bit code.
 const FILTER_LITERALS: [nc_dsp::Vp9Filter; 4] = [
     nc_dsp::Vp9Filter::Smooth,
@@ -100,6 +102,9 @@ const TX_SIZES: usize = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FrameHeader {
     pub key: bool,
+    /// `show_frame` 0: a later frame header shows the picture
+    /// (`crate::display_order`).
+    pub hidden: bool,
     /// `error_resilient_mode`: decodable without the previous frame's
     /// vectors or adapted probabilities (default contexts, no adaptation).
     pub error_resilient: bool,
@@ -117,6 +122,12 @@ pub(crate) struct FrameHeader {
     /// Slots `LAST_FRAME`, `GOLDEN_FRAME` and `ALTREF_FRAME` read; ignored on
     /// key frames.
     pub ref_slots: [u8; REFS_PER_FRAME],
+    /// The picture is shown between its two references: `GOLDEN_FRAME`, shown
+    /// after it, has `ref_frame_sign_bias` 1 and is the fixed compound reference
+    /// (VP9 §6.3.18), and blocks choose one reference or both
+    /// (`reference_select`). Elsewhere the biases are equal, which rules
+    /// compound prediction out.
+    pub between: bool,
     /// The reference (`0..3` in `ref_slots`) an inter frame takes its size
     /// from (`found_ref`, `VP9 §6.2.6`), or `None` to write it explicitly
     /// (`width - 1`, `height - 1`): a spatial layer's frame whose
@@ -175,7 +186,7 @@ impl FrameHeader {
         bits.put_bits(0, 2); // profile 0
         bits.put_bit(false); // show_existing_frame
         bits.put_bit(!self.key); // frame_type
-        bits.put_bit(true); // show_frame: our encoder shows every frame
+        bits.put_bit(!self.hidden); // show_frame
         bits.put_bit(self.error_resilient);
         if self.key {
             bits.put_bits(SYNC_CODE, 24);
@@ -183,13 +194,16 @@ impl FrameHeader {
             bits.put_bit(self.colour.full_range); // color_range
             write_size(&mut bits, self.width, self.height);
         } else {
+            if self.hidden {
+                bits.put_bit(false); // intra_only
+            }
             if !self.error_resilient {
                 bits.put_bits(0, 2); // reset_frame_context: none
             }
             bits.put_bits(u32::from(self.refresh), 8);
-            for &slot in &self.ref_slots {
+            for (reference, &slot) in self.ref_slots.iter().enumerate() {
                 bits.put_bits(u32::from(slot), 3);
-                bits.put_bit(false); // sign bias: no compound prediction
+                bits.put_bit(self.between && reference == GOLDEN); // ref_frame_sign_bias
             }
             // `frame_size_with_refs` (VP9 §6.2.6): `found_ref` until the
             // reference with the frame's size, else the size itself.
@@ -271,8 +285,9 @@ impl FrameHeader {
         )>,
     ) -> Vec<u8> {
         use crate::recorder::{
-            INTER_MODE_SLOT, INTRA_INTER_SLOT, MODE_SLOTS, MV_HP_BASE_SLOT, MV_JOINT_SLOT,
-            MV_UPDATE_LITERAL_BITS, SKIP_SLOT, SWITCHABLE_INTERP_SLOT,
+            COMP_INTER_SLOT, COMP_REF_SLOT, INTER_MODE_SLOT, INTRA_INTER_SLOT, MODE_SLOTS,
+            MV_HP_BASE_SLOT, MV_JOINT_SLOT, MV_UPDATE_LITERAL_BITS, SINGLE_REF_SLOT, SKIP_SLOT,
+            SWITCHABLE_INTERP_SLOT, Y_MODE_SLOT,
         };
         let unchanged = [0; MODE_SLOTS];
         let (old, new) = mode_updates.unwrap_or((&unchanged, &unchanged));
@@ -308,7 +323,18 @@ impl FrameHeader {
             if self.interp_filter.is_none() {
                 updates(&mut writer, SWITCHABLE_INTERP_SLOT..INTRA_INTER_SLOT);
             }
-            updates(&mut writer, INTRA_INTER_SLOT..MV_JOINT_SLOT);
+            updates(&mut writer, INTRA_INTER_SLOT..COMP_INTER_SLOT);
+            if self.between {
+                // `frame_reference_mode` (§6.3.12), present where the biases differ:
+                writer.write(true, 128); // non_single_reference
+                writer.write(true, 128); // reference_select
+                updates(&mut writer, COMP_INTER_SLOT..SINGLE_REF_SLOT);
+            }
+            updates(&mut writer, SINGLE_REF_SLOT..COMP_REF_SLOT);
+            if self.between {
+                updates(&mut writer, COMP_REF_SLOT..Y_MODE_SLOT);
+            }
+            updates(&mut writer, Y_MODE_SLOT..MV_JOINT_SLOT);
             let mv_end = if self.allow_hp {
                 MODE_SLOTS
             } else {
@@ -376,12 +402,14 @@ mod tests {
     fn colour_byte(colour: ColourSpace) -> u8 {
         let header = FrameHeader {
             key: true,
+            hidden: false,
             error_resilient: false,
             context_index: 0,
             refresh_context: true,
             width: 64,
             height: 64,
             ref_slots: [0; 3],
+            between: false,
             size_from_ref: None,
             refresh: ALL_SLOTS,
             filter_level: 0,

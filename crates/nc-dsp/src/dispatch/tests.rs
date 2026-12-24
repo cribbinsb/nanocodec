@@ -6,7 +6,8 @@ use super::Dsp;
 use crate::{BlockSize, Isa};
 
 /// `average_compound_for` reconstructs what each codec's decoder does:
-/// HEVC's fused default bi-prediction, AV1's compound average.
+/// HEVC's fused default bi-prediction, AV1's compound average, VP9's average of
+/// two 8-bit predictions.
 #[test]
 fn compound_average_follows_the_filter_family() {
     const W: usize = 16;
@@ -17,6 +18,8 @@ fn compound_average_follows_the_filter_family() {
         (crate::Filter::HevcLuma, [(1, 2), (3, 0)]),
         (crate::Filter::HevcChroma, [(5, 7), (0, 3)]),
         (crate::Filter::Av1, [(4, 9), (12, 0)]),
+        (crate::Filter::Vp9, [(4, 9), (12, 0)]),
+        (crate::Filter::Vp9Sharp, [(0, 0), (3, 14)]),
     ] {
         let span = (W + filter.taps() - 1, H + filter.taps() - 1);
         let windows: Vec<Vec<u8>> = (0..2u32)
@@ -41,7 +44,21 @@ fn compound_average_follows_the_filter_family() {
         );
         let mut want = vec![0u8; W * H];
         let mut want_view = nc_common::PlaneViewMut::new(&mut want, W, W, H).unwrap();
-        if filter == crate::Filter::Av1 {
+        let vp9 = match filter {
+            crate::Filter::Vp9 => Some(crate::Vp9Filter::Regular),
+            crate::Filter::Vp9Sharp => Some(crate::Vp9Filter::Sharp),
+            _ => None,
+        };
+        if let Some(vp9) = vp9 {
+            let predict = |k: usize| {
+                let mut out = vec![0; W * H];
+                dsp.vp9_convolve(vp9, &windows[k], span.0, fracs[k], (W, H), &mut out);
+                out
+            };
+            for (out, (a, b)) in want.iter_mut().zip(predict(0).into_iter().zip(predict(1))) {
+                *out = (u16::from(a) + u16::from(b)).div_ceil(2) as u8;
+            }
+        } else if filter == crate::Filter::Av1 {
             dsp.average_compound(size, (&preds[0], &preds[1]), W, &mut want_view);
         } else {
             dsp.hevc_predict_bi(

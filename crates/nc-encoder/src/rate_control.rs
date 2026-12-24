@@ -40,11 +40,13 @@ mod levels;
 pub(crate) mod max_step;
 pub(crate) use levels::RunningStillness;
 mod misprediction;
+mod reordered;
 mod section;
 pub(crate) mod size_model;
 pub mod traced;
 pub(crate) use misprediction::MispredictionWatch;
 pub use misprediction::{MISPREDICTION_FRAMES_KEPT, MispredictionSummary, RateMisprediction};
+pub(crate) use reordered::ReorderedOffsets;
 
 /// Runtime target and low-delay controller tuning; quantizer bounds are actual QP/qindex.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -731,6 +733,11 @@ pub(crate) struct LevelEngine {
     /// Whether the frame being planned refreshes the base prediction chain
     /// ([`crate::layer::LayerPosition::refreshes_base_chain`]).
     current_inherited: bool,
+    /// The place of the frame being planned in its B pattern.
+    reordered: reordered::ReorderedPlace,
+    /// The level every inter picture is planned around
+    /// (`rate.structure_force_level`, measurement).
+    forced_level: Option<u32>,
     startup_max_cam: f64,
     first_key_refine_from: f64,
     first_key_refine_full: f64,
@@ -821,6 +828,12 @@ pub(crate) struct LevelEngine {
     /// run-up's strength).
     key_quality: KeyQuality,
 }
+/// The level `rate.structure_force_level` forces, where it does.
+fn forced_level(params: &RateParams) -> Option<u32> {
+    let level = params.structure_force_level;
+    (level > 0.).then_some(level.round() as u32)
+}
+
 impl LevelEngine {
     pub fn new(
         config: RateControlConfig,
@@ -883,6 +896,8 @@ impl LevelEngine {
             first_key_refine_priced: params.first_key_refine_priced >= 0.5,
             first_key_refine_settled: false,
             current_inherited: true,
+            reordered: reordered::ReorderedPlace::default(),
+            forced_level: forced_level(params),
             startup_max_cam: 0.,
             first_key_refine_from: f64::from(params.first_key_refine_from),
             first_key_refine_full: f64::from(params.first_key_refine_full),

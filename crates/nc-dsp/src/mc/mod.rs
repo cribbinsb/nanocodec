@@ -677,9 +677,9 @@ impl Filter {
         }
     }
 
-    /// Whether [`crate::Dsp::predict_compound`] has kernels for this
-    /// filter (AV1 and HEVC: the codecs whose compound prediction keeps
-    /// intermediate precision).
+    /// Whether [`crate::Dsp::predict_compound`] takes this filter: AV1 and HEVC,
+    /// whose compound prediction keeps intermediate precision, and VP9, which
+    /// averages two 8-bit predictions.
     #[must_use]
     pub const fn has_compound(self) -> bool {
         matches!(
@@ -689,6 +689,9 @@ impl Filter {
                 | Filter::Av1Sharp
                 | Filter::HevcLuma
                 | Filter::HevcChroma
+                | Filter::Vp9
+                | Filter::Vp9Smooth
+                | Filter::Vp9Sharp
         )
     }
 
@@ -762,6 +765,8 @@ pub(crate) type AverageFn = unsafe fn(
 pub(crate) struct CompoundFns {
     pub prep: [[PrepFn; 5]; 3],
     pub average: [AverageFn; 5],
+    /// HEVC default bi-prediction of two predictions already made.
+    pub hevc_average: [AverageFn; 5],
     /// HEVC luma (`fL`) and chroma (`fC`).
     pub hevc_prep: [[PrepFn; 5]; 2],
     /// HEVC default bi-prediction, luma and chroma: the second list's

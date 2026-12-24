@@ -60,9 +60,16 @@ impl<B: CodecBackend> Encoder<B> {
         let (planned_base, base_coded_idx, num_layers) = {
             let spatial = self.spatial.as_ref().expect("spatial mode");
             let planned = spatial.structure.peek_base(scheduled_key);
-            let idx = spatial.structure.layer_coded_count(0);
+            let idx = spatial.structure.next_layer_index(0);
             (planned, idx, spatial.config.layers)
         };
+
+        let started = self
+            .spatial
+            .as_ref()
+            .and_then(|spatial| spatial.structure.base_pattern_started())
+            .filter(|_| !scheduled_key);
+        self.align_layer_cadence(started, base_coded_idx);
 
         let mut s0_analyzer = self.layer.analyzer.take();
         if let Some(a) = s0_analyzer.as_mut() {
@@ -184,6 +191,7 @@ impl<B: CodecBackend> Encoder<B> {
             tu_plan.base.references.refresh,
             tu_plan.key_unit,
         );
+        self.note_hidden_layer(&tu_plan.base, s0_bytes.len());
         self.store_visible_recon(s0_recon_buf);
         let ((base_w, base_h), op_mask) = {
             let spatial = self.spatial.as_ref().expect("spatial mode");

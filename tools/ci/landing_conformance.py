@@ -46,10 +46,22 @@ both standard decoders and our own (nceval.conformance.gate_stream):
              1), medium, in the codecs that carry it (AV1): each top-layer picture
              loads the CDFs the previous one saved in a spare slot; every operating
              point (the base layer alone included) decodes as before
+    delayed  a frame of delay (`structure.delay_frames`, off in every preset) whose pattern
+             the encoder chooses, medium, in the codecs that offer it: CBR, keys every
+             PATTERNS_KEY_PERIOD frames, over a freeze
+    pairs    a frame of delay, coded in pairs throughout (`structure.pattern` 4), medium, in the codecs that offer it (H.264, HEVC, VVC, AV1, AV2, VP9): CBR, keys every PAIRS_KEY_PERIOD
+             frames, over SMALL's freeze, so pairs stop and start again
+    pairdrops  `pairs` at DROP_BPP with `--frame-drop` and a short buffer: pictures between
+             two anchors are dropped, and what stands in for one shows its anchor
+    patterns  a frame of delay in three temporal layers whose pattern (flat, L1T2, L1T3,
+             pairs, layered pairs) changes at random (`rate.structure_explore_seed`), medium,
+             in the same codecs: CBR, keys every PATTERNS_KEY_PERIOD frames, over a freeze
     refresh  intra refresh instead of periodic keys, in CBR (not VP9/AV2)
     refreshloss  `refresh` without frame holds, one coded unit left out: every
              standard decoder that decodes on past a lost reference shows the
              reconstruction from two sweeps after the loss (nceval.refresh_loss)
+    refreshlosspairs, refreshlosslayered, refreshlosspatterns  `refreshloss` with a frame of
+             delay, in pairs, in layered pairs, and in patterns that change at random, medium
     large    `main` on a few 720-line frames (largest blocks, long vectors)
     farqp    fixed quantizer, one key, on a generated fixed-camera picture over
              1024 wide whose windows flicker (FLICKER): the key stays the held
@@ -69,13 +81,18 @@ both standard decoders and our own (nceval.conformance.gate_stream):
              first high-quality frame after the switch codes detail and
              predicts from the one before it, still held at full size (its
              second reference, scaled MC)
+    switchpairs, switchlayered, switchpatterns  `switch` with a frame of delay,
+             in pairs, in layered pairs (each must have a picture between two
+             anchors that predicts from another size), and in patterns that
+             change at random; the size must change between mini-GOPs
 
 A spatial preset (presets/<codec>/l2-*.toml, l3-*.toml: two or three layers)
 is checked as SVC instead (`--scalability LnTm --preset <speed>`): LnT1 and LnT3 at two rates on three clips, every
 operating point of each stream decoded by dav1d, aomdec and ours
 (gate_av1_operating_points), or for VP9 the full stream and the base-only
 stream after the superframe strip by vpxdec, ffmpeg and ours
-(gate_vp9_operating_points).
+(gate_vp9_operating_points). Some streams of both have a frame of delay too
+(SVC_DELAYED_RATES).
 
 No picture width is a multiple of 8 (cropping in every codec). A stream
 whose bytes already passed both standard decoders (the verified-stream
@@ -97,6 +114,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -113,7 +131,11 @@ from nceval.display import switched_format  # noqa: E402
 from nceval.encoders.nanocodec import (MEDIUM, preset_cli_args, preset_path,  # noqa: E402
                                        shipped_presets)
 from nceval.framepipe import ProcessFailed  # noqa: E402
-from nceval.framestats import UNCODED_FRAME_TYPES  # noqa: E402
+from nceval.framestats import (  # noqa: E402
+    UNCODED_FRAME_TYPES,
+    picture_index,
+    picture_references,
+)
 from nceval.metrics import StreamSpec  # noqa: E402
 from nceval.point import run_point  # noqa: E402
 from nceval.refresh_loss import check_recovery  # noqa: E402
@@ -155,6 +177,8 @@ class Shape:
 
 # Not a multiple of 8 in either dimension.
 SMALL = Shape(330, 186, 30, "clips/main/crowd_mot17_09.yuv", (1280, 720), (400, 260), 12, 8)
+# SMALL's picture for long enough to pass through every temporal pattern.
+PATTERNS = Shape(330, 186, 90, "clips/main/crowd_mot17_09.yuv", (1280, 720), (400, 260), 12, 8)
 # 720 lines of a 1884-wide clip, 1282 wide.
 LARGE = Shape(1282, 720, 6, "clips/main/crowd_mot20_06.yuv", (1884, 720), (300, 0))
 # Unaligned in both dimensions, and so is its half size (235x131 rounds up to 236x132).
@@ -209,6 +233,8 @@ TIMED_KEY_PERIOD = 8
 NOMINAL_MS = 1000 / FPS
 # CBR rates in bits per pixel per frame: comfortable, starved, and between.
 MAIN_BPP, STARVED_BPP, MID_BPP = 0.3, 0.02, 0.12
+# The `pairdrops` case: too few bits for every picture.
+DROP_BPP, DROP_BUFFER_MS = 0.002, 300
 #: The fixed-QP case's quantizer per codec scale (`--qp`: the fixed-QP profile,
 #: `CodecBackend::FIXED_QP_PARAMS`): mid-range, a key every KEY_PERIOD frames.
 FIXED_QP = {"qp": 32, "qindex": 160}
@@ -222,7 +248,14 @@ SVC_RATE_BPP = {
     "drop": SVC_DROP_BPP,
     "s1loss": MID_BPP,
     "s2loss": MID_BPP,
+    "pairs": MID_BPP,
+    "patterns": MID_BPP,
+    "pairdrop": SVC_DROP_BPP,
+    "pairs1loss": MID_BPP,
 }
+# With a frame of delay: units sent out of order, in pairs or in patterns drawn at
+# every mini-GOP.
+SVC_DELAYED_RATES = ("pairs", "patterns", "pairdrop", "pairs1loss")
 # Default-off coding tools that no shipped preset switches on yet, each coded at
 # the medium preset, fixed QP with a key every KEY_PERIOD frames:
 # - VVC's intra multi-type tree (`vvc.intra_mtt`): rectangles chosen by the key RD
@@ -255,6 +288,24 @@ ADAPTIVE_RESOLUTION_CODECS = (Codec.AV1,)
 # (`CodecBackend::SECOND_REFERENCE_WITH_LAYERS`); the others refuse `refs.second`
 # 1 there. docs/analysis/second-reference-beside-layers-2026-12-04.md.
 SECOND_REFERENCE_WITH_LAYERS_CODECS = (Codec.H264, Codec.HEVC, Codec.AV1, Codec.VP9, Codec.AV2)
+# Codecs that can code a picture before the one shown before it (`CodecBackend::OUTPUT_DELAY`).
+OUTPUT_DELAY_CODECS = (Codec.H264, Codec.HEVC, Codec.VVC, Codec.AV1, Codec.AV2, Codec.VP9)
+# Even, so the input before a key waits for it and is coded in order.
+PAIRS_KEY_PERIOD = 10
+PATTERNS_KEY_PERIOD = 47
+# A new pattern at every decision point; this seed's draws are of all five.
+PATTERNS_EXPLORE = ("rate.structure_explore_seed=5", "rate.structure_explore_stay=0",
+                    "rate.structure_explore_flat=0.2")
+# Pictures from one base-layer picture to the next in layered pairs, the longest pattern.
+LAYERED_PAIRS_PERIOD = 4
+# `refreshloss` with a frame of delay, by B pattern (`TemporalPattern`'s codes, or drawn).
+DELAYED_REFRESH_LOSS = {"refreshlosspairs": ("structure.pattern=4",),
+                        "refreshlosslayered": ("structure.pattern=5",),
+                        "refreshlosspatterns": PATTERNS_EXPLORE}
+# `switch` with a frame of delay, by B pattern. One layer, as fixed B patterns need in AV1.
+DELAYED_SWITCH = {"switchpairs": ("layers.count=1", "structure.pattern=4"),
+                  "switchlayered": ("layers.count=1", "structure.pattern=5"),
+                  "switchpatterns": ("layers.count=3", *PATTERNS_EXPLORE)}
 # Codecs carrying the upper layers' entropy-context chain (`CodecBackend::CONTEXT_CHAIN`).
 CONTEXT_CHAIN_CODECS = (Codec.AV1,)
 # Switch case: the starved rate, and the frame from which a rate rise lets the
@@ -285,7 +336,9 @@ class Case:
         if self.kind.startswith("svc-"):
             clip_tag = self.kind.split("-")[2]
             return SPATIAL_SHAPES[clip_tag]
-        return {"large": LARGE, "switch": SWITCH, "still": STILL,
+        if self.kind.startswith("switch"):
+            return SWITCH
+        return {"large": LARGE, "patterns": PATTERNS, "delayed": PATTERNS, "still": STILL,
                 "stillqp": STILL, "farqp": FLICKER,
                 "widefarqp": FLICKER_WIDE}.get(self.kind, SMALL)
 
@@ -302,35 +355,47 @@ class Case:
     def name(self) -> str:
         return f"{self.codec.value}-{self.preset}-{self.kind}"
 
+    def spatial_flags(self, kbps: Callable[[float], str]) -> list[str]:
+        """The options of a spatial case but its preset's; `kbps`: a rate in bits per
+        pixel as the clip's."""
+        _, mode, _, rate_tag = self.kind.split("-")
+        bpp = SVC_RATE_BPP[rate_tag]
+        # Drop cases gate enhancement-first frame dropping
+        # (`decide_unit_drop_layers`): top layers first, then skipped TUs.
+        drop = ["--frame-drop"] if rate_tag.endswith("drop") else []
+        s1_loss_tu = "6:1" if mode == "480p30_720p5" else "4:1"
+        loss = (["--simulate-loss", s1_loss_tu] if rate_tag.endswith("s1loss")
+                else ["--simulate-loss", "4:2"] if rate_tag == "s2loss"
+                else [])
+        # Last, over the layers held fixed: a pattern drawn is a choice.
+        delay = []
+        if rate_tag in SVC_DELAYED_RATES:
+            delay = ["--param", "structure.delay_frames=1"]
+        if rate_tag == "patterns":
+            delay += ["--param", "layers.adaptive=1",
+                      *(arg for pair in PATTERNS_EXPLORE for arg in ("--param", pair))]
+        if mode == "480p30_720p5":
+            return [*self.preset_args("L2T1"), "--bitrate", kbps(bpp), *drop, *loss,
+                    "--intra-period", str(SVC_720P5_KEY_PERIOD),
+                    "--param", "spatial.base_scale=0.6666667",
+                    "--param", "spatial.enhancement_interval=6", *delay]
+        if mode == "l3custom":
+            return [*self.preset_args("L3T2"), "--bitrate", kbps(bpp), *drop, *loss,
+                    "--intra-period", str(SVC_KEY_PERIOD),
+                    "--param", "spatial.s0_scale=0.3333333",
+                    "--param", "spatial.s1_scale=0.6666667",
+                    "--param", "layers.adaptive=0", *delay]
+        return [*self.preset_args(mode.upper()), "--bitrate", kbps(bpp), *drop, *loss,
+                "--intra-period", str(SVC_KEY_PERIOD),
+                "--param", "layers.adaptive=0", *delay]
+
     def flags(self) -> list[str]:
         shape = self.shape
 
         def kbps(bits_per_pixel: float) -> str:
             return str(max(1, round(bits_per_pixel * shape.width * shape.height * FPS / 1000)))
-        if self.kind.startswith("svc-"):
-            _, mode, _, rate_tag = self.kind.split("-")
-            bpp = SVC_RATE_BPP[rate_tag]
-            # Drop cases gate enhancement-first frame dropping
-            # (`decide_unit_drop_layers`): top layers first, then skipped TUs.
-            drop = ["--frame-drop"] if rate_tag == "drop" else []
-            s1_loss_tu = "6:1" if mode == "480p30_720p5" else "4:1"
-            loss = (["--simulate-loss", s1_loss_tu] if rate_tag == "s1loss"
-                    else ["--simulate-loss", "4:2"] if rate_tag == "s2loss"
-                    else [])
-            if mode == "480p30_720p5":
-                return [*self.preset_args("L2T1"), "--bitrate", kbps(bpp), *drop, *loss,
-                        "--intra-period", str(SVC_720P5_KEY_PERIOD),
-                        "--param", "spatial.base_scale=0.6666667",
-                        "--param", "spatial.enhancement_interval=6"]
-            if mode == "l3custom":
-                return [*self.preset_args("L3T2"), "--bitrate", kbps(bpp), *drop, *loss,
-                        "--intra-period", str(SVC_KEY_PERIOD),
-                        "--param", "spatial.s0_scale=0.3333333",
-                        "--param", "spatial.s1_scale=0.6666667",
-                        "--param", "layers.adaptive=0"]
-            return [*self.preset_args(mode.upper()), "--bitrate", kbps(bpp), *drop, *loss,
-                    "--intra-period", str(SVC_KEY_PERIOD),
-                    "--param", "layers.adaptive=0"]
+        if self.is_spatial:
+            return self.spatial_flags(kbps)
         one_key = ["--intra-period", str(shape.frames * 10)]
         flags = {
             "main": ["--bitrate", kbps(MAIN_BPP), *one_key],
@@ -350,15 +415,33 @@ class Case:
                                          "--param", "layers.adaptive=0",
                                          "--param", "layers.context_chain=1"]
                for layers in (2, 3)},
+            "delayed": ["--bitrate", kbps(MID_BPP), "--intra-period", str(PATTERNS_KEY_PERIOD),
+                        "--param", "structure.delay_frames=1"],
+            "pairs": ["--bitrate", kbps(MID_BPP), "--intra-period", str(PAIRS_KEY_PERIOD),
+                      "--param", "structure.delay_frames=1", "--param", "structure.pattern=4"],
+            "pairdrops": ["--bitrate", kbps(DROP_BPP), "--intra-period", str(PAIRS_KEY_PERIOD),
+                          "--param", "structure.delay_frames=1", "--param", "structure.pattern=4",
+                          "--param", "hold.enable=0",
+                          "--frame-drop", "--buffer-ms", str(DROP_BUFFER_MS)],
+            "patterns": ["--bitrate", kbps(MID_BPP), "--intra-period", str(PATTERNS_KEY_PERIOD),
+                         "--param", "layers.count=3", "--param", "structure.delay_frames=1",
+                         *(arg for pair in PATTERNS_EXPLORE for arg in ("--param", pair))],
             "refresh": ["--bitrate", kbps(MID_BPP), "--intra-refresh", str(REFRESH_PERIOD)],
             # Every input coded, so each coded unit is one reconstructed picture.
             "refreshloss": ["--bitrate", kbps(MID_BPP), "--intra-refresh", str(REFRESH_PERIOD),
                             "--param", "hold.enable=0"],
+            **{kind: ["--bitrate", kbps(MID_BPP), "--intra-refresh", str(REFRESH_PERIOD),
+                      "--param", "hold.enable=0", "--param", "structure.delay_frames=1",
+                      *(arg for pair in params for arg in ("--param", pair))]
+               for kind, params in DELAYED_REFRESH_LOSS.items()},
             "timed": ["--bitrate", kbps(MID_BPP), "--intra-period", str(TIMED_KEY_PERIOD),
                       "--temporal-layers", "3"],
-            "switch": ["--bitrate", kbps(SWITCH_START_BPP), *one_key, "--rate-change",
-                       f"{SWITCH_RISE_FRAME}:{kbps(SWITCH_RISE_BPP)}",
-                       *(arg for pair in SWITCH_PARAMS for arg in ("--param", pair))],
+            **{kind: ["--bitrate", kbps(SWITCH_START_BPP), *one_key, "--rate-change",
+                      f"{SWITCH_RISE_FRAME}:{kbps(SWITCH_RISE_BPP)}",
+                      *(arg for pair in (*SWITCH_PARAMS, *delay) for arg in ("--param", pair))]
+               for kind, delay in (("switch", ()), *(
+                   (kind, ("structure.delay_frames=1", *params))
+                   for kind, params in DELAYED_SWITCH.items()))},
             "fixedqp": ["--qp", str(FIXED_QP["qindex" if self.codec in QINDEX_CODECS else "qp"]),
                         "--intra-period", str(KEY_PERIOD)],
             "farqp": ["--qp", str(FIXED_QP["qindex" if self.codec in QINDEX_CODECS else "qp"]),
@@ -417,11 +500,17 @@ def cases(codecs: list[Codec]) -> list[Case]:
              if codec in SECOND_REFERENCE_WITH_LAYERS_CODECS]
     base += [Case(codec, MEDIUM, f"contextchain{layers}") for codec in codecs
              if codec in CONTEXT_CHAIN_CODECS for layers in (2, 3)]
+    base += [Case(codec, MEDIUM, kind) for codec in codecs if codec in OUTPUT_DELAY_CODECS
+             for kind in ("delayed", "pairs", "pairdrops", "patterns")]
+    base += [Case(codec, MEDIUM, kind) for codec in codecs
+             if codec in OUTPUT_DELAY_CODECS and codec not in NO_INTRA_REFRESH
+             for kind in DELAYED_REFRESH_LOSS]
     base += [Case(codec, MEDIUM, kind) for kind, (codec, _) in OFF_TOOL_ARMS.items()
              if codec in codecs]
-    base += [Case(codec, preset, "switch") for codec in codecs
+    base += [Case(codec, preset, kind) for codec in codecs
              if codec in ADAPTIVE_RESOLUTION_CODECS
-             for preset in shipped_presets(codec) if spatial_layers(codec, preset) == 1]
+             for preset in shipped_presets(codec) if spatial_layers(codec, preset) == 1
+             for kind in ("switch", *DELAYED_SWITCH)]
     # Spatial presets (l2-*, l3-*): LnT1, LnT3, LnT1_KEY, and LnT3_KEY
     # at their own layer count n, every operating point.
     base += [Case(codec, preset, f"svc-l{layers}{mode}-{clip}-{rate}")
@@ -460,6 +549,14 @@ def cases(codecs: list[Codec]) -> list[Case]:
                      Case(svc_codec, MEDIUM, "svc-l3t2_key-crowd-s1loss"),
                      Case(svc_codec, MEDIUM, "svc-l3t2_key-crowd-s2loss"),
                      Case(svc_codec, MEDIUM, "svc-l3custom-pan-mid")]
+            base += [Case(svc_codec, MEDIUM, f"svc-{mode}-{clip}-{rate}")
+                     for mode in ("l2t1", "l3t1", "l2t1_key", "l3t1_key")
+                     for clip, rate in (("crowd", "pairs"), ("pan", "pairdrop"),
+                                        ("crowd", "pairs1loss"))]
+            base += [Case(svc_codec, MEDIUM, f"svc-{mode}-lowlight-patterns")
+                     for mode in ("l2t1", "l3t3", "l2t3_key")]
+            base += [Case(svc_codec, MEDIUM, "svc-480p30_720p5-pan720p5-pairs"),
+                     Case(svc_codec, MEDIUM, "svc-480p30_720p5-crowd720p5-pairs1loss")]
     return base
 
 
@@ -568,7 +665,7 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
                 "--frames", str(shape.frames), *case.flags(),
                 *(["--rate-log", str(rate_log)] if rate_log else []), *extra, "--output", str(stream), recon_flag, recon]
     repro = " ".join(command("recon.yuv"))
-    if case.kind == "refreshloss":
+    if case.kind.startswith("refreshloss"):
         return run_refresh_loss(case, stream, rate_log, work, paths, command)
     spec = StreamSpec(reference=clip, fmt=shape.fmt, frames=shape.frames, fps=FPS, paths=None)
     # A VP9 spatial stream shows every layer's frame (ffmpeg outputs them all,
@@ -581,11 +678,19 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
     except ProcessFailed as err:
         return Outcome(case, False, f"encode: {err}", repro)
     uncoded = 0
+    choices: list[str] = []
     if rate_log is not None:
         with rate_log.open(newline="") as log:
-            uncoded = sum(row["type"] in UNCODED_FRAME_TYPES for row in csv.DictReader(log))
+            rows = list(csv.DictReader(log))
+        uncoded = sum(row["type"] in UNCODED_FRAME_TYPES for row in rows)
+        choices = [row["structure_choice"] for row in rows if row["structure_choice"]]
     if not result.gate.passed:
         return Outcome(case, False, result.gate.reason, repro)
+    if case.kind in DELAYED_SWITCH and (fault := switch_fault(case, rate_log)):
+        return Outcome(case, False, fault, repro)
+    # What the case is for: an automatic choice stuck on one pattern decodes too.
+    if case.kind == "delayed" and len(set(choices)) < 2:
+        return Outcome(case, False, f"the pattern never changed: {set(choices)}", repro)
     if layer_md5 is not None:
         op_gate = gate_operating_points(case.codec, stream, layer_md5, paths, own_decoder=binary)
         if not op_gate.passed:
@@ -597,6 +702,26 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
         if t_gate:
             return Outcome(case, False, t_gate, repro)
     return Outcome(case, True, uncoded=uncoded)
+
+
+def switch_fault(case: Case, rate_log: Path) -> str:
+    """What is missing or wrong in how a DELAYED_SWITCH case's stream changes size ("":
+    nothing): it has to, between mini-GOPs, and in pairs to be predicted across."""
+    with rate_log.open(newline="") as log:
+        rows = [row for row in csv.DictReader(log) if row["type"] not in UNCODED_FRAME_TYPES]
+    sizes = {picture_index(row): (row["width"], row["height"]) for row in rows}
+    if len(set(sizes.values())) < 2:
+        return "the coded size never changed, so nothing was checked"
+    def changes(order: list[int]) -> int:
+        return sum(sizes[a] != sizes[b] for a, b in zip(order, order[1:]))
+    if changes(sorted(sizes)) != changes(list(sizes)):
+        return "the coded size changed within a mini-GOP"
+    across = any(max(references) > picture_index(row)
+                 and any(sizes[r] != sizes[picture_index(row)] for r in references)
+                 for row in rows if (references := picture_references(row)))
+    if case.kind != "switchpatterns" and not across:
+        return "no picture between two anchors predicts from another size"
+    return ""
 
 
 def run_refresh_loss(case: Case, stream: Path, rate_log: Path, work: Path, paths: Paths,
@@ -614,7 +739,9 @@ def run_refresh_loss(case: Case, stream: Path, rate_log: Path, work: Path, paths
         with rate_log.open(newline="") as log:
             types = [row["type"] for row in csv.DictReader(log)]
         result = check_recovery(case.codec, stream, (recon, types), case.shape.fmt.frame_size,
-                                REFRESH_PERIOD, paths, work)
+                                REFRESH_PERIOD, paths, work,
+                                longest_step=LAYERED_PAIRS_PERIOD if case.kind != "refreshloss"
+                                else 1)
     finally:
         recon.unlink(missing_ok=True)
     return Outcome(case, result.passed, result.reason, repro)
@@ -646,6 +773,8 @@ def _gate_temporal_substreams(case: Case, stream: Path, rate_log: Path,
         if extracted.returncode != 0:
             return f"extract --max-layer {max_tl} failed: {extracted.stderr.strip()}"
         kept_hashes = [h for h, tl in zip(full_hashes, pkt_layers) if tl <= max_tl]
+        if len(kept_hashes) == len(full_hashes):
+            return f"max_t{max_tl}: no picture lies above the layer, so nothing was checked"
         kept_sizes = [(int(r["width"]), int(r["height"]))
                       for r, tl in zip(coded_rows, pkt_layers) if tl <= max_tl]
         sub_sizes: SwitchedFormat | None = None

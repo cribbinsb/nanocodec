@@ -1,10 +1,11 @@
 //! The default controller with the reuse term composed
-//! (`rate_control/default_controller/reuse.rs`), alone and with the first-key
-//! refinement (`rate_control/block_terms/first_key.rs`), the other block
+//! (`rate_control/default_controller/reuse.rs`), and with the first-key
+//! refinement (`rate_control/block_terms/first_key.rs`) alone, the other block
 //! terms off (layer propagation, key AQ, base-MC concentration, in-frame
 //! steering): each term, fed from the interface's facts, acts on the
 //! stream, and the refining picture is coded with its own tools
-//! (`CodingIntent::RefineReference`). H.264 and VP9, a still half (refined
+//! (`CodingIntent::RefineReference`). Reuse on H.264 and VP9, the refinement
+//! on every codec, a still half (refined
 //! and held) beside a panning half, periodic keys.
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
@@ -86,11 +87,13 @@ fn stream_with<B: CodecBackend>(
 }
 
 /// The term acts: the stream with it is not the one without it. The
-/// first-key refinement is checked on a still picture: under the panning
-/// half's camera motion it backs off.
+/// first-key refinement is checked on a still picture (under the panning
+/// half's camera motion it backs off) and with every other block term off, as
+/// most presets ship: switching the reuse term off (2026-12-11) had silently
+/// switched the refinement off with it wherever no other term was on.
 fn term_acts<B: CodecBackend>(codec: Codec, refine: bool) {
     let (with, without) = if refine {
-        ((true, true, true), (true, false, true))
+        ((false, true, true), (false, false, true))
     } else {
         ((true, false, false), (false, false, false))
     };
@@ -131,4 +134,24 @@ fn the_first_key_refinement_acts_on_h264() {
 #[test]
 fn the_first_key_refinement_acts_on_vp9() {
     term_acts::<nc_vp9::Vp9Backend>(Codec::Vp9, true);
+}
+
+#[test]
+fn the_first_key_refinement_acts_on_hevc() {
+    term_acts::<nc_hevc::HevcBackend>(Codec::Hevc, true);
+}
+
+#[test]
+fn the_first_key_refinement_acts_on_vvc() {
+    term_acts::<nc_vvc::VvcBackend>(Codec::Vvc, true);
+}
+
+#[test]
+fn the_first_key_refinement_acts_on_av1() {
+    term_acts::<nc_av1::Av1Backend>(Codec::Av1, true);
+}
+
+#[test]
+fn the_first_key_refinement_acts_on_av2() {
+    term_acts::<nc_av2::Av2Backend>(Codec::Av2, true);
 }

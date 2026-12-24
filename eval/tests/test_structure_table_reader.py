@@ -103,3 +103,10 @@ def test_a_table_without_a_time_factor_is_scored_without_one():
     old_form = text[:start]
     policy = read_policy(old_form, "no factor")
     assert policy.time_per_instruction.tolist() == [1.0] * 6 and policy.time_any_codec == 1.0
+
+
+def test_the_joint_table_has_every_options_trees():
+    # its scores: structure_joint.py `rust_check` writes this reader's beside the table, and
+    # structure_model.rs `the_joint_table_scores_as_the_trainers_reader` compares the encoder's
+    options = read_table(WEIGHTS.with_name("structure_model_delay_weights.rs"))
+    assert [len(q) for q, _ in options] == [150] * 6 + [0, 150]

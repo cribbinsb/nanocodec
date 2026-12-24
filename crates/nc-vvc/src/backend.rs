@@ -1,13 +1,21 @@
 //! VVC backend callbacks for the ordinary shared-engine partition walk.
+use self::references::CachedMotion;
 use crate::{
-    chroma_qp::ChromaQpTable, contexts::Contexts, headers, inter_intra::InterIntraSearch,
-    motion::MotionGrid, recon, recon::ChromaLambdaScales, references::References, syntax,
+    chroma_qp::ChromaQpTable,
+    contexts::Contexts,
+    headers,
+    inter_intra::InterIntraSearch,
+    motion::MotionGrid,
+    recon,
+    recon::ChromaLambdaScales,
+    references::References,
+    syntax::{self, AmvpRates},
 };
 use alf_search::AlfSearch;
 use intra_search::IspSearch;
 use nc_dsp::Dsp;
 use nc_encoder::chroma_policy::ChromaPolicy;
-use nc_encoder::{Block, Codec, ConfigError, EncoderConfig, Mv};
+use nc_encoder::{Block, Codec, ConfigError, EncoderConfig};
 use sao_search::SaoSearch;
 use unit_coding::Rounding;
 
@@ -406,7 +414,13 @@ pub struct VvcBackend {
     /// The picture's POC (its LSBs are coded) and the next one's.
     poc: u16,
     next_poc: u16,
+    /// The last key picture's `FramePlan::index`: with a frame of delay the
+    /// POC is a picture's display place after it.
+    key_index: u64,
     temporal_layers: u8,
+    /// The engine's slots the temporal structure reads and refreshes, each
+    /// with its motion field.
+    structure_slots: usize,
     references: References,
     /// The reference index of the motion the engine is deciding or the CU
     /// being coded uses (`select_reference`): 1 is the second reference.
@@ -438,14 +452,20 @@ pub struct VvcBackend {
     /// `mv_candidates`/`skip_vector`, cleared when any block is coded or a
     /// CTU starts): the engine prices many modes of one block on one grid.
     current: Option<(Block, crate::motion::Predictors)>,
+    /// The predictors in both lists of the block a B picture is deciding,
+    /// which `current` is one list of (cleared with it, but for a change of
+    /// list).
+    current_both: Option<(Block, crate::motion::bi::BiPredictors)>,
     /// The engine's exact luma prediction of its best candidate
-    /// (`cache_exact_luma`), with its block, vector and reference index;
+    /// (`cache_exact_luma`, `cache_pair_luma`), with its block and motion;
     /// reused by `encode_block` when the decision keeps that motion.
-    cached_luma: Option<(Block, Mv, u8)>,
+    cached_luma: Option<(Block, CachedMotion)>,
     /// Samples of `cached_luma`, block-width rows (kept allocated).
     cached_luma_samples: Vec<u8>,
     /// Each plane's inter prediction of the CU being coded (kept allocated).
     inter_predictions: [Vec<u8>; 3],
+    /// List 0's samples of the pair being averaged (kept allocated).
+    pair_first: Vec<i16>,
     unit_prediction: Vec<u8>,
     /// CCLM's downsampled luma and template of the current CU (`cclm.rs`).
     cclm: crate::cclm::CclmScratch<u8>,
@@ -460,6 +480,8 @@ pub struct VvcBackend {
     rd_prediction: std::cell::RefCell<Vec<u8>>,
     rd_best_prediction: std::cell::RefCell<Vec<u8>>,
     contexts: Contexts,
+    /// AMVP motion's prices at `contexts`, set with them.
+    amvp_rates: AmvpRates,
     /// `vvc.chroma_search` on key pictures, and on P pictures.
     chroma_search: [bool; 2],
     /// `vvc.chroma_rd_candidates`: chroma directions given full RD (0: all).
@@ -581,6 +603,7 @@ impl VvcParams {
             long_term_slot: false,
             poc_bits: headers::POC_BITS,
             long_term_refs: false,
+            output_delay: false,
             gdr: false,
         }
     }
@@ -1071,8 +1094,7 @@ fn check_config(config: &EncoderConfig) -> Result<(), ConfigError> {
             max: headers::MAX_QP,
         });
     }
-    // Affine candidate lists (`affine_candidates`) know one reference only;
-    // a long-term reference is never active beside another one.
+    // A long-term reference is never active beside another one.
     if nc_encoder::second_reference_enabled(&config.params)
         && VvcParams::from_overrides(&config.params).affine >= 0.5
     {

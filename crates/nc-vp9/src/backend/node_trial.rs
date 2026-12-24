@@ -160,7 +160,7 @@ impl Vp9Backend {
         self.block_qp.clone_from(&snapshot.segments);
         self.writer
             .restore_after(snapshot.recorder, &snapshot.added);
-        self.refs = None;
+        self.refs = [None; 2];
     }
 
     /// `CodecBackend::begin_node_trial`: note `node`'s coded state.
@@ -183,7 +183,7 @@ impl Vp9Backend {
             .save_after(trial.before.recorder, &mut trial.before.added);
         self.node_trials = trials;
         // The cached reference vectors belong to the block being decided.
-        self.refs = None;
+        self.refs = [None; 2];
     }
 
     /// `CodecBackend::begin_node_pricing`: note only the node and the

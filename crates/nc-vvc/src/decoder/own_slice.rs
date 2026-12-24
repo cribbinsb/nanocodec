@@ -51,7 +51,7 @@ pub(super) fn decode_slice(
     // reconstructed before it is read, and the border is extended before
     // this picture serves as a reference.
     let mut picture = pictures.take(cw, ch, if inter_frame { REFERENCE_BORDER } else { 0 })?;
-    motion.select_references(0, rpl.active_references());
+    motion.select_references(0, rpl.active_references(), None);
     motion.reset(temporal_mvp == Some(true));
     let mut sao = Vec::new();
     let mut alf_decisions: Vec<crate::alf::CtbAlf> = Vec::new();
@@ -298,7 +298,13 @@ impl SliceDecoder<'_, '_> {
         );
         #[cfg(feature = "analysis")]
         if let Some(s) = self.stats.as_deref_mut() {
-            crate::analysis::coding_unit(s, &block, &coding, self.qp[0], &units);
+            // This path decodes no B slices.
+            let kind = if self.inter_frame {
+                crate::contexts::SliceKind::Predicted
+            } else {
+                crate::contexts::SliceKind::Intra
+            };
+            crate::analysis::coding_unit(s, kind, &block, &coding, self.qp[0], &units);
         }
         let motion = coding.inter.map(|inter| inter.motion);
         let ref_idx = coding.inter.map_or(0, |inter| inter.ref_idx);

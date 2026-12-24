@@ -10,6 +10,32 @@ use crate::mc::av1::filter::Av1Filters;
 use crate::mc::{ConvolveFn, Filter, SubBlockMotion};
 use nc_common::{PlaneView, PlaneViewMut};
 
+/// Run the kernel of `kernels` for blocks of `size`.
+fn average_with(
+    kernels: [crate::mc::AverageFn; 5],
+    size: BlockSize,
+    (p0, p1): (&[i16], &[i16]),
+    src_stride: usize,
+    dst: &mut PlaneViewMut<'_>,
+) {
+    check_covers_i16(size, p0.len(), src_stride, "first compound prediction");
+    check_covers_i16(size, p1.len(), src_stride, "second compound prediction");
+    check_covers(size, &dst.as_view(), "destination");
+    let dst_stride = dst.stride();
+    // SAFETY: every buffer covers the block (checked above); the table
+    // matches a supported ISA.
+    unsafe {
+        (kernels[size.width_class()])(
+            p0,
+            p1,
+            src_stride,
+            dst.data_mut(),
+            dst_stride,
+            size.height(),
+        );
+    }
+}
+
 impl Dsp {
     /// Single-reference prediction of a `size` block into `dst` with one
     /// codec's interpolation `filter` (`mc` module docs). `window` starts at
@@ -266,11 +292,14 @@ impl Dsp {
     /// §7.11.3.4), one of the two predictions [`Self::average_compound`]
     /// combines; with an HEVC filter, `predSamplesLX - 8192` (HEVC
     /// §8.5.3.3.3), centered to preserve filter overshoot in i16, which
-    /// [`Self::hevc_weighted_prediction_centered`] combines.
+    /// [`Self::hevc_weighted_prediction_centered`] combines. With a VP9 filter,
+    /// the prediction rounded to 8 bits, as VP9 averages it (VP9 §8.5.2), at
+    /// the scale of AV1's: [`Self::average_compound`] of two is their rounded
+    /// 8-bit average.
     ///
     /// # Panics
     ///
-    /// If `filter` is not an AV1 or HEVC filter, or as [`Self::predict`].
+    /// If `filter` is not an AV1, HEVC or VP9 filter, or as [`Self::predict`].
     pub fn predict_compound(
         &self,
         filter: Filter,
@@ -280,11 +309,10 @@ impl Dsp {
         dst: &mut [i16],
         dst_stride: usize,
     ) {
-        let kernels = self
-            .mc
-            .compound
-            .prep(filter)
-            .unwrap_or_else(|| panic!("{filter:?} has no compound prediction"));
+        assert!(
+            filter.has_compound(),
+            "{filter:?} has no compound prediction"
+        );
         let (w, h) = (size.width(), size.height());
         let extra = filter.taps() - 1;
         assert!(
@@ -330,6 +358,17 @@ impl Dsp {
             }
             return;
         }
+        let Some(kernels) = self.mc.compound.prep(filter) else {
+            // The buffer by size: zeroing the largest would cost a small block
+            // more than its prediction.
+            let phase = (frac_x, frac_y);
+            match w * h {
+                0..=256 => self.vp9_prep::<256>(filter, size, window, phase, dst, dst_stride),
+                257..=1024 => self.vp9_prep::<1024>(filter, size, window, phase, dst, dst_stride),
+                _ => self.vp9_prep::<4096>(filter, size, window, phase, dst, dst_stride),
+            }
+            return;
+        };
         // SAFETY: the window and destination cover the block (checked
         // above); the table matches a supported ISA (checked in `with_isa`).
         unsafe {
@@ -342,6 +381,36 @@ impl Dsp {
                 frac_x,
                 frac_y,
             );
+        }
+    }
+
+    /// [`Self::predict_compound`] with a VP9 filter at a sub-sample position, for a
+    /// block of at most `AREA` samples: the 8-bit prediction, then its copy at
+    /// compound scale.
+    fn vp9_prep<const AREA: usize>(
+        &self,
+        filter: Filter,
+        size: BlockSize,
+        window: &PlaneView<'_>,
+        phase: (usize, usize),
+        dst: &mut [i16],
+        dst_stride: usize,
+    ) {
+        let kind = match filter {
+            Filter::Vp9 => crate::Vp9Filter::Regular,
+            Filter::Vp9Smooth => crate::Vp9Filter::Smooth,
+            Filter::Vp9Sharp => crate::Vp9Filter::Sharp,
+            _ => panic!("{filter:?} has no compound prediction"),
+        };
+        let (w, h) = (size.width(), size.height());
+        let mut samples = [0; AREA];
+        let packed = &mut samples[..w * h];
+        self.vp9_convolve(kind, window.data(), window.stride(), phase, (w, h), packed);
+        check_covers_i16(size, dst.len(), dst_stride, "compound prediction");
+        // SAFETY: `packed` holds the block at stride `w` and `dst` covers it
+        // (checked above); the copy table has this instance's supported ISA.
+        unsafe {
+            (self.copies.whole_prep[size.width_class()])(packed, w, dst, dst_stride, w, h);
         }
     }
 
@@ -503,36 +572,21 @@ impl Dsp {
         src_stride: usize,
         dst: &mut PlaneViewMut<'_>,
     ) {
-        check_covers_i16(size, p0.len(), src_stride, "first compound prediction");
-        check_covers_i16(size, p1.len(), src_stride, "second compound prediction");
-        check_covers(size, &dst.as_view(), "destination");
-        let dst_stride = dst.stride();
-        // SAFETY: every buffer covers the block (checked above); the table
-        // matches a supported ISA.
-        unsafe {
-            (self.mc.compound.average[size.width_class()])(
-                p0,
-                p1,
-                src_stride,
-                dst.data_mut(),
-                dst_stride,
-                size.height(),
-            );
-        }
+        average_with(self.mc.compound.average, size, (p0, p1), src_stride, dst);
     }
 
     /// The equal-weight average of two compound predictions that
     /// [`Self::predict_compound`] made with `filter`, in that filter's
     /// codec's rounding: AV1's (§7.11.3.15, [`Self::average_compound`]) for
-    /// AV1 filters, default bi-prediction (HEVC eq. 8-251, VVC §8.5.6.7.2;
-    /// [`Self::hevc_weighted_prediction_centered`]) for HEVC filters. Mode
+    /// AV1 filters, default bi-prediction (HEVC eq. 8-251, VVC §8.5.6.7.2)
+    /// for HEVC filters, the 8-bit average (VP9 §8.5.2) for VP9 filters. Mode
     /// decision ranks a compound candidate with the sample values its codec
     /// will reconstruct.
     ///
     /// # Panics
     ///
-    /// If `filter` has no compound precision, a buffer does not cover the
-    /// block, or (HEVC filters) `src_stride` is not the block width.
+    /// If `filter` has no compound precision or a buffer does not cover the
+    /// block.
     pub fn average_compound_for(
         &self,
         filter: Filter,
@@ -543,21 +597,15 @@ impl Dsp {
     ) {
         match filter {
             Filter::HevcLuma | Filter::HevcChroma => {
-                assert_eq!(
-                    src_stride,
-                    size.width(),
-                    "HEVC compound predictions are packed at the block width"
-                );
-                check_covers_i16(size, p0.len(), src_stride, "first compound prediction");
-                check_covers_i16(size, p1.len(), src_stride, "second compound prediction");
-                self.hevc_weighted_prediction_centered(
-                    crate::HevcWeights::DEFAULT_BI_8BIT,
-                    p0,
-                    p1,
-                    dst,
-                );
+                let kernels = self.mc.compound.hevc_average;
+                average_with(kernels, size, (p0, p1), src_stride, dst);
             }
-            Filter::Av1 | Filter::Av1Smooth | Filter::Av1Sharp => {
+            Filter::Av1
+            | Filter::Av1Smooth
+            | Filter::Av1Sharp
+            | Filter::Vp9
+            | Filter::Vp9Smooth
+            | Filter::Vp9Sharp => {
                 self.average_compound(size, (p0, p1), src_stride, dst);
             }
             _ => panic!("{filter:?} has no compound precision"),

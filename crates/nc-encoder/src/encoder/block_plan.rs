@@ -2,7 +2,6 @@
 //! propagation role and cadence depth AQ plans with.
 
 use super::Encoder;
-use super::frame_schedule::cadence_motion_hint;
 use super::{BlockPlan, FrameDecision};
 use crate::backend::CodecBackend;
 use crate::key_oracle::with_key_map;
@@ -10,7 +9,7 @@ use crate::layer::LayerPosition;
 use crate::qp_cadence::MotionHint;
 use crate::rate_control::api::PictureIds;
 use crate::rate_control::block_terms::propagation::{Period, PropagationFrame};
-use crate::rate_control::block_terms::reuse::{ReuseFrame, ReuseRefine};
+use crate::rate_control::block_terms::reuse::{ReuseFrame, ReuseRefine, on_reuse_chain};
 use crate::structure::FrameReferences;
 use nc_analysis::FrameAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
@@ -36,7 +35,7 @@ impl<B: CodecBackend> Encoder<B> {
             key_horizon,
             ..
         } = *decision;
-        let reuse_frame = on_reuse_chain(key, &references);
+        let reuse_frame = is_on_reuse_chain(key, &references);
         self.reuse_frame = reuse_frame.then_some(index);
         // Scene: which blocks have been still for several frames?
         if let Some(analysis) = analysis
@@ -136,7 +135,7 @@ impl<B: CodecBackend> Encoder<B> {
     ) -> f64 {
         // Scene: how does the picture move, and how much of it is static?
         let scene = analysis.scene();
-        let motion = cadence_motion_hint(scene, references.reference.distance, self.layer.width);
+        let motion = self.cadence_motion(scene, references.reference.distance);
         let own = self
             .layer
             .cadence
@@ -179,7 +178,13 @@ impl<B: CodecBackend> Encoder<B> {
         let ids = PictureIds {
             picture: index,
             primary: Some(back(references.reference.distance)),
-            secondary: references.secondary.map(|link| back(link.distance)),
+            secondary: references.secondary.map(|link| {
+                if references.secondary_follows() {
+                    index + u64::from(link.distance)
+                } else {
+                    back(link.distance)
+                }
+            }),
         };
         let frame = PropagationFrame {
             picture: index,
@@ -225,6 +230,8 @@ impl<B: CodecBackend> Encoder<B> {
     }
 }
 
-pub(super) fn on_reuse_chain(key: bool, references: &FrameReferences) -> bool {
-    key || references.position.layer == 0
+/// Whether the picture coded with `references` is on the reuse chain
+/// ([`on_reuse_chain`]).
+pub(super) fn is_on_reuse_chain(key: bool, references: &FrameReferences) -> bool {
+    on_reuse_chain(key, references.layer(), !references.is_disposable())
 }

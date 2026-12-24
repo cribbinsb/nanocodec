@@ -300,11 +300,13 @@ pub struct StructureRecord {
 }
 
 /// A pattern's short name in the rate log.
-const fn pattern_name(pattern: TemporalPattern) -> &'static str {
+pub(crate) const fn pattern_name(pattern: TemporalPattern) -> &'static str {
     match pattern {
         TemporalPattern::Flat => "flat",
         TemporalPattern::TwoLayer => "L1T2",
         TemporalPattern::ThreeLayer => "L1T3",
+        TemporalPattern::Pairs => "pairs",
+        TemporalPattern::LayeredPairs => "layered-pairs",
     }
 }
 
@@ -794,6 +796,26 @@ impl<R: RateControl> Traced<R> {
         self.native_quantizer = Some(quantizer);
         if let Some(row) = self.current.as_mut() {
             row.native_quantizer = Some(quantizer);
+        }
+    }
+
+    /// The input in hand was dropped, and `bits` leave in its place
+    /// (`FrameMetadata::stands_in`).
+    pub fn note_stand_in_bits(&mut self, bits: u64) {
+        let overran = self.bucket.add(bits);
+        let queue = self.bucket.queued;
+        let Some(row) = self.current.as_mut() else {
+            return;
+        };
+        row.container_bits += bits;
+        row.queue_after = queue;
+        let (input, capacity) = (row.input, row.capacity_bits);
+        if overran {
+            self.warn(Warning::BufferOverrun {
+                input,
+                queue,
+                capacity,
+            });
         }
     }
 

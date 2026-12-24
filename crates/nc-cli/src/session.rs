@@ -23,6 +23,9 @@
 //! show            write the picture on screen (once per input frame)
 //! ```
 //!
+//! With a frame of delay the replies to `encode` and the times of `show` differ, and
+//! `finish` codes the last input: `session/delayed.rs`.
+//!
 //! A frame is whole or lost (one lost packet loses it): no partial frames.
 //! STATUS is `good` (decoded, bit-exact with the encoder's reconstruction),
 //! `lost`, a freeze reason (`nc_common::outcome::FreezeReason`: not
@@ -61,13 +64,16 @@ use nc_common::decode::DecodeError;
 use nc_common::outcome::{FrameOutcome, ReceivedFrames};
 use nc_common::{Picture, PlaneIndex, yuv};
 use nc_encoder::{
-    Codec, CodecBackend, EncodedFrame, Encoder, FrameType, LayerFrameMetadata, OperatingPointSpec,
+    Codec, CodecBackend, EncodedFrame, Encoder, FrameMetadata, FrameType, LayerFrameMetadata,
+    OperatingPointSpec,
 };
 
 use crate::decode::Decoder;
 use crate::display::Display;
 use crate::input::FrameReader;
 use crate::{EncodeArgs, encoder_config, md5, stdio};
+
+mod delayed;
 
 /// Sample value of the picture shown before anything was decoded.
 const BLANK_SAMPLE: u8 = 128;
@@ -164,13 +170,23 @@ fn serve<B: CodecBackend>(
             .params
             .layered_over(&[(nc_av1::FRAME_IDS_PARAM, 1.0)]);
     }
-    let mut encoder = Encoder::<B>::new(config).map_err(|e| e.to_string())?;
+    let delayed = nc_encoder::delays_output(&config.params);
+    let create = if delayed {
+        Encoder::<B>::new_delayed
+    } else {
+        Encoder::<B>::new
+    };
+    let mut encoder = create(config).map_err(|e| e.to_string())?;
     if let Some(rate_control) = args.rate_control {
         encoder
             .set_rate_control(rate_control)
             .map_err(|error| error.to_string())?;
     }
     let spatial_op = resolve_operating_point(&encoder, operating_point)?;
+    if delayed {
+        let receiver = (receiver.decoder, receiver.mode, receiver.screen);
+        return delayed::serve(args, encoder, spatial_op, receiver);
+    }
     let mut input = FrameReader::open(&args.input, args.input_format)?;
     input.look_ahead_second(&mut encoder)?;
     let stdout = std::io::stdout();
@@ -180,21 +196,6 @@ fn serve<B: CodecBackend>(
         let line = line.map_err(|e| e.to_string())?;
         let (command, value) = line.split_once(' ').unwrap_or((line.as_str(), ""));
         match command {
-            "ack" => match parse_feedback(value, &line)? {
-                (idx, Some(sid)) => encoder.acknowledge_layer(idx, sid),
-                (idx, None) => encoder.acknowledge(idx),
-            },
-            "loss" => match parse_feedback(value, &line)? {
-                (idx, Some(sid)) => encoder.report_layer_loss(idx, sid),
-                (idx, None) => encoder.report_loss(idx),
-            },
-            "loss-rate" => {
-                let rate: f32 = value
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("session: invalid loss-rate '{line}'"))?;
-                encoder.set_packet_loss_rate(rate);
-            }
             "encode" => {
                 let frame = input
                     .encode_next(&mut encoder, None)?
@@ -226,12 +227,40 @@ fn serve<B: CodecBackend>(
                 };
                 writeln!(reply, "received {index} {status}").map_err(|e| e.to_string())?;
             }
-            "show" => receiver.show()?,
-            _ => return Err(format!("session: unknown command '{line}'")),
+            "show" => receiver.screen.write()?,
+            _ => feedback(&mut encoder, command, value, &line)?,
         }
         reply.flush().map_err(|e| e.to_string())?;
     }
-    receiver.out.flush().map_err(|e| e.to_string())
+    receiver.screen.flush()
+}
+
+/// Pass the receiver's or the transport's report `line` on to the encoder.
+fn feedback<B: CodecBackend>(
+    encoder: &mut Encoder<B>,
+    command: &str,
+    value: &str,
+    line: &str,
+) -> Result<(), String> {
+    match command {
+        "ack" => match parse_feedback(value, line)? {
+            (idx, Some(sid)) => encoder.acknowledge_layer(idx, sid),
+            (idx, None) => encoder.acknowledge(idx),
+        },
+        "loss" => match parse_feedback(value, line)? {
+            (idx, Some(sid)) => encoder.report_layer_loss(idx, sid),
+            (idx, None) => encoder.report_loss(idx),
+        },
+        "loss-rate" => {
+            let rate: f32 = value
+                .trim()
+                .parse()
+                .map_err(|_| format!("session: invalid loss-rate '{line}'"))?;
+            encoder.set_packet_loss_rate(rate);
+        }
+        _ => return Err(format!("session: unknown command '{line}'")),
+    }
+    Ok(())
 }
 
 fn resolve_operating_point<B: CodecBackend>(
@@ -381,7 +410,7 @@ fn prepare_encoded<B: CodecBackend>(
             .ok_or_else(|| format!("session: missing S{} reconstruction", layer_meta.spatial_id))?;
         layer_entries.push((*layer_meta, md5::picture(recon)));
     }
-    let text = format_spatial_reply(&frame, scfg, op);
+    let text = format_spatial_reply(&describe(&frame), &frame.layers, scfg, op);
     let sent = SpatialSent {
         prefix_data,
         single_data,
@@ -390,15 +419,17 @@ fn prepare_encoded<B: CodecBackend>(
     Ok((text, Some((idx, Sent::Spatial(Box::new(sent))))))
 }
 
+/// `text`, the reply for a unit without its `layers`, with them.
 fn format_spatial_reply(
-    frame: &EncodedFrame,
+    text: &str,
+    layers: &[LayerFrameMetadata],
     scfg: &nc_encoder::SpatialConfig,
     op: OperatingPointSpec,
 ) -> String {
     let num_layers = usize::from(scfg.layers);
     let mut layer_bytes = vec![0usize; num_layers];
     let mut layer_il = vec![0u8; num_layers];
-    for layer_meta in &frame.layers {
+    for layer_meta in layers {
         if let Some(slot) = layer_bytes.get_mut(usize::from(layer_meta.spatial_id)) {
             *slot = layer_meta.byte_len;
         }
@@ -424,31 +455,32 @@ fn format_spatial_reply(
         )
     };
     let mut repair_tag = String::new();
-    if frame
-        .layers
+    if layers
         .iter()
         .any(|l| l.spatial_id == 1 && l.enhancement_repair)
     {
         repair_tag.push_str(" repair=s1");
     }
-    if frame
-        .layers
+    if layers
         .iter()
         .any(|l| l.spatial_id == 2 && l.enhancement_repair)
     {
         repair_tag.push_str(" repair=s2");
     }
     format!(
-        "{} op={}:{} layers={layers_field}{il_tag}{repair_tag}",
-        describe(frame),
-        op.max_spatial_id,
-        op.max_temporal_id
+        "{text} op={}:{} layers={layers_field}{il_tag}{repair_tag}",
+        op.max_spatial_id, op.max_temporal_id
     )
 }
 
 /// The base 6-token `encode` reply for `frame`.
 fn describe(frame: &EncodedFrame) -> String {
-    let meta = &frame.metadata;
+    let references: Vec<u64> = frame.metadata.references.iter().collect();
+    describe_as(&frame.metadata, frame.data.len(), &references)
+}
+
+/// [`describe`] a frame of `bytes` bytes that needs those named `references`.
+fn describe_as(meta: &FrameMetadata, bytes: usize, references: &[u64]) -> String {
     let kind = if meta.dropped {
         "dropped"
     } else if meta.held {
@@ -458,7 +490,7 @@ fn describe(frame: &EncodedFrame) -> String {
     } else {
         "inter"
     };
-    let references: Vec<String> = meta.references.iter().map(|i| i.to_string()).collect();
+    let references: Vec<String> = references.iter().map(u64::to_string).collect();
     let references = if references.is_empty() {
         "-".to_string()
     } else {
@@ -466,9 +498,7 @@ fn describe(frame: &EncodedFrame) -> String {
     };
     format!(
         "frame {} {kind} {} {} {references}",
-        meta.index,
-        meta.temporal_layer,
-        frame.data.len()
+        meta.index, meta.temporal_layer, bytes
     )
 }
 
@@ -480,7 +510,12 @@ struct Receiver {
     good: ReceivedFrames,
     /// Spatial `picture_index` values decoded bit-exactly.
     good_spatial: HashSet<u64>,
-    /// The picture on screen (stream size), once one was decoded.
+    screen: Screen,
+}
+
+/// The picture on screen, and the file it is written to.
+struct Screen {
+    /// Stream size, once one was decoded.
     shown: Option<Picture>,
     display: Display,
     stream: (usize, usize),
@@ -507,10 +542,12 @@ impl Receiver {
             mode,
             good: ReceivedFrames::default(),
             good_spatial: HashSet::new(),
-            shown: None,
-            display: Display::default(),
-            stream,
-            out,
+            screen: Screen {
+                shown: None,
+                display: Display::default(),
+                stream,
+                out,
+            },
         }
     }
 
@@ -541,7 +578,7 @@ impl Receiver {
         }
         // A mismatching picture is shown too: it is what the viewer sees.
         let decoded = decoded.to_picture()?;
-        Self::present(&mut self.display, self.stream, &mut self.shown, &decoded)?;
+        self.screen.present(&decoded)?;
         Ok(if exact { "good" } else { "mismatch" })
     }
 
@@ -653,7 +690,7 @@ impl Receiver {
                 self.good_spatial.insert(s0_meta.picture_index);
             }
             let decoded = decoded.to_picture()?;
-            Self::present(&mut self.display, self.stream, &mut self.shown, &decoded)?;
+            self.screen.present(&decoded)?;
             return Ok(if exact { ok_status } else { "mismatch" });
         }
 
@@ -670,12 +707,7 @@ impl Receiver {
             }
         }
         let top_decoded = layers[playable_idx].to_picture()?;
-        Self::present(
-            &mut self.display,
-            self.stream,
-            &mut self.shown,
-            &top_decoded,
-        )?;
+        self.screen.present(&top_decoded)?;
         Ok(if all_exact { ok_status } else { "mismatch" })
     }
 
@@ -721,28 +753,24 @@ impl Receiver {
             self.good_spatial.insert(target_meta.picture_index);
         }
         let decoded = decoded.to_picture()?;
-        Self::present(&mut self.display, self.stream, &mut self.shown, &decoded)?;
+        self.screen.present(&decoded)?;
         Ok(Some(if exact { "good" } else { "mismatch" }))
     }
+}
 
-    /// Put `decoded` on screen. Takes the screen fields rather than `self`:
-    /// `decoded` may still borrow the decoder.
-    fn present(
-        display: &mut Display,
-        stream: (usize, usize),
-        shown: &mut Option<Picture>,
-        decoded: &Picture,
-    ) -> Result<(), String> {
-        let picture = display.shown(decoded, stream)?;
-        match shown.as_mut() {
+impl Screen {
+    /// Put `decoded` on screen.
+    fn present(&mut self, decoded: &Picture) -> Result<(), String> {
+        let picture = self.display.shown(decoded, self.stream)?;
+        match self.shown.as_mut() {
             Some(shown) => shown.clone_from(picture),
-            None => *shown = Some(picture.clone()),
+            None => self.shown = Some(picture.clone()),
         }
         Ok(())
     }
 
     /// Write the picture on screen (blank before the first decoded one).
-    fn show(&mut self) -> Result<(), String> {
+    fn write(&mut self) -> Result<(), String> {
         if self.shown.is_none() {
             let (width, height) = self.stream;
             let mut blank = Picture::new(width, height, 0).map_err(|e| e.to_string())?;
@@ -753,5 +781,8 @@ impl Receiver {
         }
         let picture = self.shown.as_ref().expect("set above");
         yuv::write_frame(&mut self.out, picture).map_err(|e| e.to_string())
+    }
+    fn flush(&mut self) -> Result<(), String> {
+        self.out.flush().map_err(|e| e.to_string())
     }
 }

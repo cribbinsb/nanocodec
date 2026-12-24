@@ -15,6 +15,8 @@ pub(crate) use motion::{GlobalMotion, WARPEDMODEL_PREC_BITS, WarpType, relative_
 pub(crate) use quant::{DeltaParams, Quantization, Segmentation};
 pub(crate) use tiles::TileInfo;
 
+pub(crate) use crate::motion_field::{ALTREF_FRAME, GOLDEN_FRAME, LAST_FRAME, TOTAL_REFS};
+
 /// `NUM_REF_FRAMES` (AV1 §3): reference slots.
 pub(crate) const NUM_REF_FRAMES: usize = 8;
 /// `REFS_PER_FRAME`: references an inter frame names (LAST..=ALTREF).
@@ -23,11 +25,6 @@ pub(crate) const REFS_PER_FRAME: usize = 7;
 pub(crate) const PRIMARY_REF_NONE: u8 = 7;
 /// Reference frame names (AV1 §6.10.24): index into per-reference arrays.
 pub(crate) const INTRA_FRAME: usize = 0;
-pub(crate) const LAST_FRAME: usize = 1;
-pub(crate) const GOLDEN_FRAME: usize = 4;
-pub(crate) const ALTREF_FRAME: usize = 7;
-/// `TOTAL_REFS_PER_FRAME`: `INTRA_FRAME` plus the seven references.
-pub(crate) const TOTAL_REFS: usize = 8;
 /// `SUPERRES_NUM`, `SUPERRES_DENOM_MIN`, `SUPERRES_DENOM_BITS` (AV1 §3).
 pub(crate) const SUPERRES_NUM: usize = 8;
 const SUPERRES_DENOM_MIN: usize = 9;

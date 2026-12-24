@@ -38,6 +38,11 @@ pub struct FrameContext {
     /// [`RefreshWindow::allows_area`], and no motion predicted from the
     /// reference's motion field.
     pub refresh: Option<RefreshWindow>,
+    /// The intra refresh of a stream with a frame of delay passes this inter frame by
+    /// (`refresh` is `None`): after a loss its references may differ at the decoder, which
+    /// must still parse it. (Without delay such frames, of the upper temporal layers, may
+    /// fail to until their references are repaired.)
+    pub beside_refresh: bool,
     /// `MSE_Y / MSE_C` of the last kept picture that later frames reference
     /// (`crate::PlaneErrorSums`), measured by the engine while the backend
     /// reads it (`CodecBackend::reads_chroma_error_ratio`): the chroma
@@ -55,6 +60,7 @@ impl Default for FrameContext {
             first_key_refine: false,
             noise_sigma: 0.0,
             refresh: None,
+            beside_refresh: false,
             chroma_error_ratio: None,
         }
     }

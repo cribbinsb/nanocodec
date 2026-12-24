@@ -20,6 +20,11 @@
 // rate show the same tick. The page captures nothing while the queue is full
 // (`full`), which bounds the added latency.
 //
+// A view with a frame of delay (panel.current.oneFrameDelay) can show a capture
+// only once its next one is captured, as its encoder waits for that. So that every view
+// stays on one source picture, a capture is then released to all of them only when it is
+// that much behind the newest one (`delayTicks`, `settled`), always by the same time.
+//
 // Switching analysis on or off (analysis-view.js) changes only the decoders
 // (`switchDecoders`): once no capture is in flight, each view starts a
 // decode worker with analysis records on or off and has it decode the view's stream again
@@ -42,6 +47,7 @@ import { lossRateHint } from './link-panel.js';
  * 854x480 23.3 15.6 16.0 -> 23.3 28.0 22.5, 1280x720 13.2 10.5 15.9 -> 15.5 15.2 13.9.
  */
 export const MAX_FRAMES_IN_FLIGHT = 4;
+const NO_DELAY = 0;
 const START_TIMEOUT_MS = 30000;
 const LOAD_FAILED = 'Could not load the WASM codec. Build the demo with tools/web/build.sh, then serve the web directory over HTTP.';
 /**
@@ -61,12 +67,19 @@ class View {
     this.workers = workers;
     this.decoder = workers.at(-1);
     this.onMessage = onMessage;
+    // Pictures that came after the source's end, to be shown after every capture's.
+    this.late = [];
+    this.ended = false;
     this.failed = event => onFailure(new Error(event.message || LOAD_FAILED));
     this.ready = Promise.all(workers.map(worker => new Promise(resolve => {
       worker.onmessage = ({ data }) => { if (data.type === 'ready') resolve(); else onMessage(this, data); };
       worker.onerror = this.failed;
     })));
   }
+  /** Whether this view shows each picture one frame after its own. */
+  get delayed() { return Boolean(this.panel.current.oneFrameDelay); }
+  /** Whether pictures are still to come when the source has ended: held back by the encoder, or on the network. */
+  get runsOn() { return this.delayed || Boolean(this.overRtp); }
   /** Whether analysis is wanted for this view (analysis-view.js). */
   get analysisWanted() { return Boolean(this.panel.analysis?.enabled); }
   /**
@@ -79,7 +92,7 @@ class View {
     const { codec, link, spatialLayers = 1, temporalLayers = 1, fps, width, height } = this.panel.current;
     this.decoder.postMessage({ type: 'init', codec, port, analysis: this.analysing, warmUp, streamSize: { width, height },
       wasmModule, operatingPoint: +(this.panel.operatingPoint?.value ?? 0),
-      link, layers: { spatialLayers, temporalLayers }, frameMs: 1000 / fps }, [port]);
+      link, layers: { spatialLayers, temporalLayers }, frameMs: 1000 / fps, delayed: this.delayed }, [port]);
   }
   /**
    * Replace the decode worker with one recording analysis as the view now wants, and
@@ -185,6 +198,7 @@ class LiveView extends View {
   }
   /** Keep a decoded result's coded frames (frame holds code nothing) for `replayFrames`. */
   retain({ earlier = [], ...shown }) {
+    if (!this.replaysStream) return;
     for (const coded of [...earlier, shown]) {
       if (coded.repeat) continue;
       if (coded.key) { this.sinceKey = []; this.sinceKeyBytes = 0; }
@@ -196,9 +210,11 @@ class LiveView extends View {
   }
   /**
    * Over an RTP link the decoder's state is the link's too (what was lost, what the
-   * receiver holds): a new decoder cannot take over in place, so analysis restarts.
+   * receiver holds): a new decoder cannot take over in place, so analysis restarts. So it does
+   * with a frame of delay, where the decoder also holds pictures not shown yet.
    */
-  get replayable() { return this.sinceKey !== null && !this.overRtp; }
+  get replayable() { return this.sinceKey !== null && this.replaysStream; }
+  get replaysStream() { return !this.overRtp && !this.delayed; }
   get overRtp() { return Boolean(this.panel.current.link && this.panel.current.link.mode !== 'bitstream'); }
   replayFrames() { return this.sinceKey; }
   /**
@@ -282,10 +298,14 @@ export class Comparison {
    * `onFrame(results, originals, tick)`: every view that codes `tick` decoded it
    * (`results[i]` is view i's decode-worker result, or null for a view that holds
    * its picture; `originals[i]` view i's source frame, a colour.js SourcePicture, or null).
+   * `onLate(i, result, original, tick)`: after the source's end, view i has a picture that was still on its way, to
+   * show on its last tick. `onDrained()`: every view has shown its last one (`drain`).
    * `onError(error)`: a worker failed after start-up.
    */
-  constructor(panels, { onFrame, onError }) {
+  constructor(panels, { onFrame, onLate, onDrained, onError }) {
     this.onFrame = onFrame;
+    this.onLate = onLate;
+    this.onDrained = onDrained;
     this.onError = onError;
     this.closed = false;
     // Rejects start() while the workers are starting.
@@ -297,6 +317,15 @@ export class Comparison {
       const ViewKind = { live: LiveView, reference: ReferenceView, original: OriginalView }[panel.current.source];
       return new ViewKind(panel, (view, data) => this.receive(view, data), error => this.fail(error));
     });
+    // How far behind the newest capture the views show, in ticks: one frame of the slowest view with a frame of delay.
+    this.delayTicks = Math.max(NO_DELAY, ...this.views.map(view => (view.delayed ? view.panel.current.step : NO_DELAY)));
+    // The newest tick each view codes, and the captures ({ tick, coding }) from the one on screen to the newest.
+    this.newest = this.views.map(() => -1);
+    this.captured = [];
+    // The source has ended (`drain`): the views show up to this tick with no later capture (null while it runs).
+    this.drainedTo = null;
+    // Settled once the last capture is with the capture worker.
+    this.handedOver = Promise.resolve();
     this.capture = startWorker('./capture-worker.js');
     this.capture.onmessage = ({ data }) => { if (!this.closed) this.fail(new Error(`Capture: ${data.message}`)); };
     this.capture.onerror = event => this.fail(new Error(event.message || 'The capture worker failed.'));
@@ -318,10 +347,49 @@ export class Comparison {
         }, error => this.fail(error));
     });
   }
+  /**
+   * The newest tick the views can show with what has been captured: the last one, or with a
+   * frame of delay one that is `delayTicks` behind it and that every such view has a later frame to,
+   * or, once the source has ended, as far as `drain` says.
+   */
+  get settled() {
+    const last = this.captured.at(-1)?.tick ?? -1;
+    if (!this.delayTicks) return last;
+    const followed = Math.min(last - this.delayTicks, ...this.newest.filter((_, i) => this.views[i].delayed).map(tick => tick - 1));
+    return this.drainedTo === null ? followed : Math.max(followed, Math.min(last, this.drainedTo));
+  }
+  /**
+   * The source has no picture after the last one sent: the views show what their encoders hold back and
+   * what is on its way over a link, as far as the capture of `tick`; what comes after the last capture's
+   * time only without `tick`. Nothing can be sent afterwards.
+   */
+  drain(tick = Infinity) {
+    const first = this.drainedTo === null;
+    this.drainedTo = tick;
+    if (first) {
+      const views = this.views.flatMap((view, i) => (view.runsOn ? [i] : []));
+      this.handedOver.then(() => { if (!this.closed) this.capture.postMessage({ type: 'end', views }); });
+    }
+    this.release();
+    this.releaseLate();
+  }
+  /** Whether the source has ended (`drain`). */
+  get draining() { return this.drainedTo !== null; }
+  /** The capture the views show once those in flight are done, `{ tick, coding }`, or null before the first. */
+  get showing() {
+    const { settled } = this;
+    return this.captured.findLast(capture => capture.tick <= settled) ?? null;
+  }
   /** Whether the queue is full: the page should not capture until a frame completes. */
-  get full() { return this.inFlight.size >= MAX_FRAMES_IN_FLIGHT; }
-  /** Whether no capture is in flight (every view has shown every frame sent). */
-  get idle() { return this.inFlight.size === 0; }
+  get full() {
+    // Captures a frame of delay holds back need the next one: they do not count.
+    const { settled } = this;
+    let waiting = 0;
+    for (const { tick } of this.inFlight.values()) waiting += tick <= settled;
+    return waiting >= MAX_FRAMES_IN_FLIGHT;
+  }
+  /** Whether no capture is in flight and, at the source's end, no picture is still to come (every view has shown every frame sent). */
+  get idle() { return this.inFlight.size === 0 && (!this.draining || this.views.every(view => !view.runsOn || (view.ended && !view.late.length))); }
   /** Whether some view's decoder is not on the module analysis now wants. */
   get decodersStale() { return this.views.some(view => view.analysing !== view.analysisWanted); }
   /** Whether every view can switch its decoder in place (`switchDecoders`). */
@@ -347,9 +415,14 @@ export class Comparison {
   send(tick, shots, coding) {
     const id = ++this.nextId;
     this.inFlight.set(id, { tick, coding, results: this.views.map(() => null) });
+    this.newest = this.newest.map((newest, i) => (coding[i] ? tick : newest));
+    this.captured.push({ tick, coding });
+    this.captured = this.captured.slice(Math.max(0, this.captured.indexOf(this.showing)));
+    // A view without delay may have shown its part already: the delay is up now.
+    if (this.delayTicks) this.release();
     // Each frame names the format the view's renderer draws, which changes if a GL context is lost.
     const displays = this.views.map(({ panel }) => panel.renderer.format);
-    Promise.all(shots.map(shot => shot.picture)).then(pictures => {
+    this.handedOver = Promise.all(shots.map(shot => shot.picture)).then(pictures => {
       if (this.closed) { for (const picture of pictures) picture.close(); return; }
       const sources = shots.map((shot, i) => ({ picture: pictures[i], sourceWidth: shot.width, sourceHeight: shot.height, views: shot.views }));
       this.capture.postMessage({ type: 'frame', id, timestamp: tickMs(tick), sources, displays, coding }, pictures);
@@ -376,6 +449,9 @@ export class Comparison {
       view.panel.scoredMsSsim(data);
     } else if (data.type === 'decoder-connected') {
       view.decoderConnected();
+    } else if (data.type === 'late' || data.type === 'ended') {
+      if (data.type === 'ended') view.ended = true; else view.late.push(data);
+      this.releaseLate();
     } else if (data.type === 'frame') {
       const frame = this.inFlight.get(data.id);
       if (!frame) return;
@@ -390,16 +466,33 @@ export class Comparison {
    * as its original; none for frame 0 held at start-up.
    */
   release() {
+    const { settled } = this;
     for (const [id, frame] of this.inFlight) {
+      if (frame.tick > settled) return;
       if (frame.coding.some((coding, i) => coding && !frame.results[i])) return;
       this.inFlight.delete(id);
-      const originals = frame.results.map((result, i) => {
-        const { width, height } = this.views[i].panel.current;
-        return result?.source ? new SourcePicture(new Uint8Array(result.source), width, height, result.colour) : null;
-      });
+      const originals = frame.results.map((result, i) => this.originalOf(result, i));
       this.onFrame(frame.results, originals, frame.tick);
       if (this.closed) return;
     }
+    this.releaseLate();
+  }
+  /** The source picture that came back with view `index`'s `result`, or null. */
+  originalOf(result, index) {
+    const { width, height } = this.views[index].panel.current;
+    return result?.source ? new SourcePicture(new Uint8Array(result.source), width, height, result.colour) : null;
+  }
+  /** Hand over what came after the source's end, once every capture is shown and the views may go past the last (`drain`). */
+  releaseLate() {
+    if (this.closed || this.drainedTo !== Infinity || this.inFlight.size) return;
+    for (const [i, view] of this.views.entries()) {
+      while (view.late.length) {
+        const result = view.late.shift();
+        this.onLate(i, result, this.originalOf(result, i), this.newest[i]);
+        if (this.closed) return;
+      }
+    }
+    if (this.idle) this.onDrained();
   }
   fail(error) {
     if (this.closed) return;

@@ -59,6 +59,9 @@ pub enum BlockMode {
     Global,
     /// Inter, `NEWMV`.
     New,
+    /// Inter, `skip_mode`: the compound `NEAREST_NEARESTMV` without a residual,
+    /// in one symbol (AV1 §5.11.10).
+    SkipMode,
 }
 
 /// State of one 4x4 cell.
@@ -248,6 +251,12 @@ pub struct SavedCells {
 }
 
 impl ModeInfoGrid {
+    /// Columns and rows, in 4x4 units.
+    #[must_use]
+    pub fn size(&self) -> (usize, usize) {
+        (self.mi_cols, self.mi_rows)
+    }
+
     /// A grid of default (intra, unskipped) cells.
     #[must_use]
     pub fn new(mi_cols: usize, mi_rows: usize) -> Self {

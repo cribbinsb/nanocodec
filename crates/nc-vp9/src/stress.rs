@@ -10,7 +10,8 @@
 //!   inter block);
 //! - inter blocks: `NEARESTMV`, `NEARMV`, `ZEROMV` or `NEWMV` (including a
 //!   zero difference), whichever denote the engine's vector, moved by a
-//!   random 1/8 step when the frame allows high precision;
+//!   random 1/8 step when the frame allows high precision; for a block that
+//!   averages two references, whichever denote both of its vectors;
 //! - intra blocks: any coded luma and chroma mode (DC, V, H, TM);
 //! - every block: its residual dropped (`skip`) by chance;
 //! - inter frames: segmentation on by chance, with random tree
@@ -112,6 +113,11 @@ impl RandomSyntax {
                 modes.push(mode);
             }
         }
+        self.any_mode(&modes)
+    }
+
+    /// Any of `modes`, NEWMV where there is none.
+    pub(crate) fn any_mode(&mut self, modes: &[InterMode]) -> InterMode {
         if modes.is_empty() {
             return InterMode::New;
         }

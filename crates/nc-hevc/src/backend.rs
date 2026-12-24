@@ -1172,6 +1172,7 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
         } else {
             KeptSlot::None
         },
+        output_delay: nc_encoder::delays_output(&config.params),
         block_qp: false,
         merge_candidates: params.merge_candidates.round() as usize,
         scaling_list: params.scaling_list >= 0.5,

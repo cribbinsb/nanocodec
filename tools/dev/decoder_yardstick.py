@@ -140,9 +140,10 @@ def build_stream_set(
 
     manifest: list[dict] = []
 
-    # 1. Encode our own medium + slower 720p streams for each codec.
+    # 1. Encode our own medium + slower 720p streams for each codec (H.264, which has no
+    #    `slower`, its `slow`).
     for codec, (qp, suffix) in CODECS.items():
-        for preset in ("medium", "slower"):
+        for preset in ("medium", "slow" if codec == "h264" else "slower"):
             fname = f"otc720p_{preset}_{codec}{suffix}"
             dst = streams_dir / fname
             say(f"encoding {fname} ({frames} frames, qp={qp})")
