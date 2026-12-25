@@ -14,7 +14,7 @@
  * Slow and Slower (Slower about 1.5-2.5x Medium's CPU; it was named Slow until
  * 2026-11-21) and the faster rungs.
  */
-export const PRESETS = [['medium', 'Medium (default)'], ['slow', 'Slow'], ['slower', 'Slower'], ['veryslow', 'Veryslow'], ['fast', 'Fast'], ['faster', 'Faster'], ['veryfast', 'Veryfast']];
+export const PRESETS = [['medium', 'Medium (default)'], ['slow', 'Slow'], ['slower', 'Slower'], ['veryslow', 'Veryslow'], ['fast', 'Fast'], ['faster', 'Faster'], ['veryfast', 'Veryfast'], ['ultrafast', 'Ultrafast']];
 export const DEFAULT_PRESET = 'medium';
 /** The presets a spatially layered (SVC) stream can be coded at. */
 export const LAYERED_PRESETS = ['medium', 'fast'];
@@ -22,10 +22,10 @@ export const LAYERED_PRESETS = ['medium', 'fast'];
 export const CODECS = {
   h264: { label: 'H.264', quantizer: { name: 'QP', min: 0, max: 51, initial: 32 }, presets: ['medium', 'slow', 'fast', 'faster', 'veryfast'], spatialLayers: [], annexB: '264', analysis: { mv: 4, qp: { low: 15, high: 51, scale: 'qp' } } },
   hevc: { label: 'HEVC', quantizer: { name: 'QP', min: 0, max: 51, initial: 32 }, presets: ['medium', 'slow', 'slower', 'veryslow', 'fast', 'faster'], spatialLayers: [], annexB: 'hevc', analysis: { mv: 4, qp: { low: 15, high: 51, scale: 'qp' } } },
-  av1: { label: 'AV1', quantizer: { name: 'qindex', min: 1, max: 255, initial: 180 }, presets: ['medium', 'slow', 'slower', 'fast', 'faster', 'veryfast'], spatialLayers: [2, 3], ivf: 'AV01', analysis: { mv: 8, qp: { low: 40, high: 255, scale: 'qindex' } } },
+  av1: { label: 'AV1', quantizer: { name: 'qindex', min: 1, max: 255, initial: 180 }, presets: ['medium', 'slow', 'slower', 'veryslow', 'fast', 'faster', 'veryfast', 'ultrafast'], spatialLayers: [2, 3], ivf: 'AV01', analysis: { mv: 8, qp: { low: 40, high: 255, scale: 'qindex' } } },
   vvc: { label: 'VVC', quantizer: { name: 'QP', min: 0, max: 63, initial: 32 }, presets: ['medium', 'slow', 'slower', 'veryslow', 'fast', 'faster'], spatialLayers: [], annexB: 'vvc', analysis: { mv: 16, qp: { low: 15, high: 63, scale: 'qp' } } },
   vp9: { label: 'VP9', quantizer: { name: 'qindex', min: 0, max: 255, initial: 180 }, presets: ['medium', 'slow', 'slower', 'fast', 'faster', 'veryfast'], spatialLayers: [2, 3], ivf: 'VP90', analysis: { mv: 8, qp: { low: 40, high: 255, scale: 'qindex' } } },
-  av2: { label: 'AV2', quantizer: { name: 'qindex', min: 0, max: 255, initial: 180 }, presets: ['medium', 'slow', 'slower', 'fast', 'faster'], spatialLayers: [], ivf: 'AV02', analysis: { mv: 8, qp: { low: 40, high: 255, scale: 'qindex' } } },
+  av2: { label: 'AV2', quantizer: { name: 'qindex', min: 0, max: 255, initial: 180 }, presets: ['medium', 'slow', 'slower', 'veryslow', 'fast', 'faster', 'veryfast'], spatialLayers: [], ivf: 'AV02', analysis: { mv: 8, qp: { low: 40, high: 255, scale: 'qindex' } } },
 };
 
 /** The download's file extension for `codec`. */

@@ -1150,7 +1150,8 @@ export class BrowserEncoder {
      * Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
      * `preset_name` is a rung of the speed ladder: "medium" (the codec's
      * Default), "slow", "fast", "faster" (every codec), "slower" (every codec
-     * but H.264), "veryslow" (HEVC and VVC) or "veryfast" (H.264, AV1 and VP9) ([`nc_encoder::speeds`]
+     * but H.264), "veryslow" (HEVC, VVC, AV1 and AV2), "veryfast" (H.264, AV1, VP9 and AV2)
+     * or "ultrafast" (AV1) ([`nc_encoder::speeds`]
      * lists a codec's rungs); `spatial_layers` (optional, default 1) picks the
      * rung's file for two or three spatial layers (AV1 and VP9, at "medium"
      * and "fast");
