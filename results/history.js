@@ -27,6 +27,8 @@ const viewOf = (data) => (state.set === data.fast_set ? data.views : data.set_vi
 const keysOf = (data) => Object.keys(data.keys).filter((k) => (viewOf(data)?.series[k] || []).length);
 const framesOf = (data) => viewOf(data).series[state.key];
 const inCodec = (key) => state.codec === ALL || key.split('@')[0] === state.codec;
+/** Days between the dates written under the slider. */
+const TICK_EVERY = 3;
 const presetLabel = (key) => {
   const [codec, preset] = key.split('@');
   return `${CODEC_NAMES[codec]} ${preset[0].toUpperCase()}${preset.slice(1)}`;
@@ -187,10 +189,12 @@ function referenceTable(data) {
     ], Object.entries(view.references)));
 }
 
+/** Every third day's date and the last one's; none so near the last that the two would overlap. */
 function setTicks(root, frames) {
   const n = frames.length;
+  const shown = (i) => i === n - 1 || (i % TICK_EVERY === 0 && (i === 0 || n - 1 - i >= TICK_EVERY));
   root.querySelector('.day-ticks').replaceChildren(...frames.map((f, i) => el('span', {
-    style: `left: ${n > 1 ? (i / (n - 1)) * 100 : 0}%`, class: i === 0 || i === n - 1 || i % 3 === 0 ? '' : 'thinned',
+    style: `left: ${n > 1 ? (i / (n - 1)) * 100 : 0}%`, class: shown(i) ? '' : 'thinned',
   }, f.tick)));
 }
 
