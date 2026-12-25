@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 (2026-12-25)
+
+Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached
+to the GitHub release (x86_64 and aarch64) are PGO builds.
+
+**Check before upgrading:** `slower` now names a faster preset in AV1 and AV2, and what it was is `veryslow`; three
+`planner.depth_removal_*` parameters are gone; and the Rust enum `Speed` has one more variant. Details below.
 
 - **Fixed: HEVC `faster` to `slow` re-coded some frames with weaker choices.** Under rate control a frame that would overflow the buffer is
   coded again, coarser, repeating the first coding's decisions. In `fast`, `medium` and `slow`, blocks that had won as intra after a full
