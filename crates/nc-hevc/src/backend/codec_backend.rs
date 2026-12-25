@@ -3,7 +3,9 @@
 //! the coding modules beside this one.
 
 use super::block_qp::{BlockQp, QuantizationSettings};
+use super::halves::Halves;
 use super::inter_coding::{EarlyMergeHint, bi_motion, mvd_bits};
+use super::leaf_choices::HevcLeafChoices;
 use super::quantization::{ChromaAllocation, DefaultScaling, FrameQuantization, rounding_of};
 use super::references::{BSchedule, PredictorCache};
 use super::residual::TrellisQuant;
@@ -31,8 +33,8 @@ use nc_dsp::Dsp;
 use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ReferenceChoice,
-    configured_long_term_slot, luma_level, reference_slots,
+    FrameType, MAX_REFERENCE_SLOTS, Mv, PartitionShape, PredictionMode, QuantParams,
+    ReferenceChoice, ShapeSet, configured_long_term_slot, luma_level, reference_slots,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -56,7 +58,15 @@ impl CodecBackend for HevcBackend {
         0
     }
 
-    type LeafChoices = ();
+    type LeafChoices = HevcLeafChoices;
+
+    fn coded_leaf_choices(&self) -> Option<HevcLeafChoices> {
+        self.leaf_choices.coded()
+    }
+
+    fn replay_leaf_choices(&mut self, choices: HevcLeafChoices) {
+        self.leaf_choices.replay(choices);
+    }
 
     const COMPOUND: nc_encoder::Support = nc_encoder::Support::Provided;
     const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Provided;
@@ -67,9 +77,11 @@ impl CodecBackend for HevcBackend {
     const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "not implemented: the coded-copy lookup (work/fastpath-5); the early skip test decides",
     );
-    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "not implemented: 2NxN, Nx2N and AMP prediction units (HEVC §7.4.9.5 part_mode); codec-hook-inventory-2026-12-04.md tool families",
-    );
+    /// `PART_2NxN` and `PART_Nx2N` (`hevc.rect_partitions`, `halves.rs`).
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Provided;
+    /// The halves are prediction units of one CU, over one transform tree
+    /// (HEVC §7.3.8.5, §7.3.8.8).
+    const SHAPE_RESIDUAL: nc_encoder::ShapeResidual = nc_encoder::ShapeResidual::Shared;
 
     // Answers that are this codec's syntax facts (no trait defaults:
     // codec-hook-inventory-2026-12-04.md).
@@ -350,10 +362,12 @@ impl CodecBackend for HevcBackend {
                 vec![0; CTU_SAMPLES / 4],
             ],
             cached_luma: None,
+            halves: Halves::new(),
             early_merge_lambdas: params.early_merge_lambdas,
             inter_intra: InterIntraSearch::new(&params),
             key_intra: InterIntraSearch::key(&params),
             early_merge: None,
+            leaf_choices: super::leaf_choices::LeafChoiceSlots::default(),
             still_skipped: None,
             kept_leaf: None,
             encoder_info: None,
@@ -530,6 +544,7 @@ impl CodecBackend for HevcBackend {
         let PredictionMode::Inter(first_mv) = decision.mode else {
             unreachable!("two-hypothesis blocks are inter")
         };
+        self.leaf_choices.begin_leaf();
         self.begin_block_qp(decision.qp_offset);
         self.active_ref = 0;
         self.encode_bi_cu(
@@ -543,6 +558,7 @@ impl CodecBackend for HevcBackend {
         self.current.clear();
         self.cached_luma = None;
         self.early_merge = None;
+        self.leaf_choices.end_leaf();
     }
 
     /// Rank inter candidates with HEVC's own 8-tap luma filter (the engine's
@@ -566,7 +582,7 @@ impl CodecBackend for HevcBackend {
         prediction: &[u8],
         _stats: nc_dsp::Variance,
     ) {
-        let area = block.size() * block.size();
+        let area = block.area();
         self.inter_pred[0][..area].copy_from_slice(prediction);
         self.cached_luma = Some(CachedLuma {
             block: *block,
@@ -673,6 +689,7 @@ impl CodecBackend for HevcBackend {
         self.early_merge = None;
         let motion = Motion::uni(mv, self.active_ref);
         if self.early_merge_lambdas <= 0.0
+            || !block.is_square()
             || !self.slice.is_inter()
             || !mv.is_full_pel()
             || self
@@ -726,6 +743,35 @@ impl CodecBackend for HevcBackend {
         } else {
             0.0
         }
+    }
+
+    /// The halves of an inter CU, where the stream's inter transform trees may
+    /// split: with `max_transform_hierarchy_depth_inter` 0 the syntax would
+    /// force the split of a halved CU (`interSplitFlag`, §7.4.9.8).
+    fn partition_shapes(&self, _node: &Block) -> ShapeSet {
+        if self.tools.rect_partitions
+            && self.slice.is_inter()
+            && self.info.inter_transform_depth > 0
+        {
+            ShapeSet::of(&[PartitionShape::Horizontal, PartitionShape::Vertical])
+        } else {
+            ShapeSet::EMPTY
+        }
+    }
+
+    /// The unsplit node and `part_mode` (Table 9-43).
+    fn shape_bits(&self, node: &Block, shape: PartitionShape) -> f32 {
+        self.partition_bits(node, false)
+            + self.contexts.part_mode.bits(false)
+            + self
+                .contexts
+                .part_mode_direction
+                .bits(shape.is_horizontal())
+    }
+
+    fn write_shape(&mut self, node: &Block, shape: PartitionShape) {
+        self.write_partition(node, false);
+        self.open_halves(node, shape);
     }
 
     fn supports_intra_leaf_cost(&self) -> bool {
@@ -922,9 +968,9 @@ impl CodecBackend for HevcBackend {
     }
 
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
-        let min_size = block.log2_size() == LOG2_MIN_CB as u8;
         match *mode {
             PredictionMode::IntraDc => {
+                let min_size = block.log2_size() == LOG2_MIN_CB as u8;
                 // part_mode is only coded for minimum-size intra CUs.
                 let part = if min_size { 0.0 } else { -1.0 };
                 cost::SKIP_FLAG + cost::MODE_AND_PART + cost::INTRA_DC + part
@@ -940,16 +986,15 @@ impl CodecBackend for HevcBackend {
                 let motion = Motion::uni(mv, self.active_ref);
                 if let Some((idx, _)) = p.merge.predicting(motion) {
                     // Skip, or merge with residual.
-                    cost::SKIP_FLAG + cost::merge_idx(idx, self.info.merge_candidates)
+                    p.flags.merge + cost::merge_idx(idx, self.info.merge_candidates)
                 } else {
                     let mvd = p
                         .amvp
                         .iter()
                         .map(|&pred| mvd_bits(mv, pred))
                         .fold(f32::INFINITY, f32::min);
-                    cost::SKIP_FLAG
-                        + cost::MODE_AND_PART
-                        + 2.0 * cost::FLAG
+                    p.flags.amvp
+                        + cost::FLAG
                         + self.uni_inter_pred_idc_bits()
                         + self.ref_idx_bits()
                         + mvd
@@ -1005,6 +1050,7 @@ impl CodecBackend for HevcBackend {
         self.active_ref = 0;
         self.frame_index = plan.index;
         self.cached_luma = None;
+        self.halves.abandon();
         match plan.frame_type {
             FrameType::Key => {
                 self.slice = SliceKind::Intra;
@@ -1104,10 +1150,13 @@ impl CodecBackend for HevcBackend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
+        self.leaf_choices.begin_leaf();
         self.begin_block_qp(decision.qp_offset);
         self.active_ref = decision.reference.single_index();
         match decision.mode {
-            mode if self.random.is_some() => {
+            // A half of a CU is coded as decided: its candidates and residual
+            // are drawn by the engine and the CU's transform tree.
+            mode if self.random.is_some() && block.is_square() => {
                 self.encode_random_cu(block, mode, source, reference, recon);
             }
             PredictionMode::IntraDc => {
@@ -1128,6 +1177,7 @@ impl CodecBackend for HevcBackend {
         self.current.clear();
         self.cached_luma = None;
         self.early_merge = None;
+        self.leaf_choices.end_leaf();
         // The next CU's decision starts on the structure's reference.
         self.active_ref = 0;
     }

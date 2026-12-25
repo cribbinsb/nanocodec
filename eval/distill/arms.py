@@ -23,7 +23,7 @@ from nceval import levers
 from nceval.encoders.nanocodec import preset_values
 
 # Each codec's slowest rung (crates/nc-encoder/src/presets.rs, presets/<codec>/).
-SLOWEST = {"av1": "slower", "hevc": "veryslow", "vvc": "veryslow"}
+SLOWEST = {"av1": "veryslow", "hevc": "veryslow", "vvc": "veryslow"}
 # The fast end each codec offers.
 FAST_RUNGS = {"av1": ("medium", "fast", "faster", "veryfast"),
               "hevc": ("medium", "fast", "faster"),

@@ -128,7 +128,7 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
             ),
             opt(
                 "--preset",
-                "veryfast|faster|fast|medium|slow|slower|veryslow",
+                "ultrafast|veryfast|faster|fast|medium|slow|slower|veryslow",
                 "A rung of the speed ladder; medium is the codec's Default and is used without \
                  --preset. A name is a position on that codec's ladder (in this order); not every \
                  codec has every rung (`nanocodec params --codec C`); with \

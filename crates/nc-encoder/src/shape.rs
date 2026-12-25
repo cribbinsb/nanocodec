@@ -95,6 +95,20 @@ impl PartitionShape {
     }
 }
 
+/// Whose residual a shape's leaves code
+/// ([`crate::CodecBackend::SHAPE_RESIDUAL`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShapeResidual {
+    /// Each leaf its own: a leaf is a block like any other (VVC, AV1).
+    PerLeaf,
+    /// One for the whole node, coded with its last leaf: the leaves are the
+    /// prediction units of one block (HEVC `PART_2NxN`), each decided from
+    /// its own prediction. Until the last leaf nothing of the node is
+    /// reconstructed, so no leaf is priced, settled as a skip or tried
+    /// against an alternative alone.
+    Shared,
+}
+
 /// A set of [`PartitionShape`]s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ShapeSet(u8);

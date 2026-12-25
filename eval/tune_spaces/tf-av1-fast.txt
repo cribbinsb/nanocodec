@@ -20,4 +20,3 @@ structure.unified 0 1 int
 structure.inherited_depth 0 1 int
 planner.lambda_scale
 planner.split_rate_factor
-planner.depth_removal_qp_scale

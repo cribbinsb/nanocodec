@@ -943,20 +943,20 @@ pub trait CodecBackend {
     }
 
     /// Whether this backend can receive rectangular leaves (it declares
-    /// [`CodecBackend::partition_shapes`]). The engine's per-leaf
-    /// arithmetic is monomorphised on it: for square-only backends a leaf's
-    /// width is its height at compile time, so they keep the square path's
-    /// cost (callgrind: the general width/height path cost H.264 +0.35%).
+    /// [`CodecBackend::partition_shapes`]). The per-leaf arithmetic is
+    /// monomorphised on it (the general path cost H.264 +0.35% instructions).
     const RECTANGULAR_LEAVES: Support;
+
+    /// Whose residual the leaves of a shape code.
+    const SHAPE_RESIDUAL: crate::ShapeResidual;
 
     /// The rectangular partitions (`shape.rs`) this backend can code for
     /// square `node` of the current frame as leaves, besides the quadtree
     /// split. The engine uses them only for nodes wholly inside the
     /// picture, and never under intra refresh. On inter frames it plans
-    /// them, and their leaves are always predicted inter: the engine never
-    /// chooses intra for them. On key frames the key RD search tries them
-    /// (`planner.key_rd_shapes`), coded intra. None by default, which keeps
-    /// the square quadtree; a backend declaring shapes sets
+    /// them, and their leaves are always predicted inter. On key frames the
+    /// key RD search tries them (`planner.key_rd_shapes`), coded intra. None
+    /// by default (the square quadtree); a backend declaring shapes sets
     /// [`CodecBackend::RECTANGULAR_LEAVES`].
     fn partition_shapes(&self, node: &Block) -> crate::ShapeSet {
         let _ = node;

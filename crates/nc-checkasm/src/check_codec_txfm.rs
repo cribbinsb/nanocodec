@@ -401,7 +401,15 @@ fn check_av2_transform(
     let isa = candidate.isa();
     let stride = n + rng.below(MAX_EXTRA_STRIDE + 1);
     let mode = rng.below(4);
-    let input = residual((n - 1) * stride + n, stride, mode, rng);
+    let len = (n - 1) * stride + n;
+    // The extremes of the 64x64 sums of 2x2 residuals need runs of one sign: a flat
+    // residual (DC) or a basis function's signs, not alternating or random ones.
+    let shape = rng.below(3);
+    let input = match shape {
+        0 => residual(len, stride, mode, rng),
+        1 => vec![if rng.below(2) == 0 { 255 } else { -255 }; len],
+        _ => basis_signs(n, stride, rng),
+    };
     let forward = |dsp: &Dsp| {
         let mut out = vec![0i32; coded];
         dsp.av2_forward(size, &input, stride, &mut out);
@@ -409,7 +417,7 @@ fn check_av2_transform(
     };
     let same = forward(candidate) == forward(reference);
     record(report, isa, same, || {
-        format!("av2_forward {size:?} mode={mode} stride={stride}")
+        format!("av2_forward {size:?} shape={shape} mode={mode} stride={stride}")
     });
     // Saturated from beyond 16 bits too, so the extremes of the 16-bit
     // input (the dequantiser's clamp, AVM `clamp_buf`) are covered.

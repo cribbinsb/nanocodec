@@ -2,10 +2,65 @@
 
 ## Unreleased
 
+- **Fixed: HEVC `faster` to `slow` re-coded some frames with weaker choices.** Under rate control a frame that would overflow the buffer is
+  coded again, coarser, repeating the first coding's decisions. In `fast`, `medium` and `slow`, blocks that had won as intra after a full
+  mode search were re-coded with the coarse search; `faster` lost its early skips. Such streams were valid and decoded correctly; only the
+  choices were not the ones made. Streams change only where a frame is re-coded; `slower`, `veryslow` and the other codecs are unchanged.
+- **HEVC `slower` and `veryslow` predict from rectangular blocks**: a coding unit of 16x16 may be coded as two halves, side by side or one
+  above the other, each with its own motion vector (`hevc.rect_partitions`; the standard's `PART_Nx2N` and `PART_2NxN`). Every Main profile
+  decoder must support them. `veryslow` also tries 8x8 blocks only where the motion search says they pay, as `medium` to `slower` do, no
+  longer everywhere. Bits at equal quality (J, 95 % range) and CPU, on two development sets of 16 clips, 150 frames, CBR:
+  - `slower`: -1.4 % (±0.7) and -1.1 % (±0.8), for 9 % more instructions (9 % more cycles on a Jetson Orin Nano, five other clips).
+  - `veryslow`: -2.4 % (±1.2) and -1.4 % (±1.3), with 9 % fewer instructions. The saving depends on the clip: on the Jetson's five clips
+    it took 3 % more cycles.
+
+  Streams of the other presets are unchanged.
+
 - **The automatic pattern choice works with spatial layers** (AV1 and VP9 with `structure.delay_frames=1`). Such streams stayed in pairs, as
   did any stream of one fixed temporal layer (`--scalability L2T1`, `--temporal-layers 1`); the encoder now chooses among all patterns of the
   stream's layers. Against always pairs at medium, on 23 clips the choice was not fitted on: -0.2 ± 0.6 % (J plus instructions; AV1 L2T1
   -1.1 ± 1.1 %, no gain shown in VP9 or with three layers). Streams without a frame of delay are unchanged.
+- **AV1 presets: a faster one, one more near the slow end, and evener steps.** Two names change meaning or are new; the streams of
+  `medium` and `slow` are unchanged, `faster` codes within 0.3 % of before at the same speed.
+
+  | before | now |
+  |---|---|
+  | - | `ultrafast` (new): 1.25 times the speed of `veryfast`, for 16 to 18 % more bits at equal quality |
+  | `veryfast` | `veryfast`: about 7 % fewer bits (from two successive comparisons), 1 to 2 % more CPU time |
+  | `fast` | `fast`: 3.5 to 4.5 % fewer bits, 11 to 15 % more CPU time (it sat too near `faster`) |
+  | `slower` | **`veryslow`**: the same encoder settings plus a cheaper partition search, about 0.5 % fewer bits |
+  | - | `slower` (new): 1.2 times the speed of the old one for 0.5 to 1 % more bits |
+
+  Whoever passes `--preset slower` for AV1 gets the new, faster preset; pass `veryslow` for the old one. Bits are at equal quality (PSNR-YUV,
+  VMAF v1 and MS-SSIM in equal thirds, constant bitrate) on two sets of about 43 development clips; CPU time is on Granite Rapids and Graviton4.
+  In Rust, the public enum `Speed` gains the variant `Ultrafast`: a `match` over it without a wildcard arm needs one more arm.
+
+- **AV1 streams that use warped motion decode with fewer instructions in the browser.** The WASM decoder has a
+  SIMD kernel for the warp filter that works on bytes, as the native decoders had. Whole decode of two libaom streams
+  (good quality, speed 5), WebAssembly under Node: 85.0 to 57.2 million instructions a frame at 540p (-33 %) and
+  159.5 to 124.4 at 720p (-22 %). Elapsed time was not measured reliably. Our own AV1 presets do not code warped
+  motion, so their streams gain nothing. The AV2 decoder uses the same kernel (gain not measured). Decoded pictures
+  are unchanged.
+
+- **AV2 presets: a faster one, and evener steps.** `veryfast` is new, 1.3 to 1.4 times the speed of `faster`. The old `slower` is now
+  `veryslow`, and `slower` is a new preset between it and `slow`: whoever used `slower` gets about twice the speed for about 5 %
+  more bits, and `--preset veryslow` for what they had. `faster` codes better at the same speed: chroma is rounded as at the slower presets, and small blocks
+  in its light frames are skipped by weighing what they save against the bits they cost, as in all of `veryfast`'s. `slower` and `veryslow`
+  search their levels faster, and the 64x64 transform is cheaper; streams of every AV2 preset change. Figures: development clips,
+  `docs/handoff/av2.md`.
+
+- **HEVC `faster` codes about 1 % better at about the same speed.** Its choice to skip small blocks now weighs what they save against the
+  bits they cost. The same rule replaces the old one in VP9 `faster` and `veryfast` and VVC `faster` and `fast`, with no clear change in
+  quality or speed; streams of these presets change. Figures: development clips, `docs/handoff/av2.md` "What veryfast lost". AV1's
+  `veryfast` and `faster` use it too: their figures are in the table of AV1 presets above.
+
+- **`--preset fast` with two or three spatial layers changes its streams in AV1 and VP9**, for the same reason. Bits at equal quality
+  (J of the top layer, 95 % range) on 20 development clips, 150 frames, CBR, each for 2 % fewer instructions: AV1 -0.7 % (±1.1) with two
+  layers and -0.2 % (±0.9) with three, VP9 +0.4 % (±0.5) and +0.2 % (±0.4). Not confirmed on the second development set.
+
+- **Removed: `planner.depth_removal_th_32_16`, `planner.depth_removal_th_16_8` and `planner.depth_removal_qp_scale`** (also with a frame
+  role's prefix, such as `light.`): setting any of them, even to 0, is now an unknown parameter. Use `planner.depth_removal_leaf_bits`
+  instead: the bits each extra small block must save, 20 in the fast presets, 0 for no removal. Its unit differs, so old values do not carry over.
 
 ## 0.15.0 (2026-12-24)
 

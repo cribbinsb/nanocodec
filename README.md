@@ -176,7 +176,7 @@ separately as `nanocodec-*` crates.
 
 ## Presets
 
-Pick a speed with `--preset`: `veryfast`, `faster`, `fast`, `medium` (the default), `slow`, `slower`,
+Pick a speed with `--preset`: `ultrafast`, `veryfast`, `faster`, `fast`, `medium` (the default), `slow`, `slower`,
 `veryslow`. Faster presets use less CPU for a few more bits; not every codec has every name
 (`nanocodec params --codec C` lists them). They are our own ladder per codec, not x264's speeds: the
 [results](https://cribbinsb.github.io/nanocodec/results/) show what each one measures. Spatial SVC for AV1 and VP9:

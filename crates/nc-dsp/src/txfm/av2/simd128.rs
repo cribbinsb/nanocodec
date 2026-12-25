@@ -14,11 +14,11 @@ super::typed_lanes::typed_fns!(av2_typed_fns, ; I32x4, I32x4);
 pub(crate) fn av2_txfm_fns() -> Av2TxfmFns {
     Av2TxfmFns {
         forward: [
-            forward::<4, 4>,
-            forward::<8, 8>,
-            paired_forward::<16, 16>,
-            paired_forward::<32, 32>,
-            paired_forward::<64, 32>,
+            forward::<4>,
+            forward::<8>,
+            paired_forward::<16>,
+            paired_forward::<32>,
+            paired_forward64,
         ],
         inverse: [
             inverse::<4>,
@@ -30,25 +30,26 @@ pub(crate) fn av2_txfm_fns() -> Av2TxfmFns {
     }
 }
 
-unsafe fn forward<const N: usize, const C: usize>(
-    residual: &[i16],
-    stride: usize,
-    out: &mut [i32],
-) {
+unsafe fn forward<const N: usize>(residual: &[i16], stride: usize, out: &mut [i32]) {
     let shifts = const { size_of_side(N) }.forward_shifts();
     // SAFETY: SIMD128 is enabled for this whole module.
-    unsafe { g::forward::<I32x4, N, C>(residual, stride, shifts, out) }
+    unsafe { g::forward::<I32x4, N, N>(residual, stride, shifts, out) }
 }
 
-unsafe fn paired_forward<const N: usize, const C: usize>(
-    residual: &[i16],
-    stride: usize,
-    out: &mut [i32],
-) {
+unsafe fn paired_forward<const N: usize>(residual: &[i16], stride: usize, out: &mut [i32]) {
     let shifts = const { size_of_side(N) }.forward_shifts();
     // SAFETY: SIMD128 is enabled for this whole module, and the coded side
     // is at least four coefficients wide for every entry above.
-    unsafe { paired::forward::<I32x4, N, C>(residual, stride, shifts, out) }
+    unsafe { paired::forward::<I32x4, N, N>(residual, stride, shifts, out) }
+}
+
+unsafe fn paired_forward64(residual: &[i16], stride: usize, out: &mut [i32]) {
+    let folded = g::fold_residual64(residual, stride);
+    // SAFETY: SIMD128 is enabled for this whole module, and `folded` is a
+    // whole 32x32 block at stride 32.
+    unsafe {
+        paired::forward::<I32x4, 32, 32>(&folded, 32, Av2TxSize::Tx64.forward_shifts(), out);
+    }
 }
 
 unsafe fn inverse<const C: usize>(coeffs: &[i16], nonzero: usize, out: &mut [i16]) {

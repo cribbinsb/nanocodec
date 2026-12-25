@@ -1358,7 +1358,8 @@ mod tests {
     /// `tools/codegen/check_av2_dct.py` (original AVM `fwd_txfm_c`,
     /// `inv_txfm_c` and decoder dequant), by size: forward, levels, dequant,
     /// reconstruction, clipped extreme levels, all-qindex dequant. The 8×8
-    /// row equals the earlier standalone TX8 oracle's hashes.
+    /// row equals the earlier standalone TX8 oracle's hashes; the 64×64 row's forward
+    /// is this encoder's own.
     const DCT_HASHES: [[u64; 6]; 5] = [
         [
             9_102_275_776_819_511_632,
@@ -1393,10 +1394,12 @@ mod tests {
             2_331_820_005_946_854_674,
         ],
         [
-            4_068_628_199_328_138_521,
-            4_519_847_499_956_397_172,
-            959_808_737_485_194_618,
-            460_946_408_838_823_053,
+            // Ours, not AVM's: the folded forward (`nc_dsp::txfm::av2`), and the levels,
+            // dequantized levels and reconstruction that follow from it.
+            4_671_411_064_468_190_529,
+            6_245_181_158_907_440_645,
+            7_370_489_515_747_210_051,
+            2_174_389_488_017_370_177,
             2_704_284_973_351_323_761,
             6_701_961_739_401_030_818,
         ],

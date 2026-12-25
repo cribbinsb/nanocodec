@@ -66,7 +66,8 @@ import devpool  # noqa: E402
 import devscreen  # noqa: E402
 import fleet  # noqa: E402
 import report  # noqa: E402
-from nceval import bdj, checkrun, front_k, heartbeat, launch, legacy_layers, levers  # noqa: E402
+from nceval import (bdj, checkrun, front_k, heartbeat, launch, legacy_layers,  # noqa: E402
+                    levers, recorded_rungs)
 
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 BENCH = DATA / "bench"
@@ -422,7 +423,9 @@ def short_window(job: dict) -> dict:
 def template_jobs(series: str, subset: dict, codecs: list[str] | None) -> list[dict]:
     """The set's jobs of the template history day (its benchmark conditions), with each
     job's history CPU as its expected seconds (the queue hands out the longest first); a
-    short clip of the set whose history encode is 600 frames gets its 150-frame twin."""
+    short clip of the set whose history encode is 600 frames gets its 150-frame twin. A job's
+    `base_family` has today's name of its rung (nceval.recorded_rungs), its command the day's
+    (`planned_for`); a rung retired since is left out."""
     template = history_days()[history_of(subset["template_commit"])]
     run, day = template["runs"][series], template["day"]
     clips, longs = set(subset["clips"]), set(subset["long_clips"])
@@ -444,9 +447,13 @@ def template_jobs(series: str, subset: dict, codecs: list[str] | None) -> list[d
         # The day's command as a newer build must run it to code what the day coded
         # (nceval.legacy_layers); the stored argv is kept beside it when they differ.
         argv, translated = legacy_layers.current_argv(job["argv"], job["history_commit"])
+        named = recorded_rungs.today_family(family, recorded, job["history_commit"])
+        if named is None:
+            continue
         jobs.append({**{k: v for k, v in job.items() if not k.startswith("history_")},
                      "argv": argv, **({"argv_recorded": recorded} if translated else {}),
-                     "base_family": family, "single_key": single, "expected_s": seconds})
+                     "base_family": named, "planned_for": job["history_commit"],
+                     "single_key": single, "expected_s": seconds})
     return jobs
 
 
@@ -459,15 +466,22 @@ def tag_of(key: str) -> str:
 
 def build_jobs(templates: list[dict], builds: dict[str, dict], name: str) -> list[dict]:
     """Each measured build's twin of every template job, family `<base>~<tag>` (`tag_of`; a
-    build's `params`, {family: [name=value]}, are added to its jobs' argv). A unit is
+    build's `params`, {family: [name=value]}, are added to its jobs' argv), its rung by the name
+    that build has for it; a rung one of the builds lacks is not coded, and said. A unit is
     one clip and family's rungs, as many in a row as fill fleet.UNIT_SECONDS of expected work
     (at least one), the builds back to back on one box and core in alternating order along the
     ladder (A B, B A, ...). Whole clip-and-family units held up to 8 slow 600-frame encodes on
     one box (2026-11-29 pipe-clean: its last units set the wall, ~12 min each); one-job units
     spent most of a box's time on the hand-outs (the next run: ~3 jobs a minute a box)."""
     order = sorted(builds)
-    jobs, rung_index, filling = [], {}, {}
+    jobs, rung_index, filling, lacking = [], {}, {}, {}
     for t in templates:
+        try:
+            commands = {key: recorded_rungs.current_argv(
+                t["codec"], t["argv"], t["planned_for"], builds[key]["commit"]) for key in order}
+        except recorded_rungs.UnknownRung as why:
+            lacking[t["base_family"]] = str(why)
+            continue
         family_unit = f"{t['input']}|{t['base_family']}{'~k600' if t['single_key'] else ''}"
         index = rung_index.get(family_unit, 0)
         rung_index[family_unit] = index + 1
@@ -482,15 +496,21 @@ def build_jobs(templates: list[dict], builds: dict[str, dict], name: str) -> lis
             build, tag = builds[key], tag_of(key)
             family = f"{t['base_family']}~{tag}" + (report.SINGLE_KEY_SUFFIX if t["single_key"]
                                                      else "")
-            job = {k: v for k, v in t.items() if k not in ("base_family", "single_key")}
+            job = {k: v for k, v in t.items()
+                   if k not in ("base_family", "single_key", "planned_for")}
+            named, renamed = commands[key]
+            if renamed:
+                job.setdefault("argv_recorded", t["argv"])
             argv = devscreen.with_params([f"{{BIN}}/nanocodec-{build['commit'][:12]}",
-                                          *t["argv"][1:]],
+                                          *named[1:]],
                                          build.get("params", {}).get(t["base_family"], []))
             jobs.append({**job, "family": family,
                          "id": f"{name}/{family}|{t['input']}|cbr{t['rung']}", "argv": argv,
                          "binary_source": str(build["binary"]),
                          "binary_sha256": fleet.sha256(build["binary"]),
                          "unit": unit, "unit_order": len(order) * index + position})
+    for family, why in sorted(lacking.items()):
+        print(f"!!! {family} is not compared: {why}", flush=True)
     return jobs
 
 
@@ -607,6 +627,18 @@ def run_builds(run: Path) -> dict[str, str]:
     return {tag_of(c): c for c in commits}
 
 
+def under_todays_names(points: dict[str, dict], run: Path) -> dict[str, dict]:
+    """A run's points, each family by today's name of the rung its command ran on its own build
+    (a run from before a rename, or one that asked a renamed ladder for an old name, is read as
+    what it coded); a rung retired since left out."""
+    commits = {tag: key.partition(SETTINGS_SEP)[0] for tag, key in run_builds(run).items()}
+    argvs = {j["id"]: j["argv"] for j in json.loads((run / "jobs.json").read_text())}
+    named = {i: recorded_rungs.today_family(p["family"], argvs[i],
+                                            commits[p["family"].split("~")[1]])
+             for i, p in points.items()}
+    return {i: {**p, "family": named[i]} for i, p in points.items() if named[i]}
+
+
 def collect(runs: dict[str, Path], pool: dict) -> dict[str, dict[str, dict]]:
     """Each chip's run once its pool has routed it, scored (c8i first: c8g copies its scores by
     stream SHA-256) even when some jobs were quarantined (a preset then compares over the
@@ -622,7 +654,7 @@ def collect(runs: dict[str, Path], pool: dict) -> dict[str, dict[str, dict]]:
         if devscreen.run_step(devscreen.score_command(run, series), run / "fastfront.log",
                               devscreen.score_env(decoder)):
             print(f"{series}: scoring failed ({run / 'fastfront.log'})", flush=True)
-        points = devscreen.load_points(run)
+        points = under_todays_names(devscreen.load_points(run), run)
         for tag, key in run_builds(run).items():
             own = {i: p for i, p in points.items() if p["family"].split("~")[1] == tag}
             out.setdefault(key, {})[series] = side(own, tag)
@@ -637,7 +669,8 @@ def collect(runs: dict[str, Path], pool: dict) -> dict[str, dict[str, dict]]:
 def effective_values(ref: str) -> dict[tuple[str, str], dict]:
     """{(codec, rung): {parameter: value}} at `ref`: the engine default, the codec's
     DEFAULT_PARAMS, slowest.toml on the codec's slowest rung, then the rung's own file (the
-    model of tools/ci/check_preset_monotone.py, which nc_encoder::presets follows)."""
+    model of tools/ci/check_preset_monotone.py, which nc_encoder::presets follows). The rungs by
+    today's names (nceval.recorded_rungs), those retired since left out."""
     tree = preset_values.Tree(ref)
     engine = preset_values.engine_defaults(tree)
     bundle = preset_values.pins(tree.read(preset_values.SLOWEST_BUNDLE) or "")
@@ -652,8 +685,8 @@ def effective_values(ref: str) -> dict[tuple[str, str], dict]:
             if rung != "medium":
                 text = tree.read(f"{preset_values.PRESETS}/{codec}/{rung}.toml") or ""
                 values.update({k: v for k, (v, _) in preset_values.pins(text).items()})
-            out[(codec, rung)] = values
-    return out
+            out[(codec, recorded_rungs.today_stem(codec, rung, ref))] = values
+    return {key: values for key, values in out.items() if key[1]}
 
 
 def settings_params(commit: str, settings: str, fallback: str | None) -> tuple[dict, list]:
@@ -722,10 +755,7 @@ def run(a) -> dict:
     clips = subset["clips"]
     commit, refs = resolve_builds(a)
     codecs = a.codec or None
-    families = sorted(f for f in {j["family"].split("~")[0] for j in json.loads(
-        (history_days()[history_of(subset["template_commit"])]["runs"]["c8i"] / "jobs.json")
-        .read_text()) if j["family"].startswith(report.OURS_PREFIX)}
-        if not codecs or codec_of(f) in codecs)
+    families = sorted({j["base_family"] for j in template_jobs("c8i", subset, codecs)})
     keys = list(dict.fromkeys([commit, *refs]))
     if a.resume:  # a run already submitted (its process gone): collect it, code nothing
         runs = {series: RUNS / f"{a.resume}-{series}" for series in SERIES}

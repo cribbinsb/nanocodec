@@ -1,0 +1,97 @@
+# AV2 Veryfast: AV2 Faster with pieces of work left out, most as AV1 Veryfast leaves them out;
+# depth removal and chroma rounding are not AV1 Veryfast's (docs/handoff/av2.md "The ladder from
+# veryfast to veryslow" and "What veryfast lost"). On the quarter of dev-A (46 clips, 150 frames, CBR)
+# against Faster: dJ and CPU (log %) of each piece alone are beside it; they do not add up,
+# since a block that may split neither its transform nor itself has nothing left for detail.
+#
+# One luma transform layout per inter block (+2.7 % / -9.8 %). A split is only tried below
+# where a later change turns `av2.p_tx_split` on again.
+av2.p_tx_split = 0
+av2.inter_split_min_nonzero = 16
+# The pre-transform skip on every inter frame, at the codec's own thresholds (+2.2 / -5.0).
+# Faster's stronger non-base gates (energy 100, skip estimate 32) cost far more than they
+# save on base frames, which is what a flat stream has only (+7.7 / -2.5).
+av2.pre_tx_skip = 1
+# No refinement of a cheap or seeded vector (+0.7 / -2.3).
+decision.refine_cheap_vector = 0
+decision.seed_refine_ratio = 0
+# Depth removal on every inter frame: the planner drops 16x16 blocks that save less SAD than 20
+# bits a leaf cost. AV1 Veryfast's form, SVT's SAD ratios at scale 8, dropped nearly all of them
+# (docs/handoff/av2.md "What veryfast lost"). 32x32 and larger on light frames.
+planner.depth_removal_leaf_bits = 20  # Measured: AV2 veryfast dev-A, against the ratios at scale 8 (with chroma rounding 16) dJ -4.35 %, dCPU +2.4 %, 2026-12-24 (idea priced-depth-removal)
+light.planner.depth_removal_leaf_bits = 20  # Measured: AV2 veryfast dev-A, against the ratios at scale 8 (with chroma rounding 16) dJ -4.35 %, dCPU +2.4 %, 2026-12-24 (idea priced-depth-removal)
+light.planner.inter_min_log2 = 5
+# The first key is refined, unlike at the other codecs' veryfast: without it later pictures cost
+# as much more as it saves (off +1.7 % / +0.3 %). The engine's own values, pinned to say so.
+rate.first_key_refine_qp = 9  # Measured: AV2 faster dev-A, off dJ +1.7 %, dCPU +0.3 %, 2026-12-24 (idea-02fce289b9b3018c)
+rate.first_key_keep_loan = 1  # Measured: with rate.first_key_refine_qp above, 2026-12-24, dJ +1.7 % off (idea-02fce289b9b3018c)
+rate.first_key_error_damp = 0.7  # Measured: with rate.first_key_refine_qp above, 2026-12-24, dJ +1.7 % off (idea-02fce289b9b3018c)
+rate.key_cap_frames_first = 12  # Measured: with rate.first_key_refine_qp above, 2026-12-24, dJ +1.7 % off (idea-02fce289b9b3018c)
+# The refining picture takes this preset's own partition plan, not the RD split search and 8x8
+# blocks (+0.6 / -2.0): it is the slowest picture of the stream after the key.
+rate.first_key_refine_rd_split = 0  # Measured: AV2 veryfast dev-A, dJ +0.6 %, dCPU -2.0 %, 2026-12-24 (idea-02fce289b9b3018c)
+rate.first_key_refine_inter_8x8 = 0  # Measured: with rate.first_key_refine_rd_split above, 2026-12-24, dJ +0.6 % (idea-02fce289b9b3018c)
+
+# The level thinning of AV1 Veryfast and Faster (-0.1 / +0.5 alone).
+quant.rd_trim = 1
+quant.rd_trim_block = 1
+quant.trellis = 0
+quant.trellis_key = 0
+
+# AV1 Veryfast's fixed motion-search exits: only depth and quarter samples adapt (as
+# Faster since the same day; off -1.4 / +1.3 there).
+adapt.depth = 1
+adapt.quarter = 1
+
+# As AV2 Faster from here on (each value's evidence is in faster.toml), listed so that this
+# preset does not move with it.
+decision.codec_fullpel_probe_min_lambdas = 0.0094
+decision.subpel_walk = 2
+decision.subpel_walk_max_noise_sigma = 0.5
+decision.subpel_quarter_predict = 2
+analysis.zero_gate_cell = 32
+analysis.quadrant_min_sad_per_pixel = 0
+planner.inter_min_log2 = 4
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0
+av2.deblock_chroma = 0
+av2.cdef_check_row_period = 16
+av2.cdef = 1
+# Chroma's dead zone as at AV2 Fast (0 until 2026-12-24: +1.0 % at no CPU saved).
+av2.inter_chroma_rounding_delta_q7 = 18
+av2.inter_rounding_q7 = 32
+nonbase.av2.lambda_per_step_squared = 0.135
+rate.fixed_qp_profile = 0
+rate.fixed_qp_moving_key = 0
+rate.cadence_period = 4
+rate.cadence_startup_period = 8
+layers.count = 3
+layers.propagation = 0
+planner.intra_min_log2 = 4
+av2.intra_modes = 4
+av2.intra_rd_candidates = 1
+av2.intra_flat_gate = 150
+av2.intra_flat_gate_size_scale = 3
+av2.intra_edge_filter = 0
+av2.ref_mv_bank = 0
+av2.max_drl_bits = 1
+
+# Light superblocks (`effort_class.rs`), one rule for every codec (uniform settings, owner
+# order 2026-12-09): on non-base frames every superblock takes the light settings below, from
+# veryfast up to fast.
+effort.regular_fraction = 0
+effort.light_nonbase_only = 1
+light.decision.refine_cheap_vector = 0
+light.decision.seed_refine_ratio = 0
+light.decision.codec_fullpel_probe = 0
+light.planner.depth_removal_min_quantizer = 0
+
+# Cheap non-base frames, one rule for every codec (uniform settings, owner order 2026-12-09).
+nonbase.decision.subpel_half_only = 1
+nonbase.analysis.window_half_width = 1
+nonbase.decision.intra_gate_variance = 1024
+nonbase.av2.pre_tx_skip_energy = 100
+nonbase.av2.skip_estimate = 32
+nonbase.av2.zero_test_texture_scale = 8
+nonbase.av2.parity_hiding = 0

@@ -94,7 +94,8 @@ pub(crate) unsafe fn inverse_rect_from_columns<
     }
 }
 
-/// AV2's basis ([`DCT_BASIS`], up to 64 points) for the shared butterflies.
+/// AV2's basis ([`DCT_BASIS`]) for the shared butterflies, up to 32 points:
+/// a 64x64 transform runs on 32 both ways.
 pub(crate) struct Av2Basis;
 
 impl DctBasis for Av2Basis {
@@ -104,7 +105,6 @@ impl DctBasis for Av2Basis {
     const ODD8: [[i32; 4]; 4] = odd_matrix::<4, MAX_POINTS>(&DCT_BASIS);
     const ODD16: [[i32; 8]; 8] = odd_matrix::<8, MAX_POINTS>(&DCT_BASIS);
     const ODD32: [[i32; 16]; 16] = odd_matrix::<16, MAX_POINTS>(&DCT_BASIS);
-    const ODD64: Option<[[i32; 32]; 32]> = Some(odd_matrix::<32, MAX_POINTS>(&DCT_BASIS));
 }
 
 /// Inverse 2-D DCT of side `C` (AVM `inv_txfm_c` without the pixel add):
@@ -268,6 +268,26 @@ pub(super) fn repeat_inverse64(coded: &[i16; MAX_CODED_AREA], out: &mut [i16]) {
     }
 }
 
+/// The 64x64 residual at `stride` summed over 2x2 squares, row-major at side
+/// 32: the input of the 64x64 forward's 32-point passes (module docs of
+/// [`super`], "Passes").
+#[inline(always)]
+pub(super) fn fold_residual64(residual: &[i16], stride: usize) -> [i16; MAX_CODED_AREA] {
+    const SIDE: usize = 2 * MAX_CODED_SIDE;
+    let mut folded = [0; MAX_CODED_AREA];
+    let (rows, _) = folded.as_chunks_mut::<MAX_CODED_SIDE>();
+    for (y, row) in rows.iter_mut().enumerate() {
+        let upper = &residual[2 * y * stride..][..SIDE];
+        let lower = &residual[(2 * y + 1) * stride..][..SIDE];
+        let (upper, _) = upper.as_chunks::<2>();
+        let (lower, _) = lower.as_chunks::<2>();
+        for ((sum, a), b) in row.iter_mut().zip(upper).zip(lower) {
+            *sum = a[0] + a[1] + b[0] + b[1];
+        }
+    }
+    folded
+}
+
 /// Forward 2-D DCT of side `N` (AVM `fwd_txfm_c`) of the residual at
 /// `stride` into the row-major coded coefficients `out` (`C * C`, `C =
 /// min(N, 32)`).
@@ -353,7 +373,12 @@ macro_rules! av2_txfm_kernels {
         unsafe fn forward64(residual: &[i16], stride: usize, out: &mut [i32]) {
             // SAFETY: see the module docs.
             unsafe {
-                g::forward::<$v, 64, 32>(residual, stride, Av2TxSize::Tx64.forward_shifts(), out)
+                g::forward::<$v, 32, 32>(
+                    &g::fold_residual64(residual, stride),
+                    32,
+                    Av2TxSize::Tx64.forward_shifts(),
+                    out,
+                )
             }
         }
 

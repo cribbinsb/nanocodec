@@ -20,10 +20,10 @@ pub(crate) fn av2_txfm_fns() -> Av2TxfmFns {
     Av2TxfmFns {
         forward: [
             forward4,
-            forward::<8, 8>,
-            forward::<16, 16>,
-            forward::<32, 32>,
-            forward::<64, 32>,
+            forward::<8>,
+            forward::<16>,
+            forward::<32>,
+            forward64,
         ],
         inverse: [
             inverse4,
@@ -42,14 +42,19 @@ unsafe fn forward4(residual: &[i16], stride: usize, out: &mut [i32]) {
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn forward<const N: usize, const C: usize>(
-    residual: &[i16],
-    stride: usize,
-    out: &mut [i32],
-) {
+unsafe fn forward<const N: usize>(residual: &[i16], stride: usize, out: &mut [i32]) {
     let shifts = const { size_of_side(N) }.forward_shifts();
     // SAFETY: AVX2 is enabled for this function.
-    unsafe { paired::forward::<I32x8, N, C>(residual, stride, shifts, out) }
+    unsafe { paired::forward::<I32x8, N, N>(residual, stride, shifts, out) }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn forward64(residual: &[i16], stride: usize, out: &mut [i32]) {
+    let folded = g::fold_residual64(residual, stride);
+    // SAFETY: AVX2 is enabled for this function.
+    unsafe {
+        paired::forward::<I32x8, 32, 32>(&folded, 32, Av2TxSize::Tx64.forward_shifts(), out);
+    }
 }
 
 #[target_feature(enable = "avx2")]

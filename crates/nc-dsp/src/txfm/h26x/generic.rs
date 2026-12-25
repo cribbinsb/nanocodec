@@ -694,7 +694,6 @@ impl DctBasis for HevcBasis {
     const ODD8: [[i32; 4]; 4] = odd_matrix::<4, { DCT32.len() }>(&DCT32);
     const ODD16: [[i32; 8]; 8] = odd_matrix::<8, { DCT32.len() }>(&DCT32);
     const ODD32: [[i32; 16]; 16] = odd_matrix::<16, { DCT32.len() }>(&DCT32);
-    const ODD64: Option<[[i32; 32]; 32]> = None;
 }
 
 /// The `N`-point HEVC forward DCT of `x` into `y`, of which only

@@ -30,7 +30,7 @@ mod itx_kernels;
 pub mod mc;
 pub mod mc_8tap;
 pub mod mc_scaled;
-mod mc_tables;
+pub(crate) mod mc_tables;
 pub mod opfl;
 pub mod stx;
 pub mod stx_tables;

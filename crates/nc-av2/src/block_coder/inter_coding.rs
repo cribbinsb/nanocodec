@@ -225,7 +225,8 @@ impl BlockCoder {
                 forward,
             )?;
             if saved.is_some() {
-                self.state.update_coeff_context(plane, position, tx, levels);
+                self.state
+                    .update_coeff_context(plane, position, tx, (levels, stats));
             }
             coded.stats[plane][i] = stats;
             if plane == LUMA {

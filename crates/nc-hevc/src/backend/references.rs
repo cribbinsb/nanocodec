@@ -18,18 +18,20 @@ use nc_encoder::{Block, Mv};
 /// merge list, and the AMVP list of reference `ref_idx`.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Predictors {
-    x: usize,
-    y: usize,
-    log2: u8,
+    block: Block,
     pub(super) ref_idx: u8,
+    /// The bits of the unit's flags (kept here: every candidate vector of the
+    /// block is priced with them).
+    pub(super) flags: UnitFlagBits,
     pub(super) merge: MergeList,
     pub(super) amvp: [Mv; AMVP_CANDIDATES],
 }
 
 impl Predictors {
-    /// Whether these are the lists of `block` predicted from `ref_idx`.
-    fn of(&self, block: &Block, ref_idx: u8) -> bool {
-        (self.x, self.y, self.log2, self.ref_idx) == (block.x, block.y, block.log2_size(), ref_idx)
+    /// Whether these are lists of `block`; its sides compare as one word.
+    fn for_block(&self, block: &Block) -> bool {
+        let sides = |b: &Block| u16::from_ne_bytes([b.log2_width, b.log2_height]);
+        self.block.x == block.x && self.block.y == block.y && sides(&self.block) == sides(block)
     }
 }
 
@@ -39,6 +41,7 @@ impl Predictors {
 /// otherwise derive the lists again.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct PredictorCache {
+    /// By `ref_idx`.
     entries: [Option<Predictors>; crate::collocated::MAX_REF_IDX],
     /// The reference index last stored.
     last: Option<u8>,
@@ -47,14 +50,14 @@ pub(super) struct PredictorCache {
 impl PredictorCache {
     /// The lists of `block` for `ref_idx`, if cached.
     pub(super) fn get(&self, block: &Block, ref_idx: u8) -> Option<Predictors> {
-        self.entries[usize::from(ref_idx)].filter(|p| p.of(block, ref_idx))
+        self.entries[usize::from(ref_idx)].filter(|p| p.for_block(block))
     }
 
     /// As [`Self::get`], by reference.
     pub(super) fn get_ref(&self, block: &Block, ref_idx: u8) -> Option<&Predictors> {
         self.entries[usize::from(ref_idx)]
             .as_ref()
-            .filter(|p| p.of(block, ref_idx))
+            .filter(|p| p.for_block(block))
     }
 
     /// The lists last stored.
@@ -65,7 +68,7 @@ impl PredictorCache {
     /// Keep `p`; lists of another block are dropped.
     pub(super) fn set(&mut self, p: Predictors) {
         for entry in &mut self.entries {
-            if entry.is_some_and(|e| (e.x, e.y, e.log2) != (p.x, p.y, p.log2)) {
+            if entry.is_some_and(|e| !e.for_block(&p.block)) {
                 *entry = None;
             }
         }
@@ -129,8 +132,8 @@ impl BSchedule {
 /// List 1's AMVP list of one block and reference index.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct L1Amvp {
-    /// The block's `(x, y, log2)` and `ref_idx_l1`.
-    pub(super) key: (usize, usize, u8, u8),
+    /// The block and `ref_idx_l1`.
+    pub(super) key: (Block, u8),
     pub(super) list: [Mv; AMVP_CANDIDATES],
 }
 
@@ -323,20 +326,14 @@ impl HevcBackend {
 
     /// The merge list of `block` and its list 0 AMVP list for `ref_idx`.
     pub(super) fn predictors_for(&self, block: &Block, ref_idx: u8) -> Predictors {
-        let size = block.size();
         let collocated = self.motion.collocated(self.references.collocated_slot());
         let collocated = self.temporal_mvp().then_some(&collocated);
-        let (merge, amvp) = candidate_lists(
-            &self.grid,
-            collocated,
-            (block.x, block.y, size),
-            (self.slice_lists(), ref_idx),
-        );
+        let (merge, amvp) =
+            candidate_lists(&self.grid, collocated, block, (self.slice_lists(), ref_idx));
         Predictors {
-            x: block.x,
-            y: block.y,
-            log2: block.log2_size(),
+            block: *block,
             ref_idx,
+            flags: UnitFlagBits::of(block),
             merge,
             amvp,
         }
@@ -354,7 +351,7 @@ impl HevcBackend {
     /// List 1's AMVP list of `block` for reference `ref_idx` (cached for the
     /// block being priced).
     pub(super) fn l1_amvp(&mut self, block: &Block, ref_idx: u8) -> [Mv; AMVP_CANDIDATES] {
-        let key = (block.x, block.y, block.log2_size(), ref_idx);
+        let key = (*block, ref_idx);
         if let Some(cached) = self.l1_amvp.filter(|c| c.key == key) {
             return cached.list;
         }
@@ -362,7 +359,7 @@ impl HevcBackend {
         let list = amvp_candidates(
             &self.grid,
             self.temporal_mvp().then_some(&collocated),
-            (block.x, block.y, block.size()),
+            block,
             &self.reference_list,
             (List::L1, ref_idx),
         );
@@ -379,7 +376,7 @@ impl HevcBackend {
             .get(block, motion.ref_idx)
             .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
         if let Some((idx, _)) = p.merge.predicting(motion) {
-            return cost::SKIP_FLAG + cost::merge_idx(idx, self.info.merge_candidates);
+            return p.flags.merge + cost::merge_idx(idx, self.info.merge_candidates);
         }
         let best = |mv: Mv, list: &[Mv]| {
             list.iter()
@@ -387,9 +384,7 @@ impl HevcBackend {
                 .fold(f32::INFINITY, f32::min)
         };
         let l1_amvp = self.l1_amvp(block, l1.ref_idx);
-        cost::SKIP_FLAG
-            + cost::MODE_AND_PART
-            + cost::FLAG
+        p.flags.amvp
             + cost::INTER_PRED_IDC_BI
             + (cost::FLAG + self.ref_idx_bits())
             + (cost::FLAG + self.ref_idx_l1_bits())
@@ -460,5 +455,30 @@ impl HevcBackend {
     /// select a different vector and the clean region would not recover.
     pub(super) fn temporal_mvp(&self) -> bool {
         self.refresh.is_none()
+    }
+}
+
+/// Estimated bits of an inter unit's flags up to `merge_flag`: its CU's too,
+/// or of a half only its own (the shape pays the CU's, which both share).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct UnitFlagBits {
+    /// Merged: as a skipped CU.
+    pub(super) merge: f32,
+    pub(super) amvp: f32,
+}
+
+impl UnitFlagBits {
+    fn of(block: &Block) -> Self {
+        if block.is_square() {
+            Self {
+                merge: cost::SKIP_FLAG,
+                amvp: cost::SKIP_FLAG + cost::MODE_AND_PART + cost::FLAG,
+            }
+        } else {
+            Self {
+                merge: cost::FLAG,
+                amvp: cost::FLAG,
+            }
+        }
     }
 }

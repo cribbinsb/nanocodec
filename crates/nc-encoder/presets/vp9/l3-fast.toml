@@ -27,10 +27,8 @@ rate.aq_strength = 0
 vp9.tx_search_min_levels = 5
 vp9.lambda_per_step_squared = 0.09828267012310973
 planner.lambda_scale = 1.972212232891943
-planner.depth_removal_qp_scale = 1.089173167562608
 # The QP cadence at 1.3021137320565115x the engine's offsets (`rate.cadence_scale` until 2026-12-09):
 # the base boost, start-up boost and leaf penalty carry it.
-planner.depth_removal_th_32_16 = 44.603320351213426
 vp9.keyframe_step_permille = 277.3997809563062
 vp9.chroma_delta_q = -6
 decision.intra_gate_variance = 49.0420171397338
@@ -48,9 +46,9 @@ spatial.base_box_downscale = 1
 # #23), as vp9-svc-fast.
 vp9.filter_level_scale = 1
 vp9.inter_intra_dc_only = 0
-# The engine's depth removal before 2026-11-15, pinned so this preset's
-# streams do not move with the engine default.
-planner.depth_removal_th_16_8 = 50
+# Depth removal at the fast rungs' price (docs/handoff/presets.md "AV1 veryfast by price").
+# Against SVT's SAD ratios (20 dev-A clips, top layer): dJ +0.16 [-0.27, +0.58], instructions -2.0 %.
+planner.depth_removal_leaf_bits = 20
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0

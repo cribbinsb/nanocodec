@@ -6,12 +6,16 @@ av1 faster 0.2994
 av1 medium 0.1602
 av1 slow 0.0864
 av1 slower 0.0865
+av1 ultrafast 0.4069
 av1 veryfast 0.4069
+av1 veryslow 0.0865
 av2 fast 0.2119
 av2 faster 0.1984
 av2 medium 0.1586
 av2 slow 0.0586
-av2 slower 0.0474
+av2 slower 0.055
+av2 veryfast 0.5
+av2 veryslow 0.0474
 h264 fast 0.1993
 h264 faster 0.1651
 h264 medium 0.2071

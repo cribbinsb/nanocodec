@@ -605,7 +605,7 @@ param_group! {
         stop_identity: 0.0, [0.0, 1.0],
             "1 stops the first coding of every frame of a backend that supports re-coding halfway and codes it again at the same plan (the stopped coding's contract test: the stream must be byte-identical to 0)",
         replay_identity: 0.0, [0.0, 1.0],
-            "1 codes every frame of a backend that supports re-coding twice, the second coding replaying the first's decisions at the same plan (the replayed re-code's test, `decision_replay.rs`: the stream must be byte-identical to 0)",
+            "1 codes every frame of a backend that supports re-coding twice, the second coding replaying the first's decisions at the same plan (the replayed re-code's test, `decision_replay.rs`: the stream must be byte-identical to 0, except where a frame overflows its buffer unforecast, which is re-coded in full at 0 and replayed at 1: compare with `rate.recode_replay_record_room` 0 in both)",
     }
 }
 

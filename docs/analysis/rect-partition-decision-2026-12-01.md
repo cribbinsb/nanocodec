@@ -1,5 +1,10 @@
 # Rectangular-partition decision: how SVT-AV1 does it, what we lack, one shared design (2026-12-01)
 
+> **Built for HEVC, 2026-12-24** (docs/handoff/hevc.md "Rectangular inter partitions"). Of the
+> gates in §3.3, half-error imbalance and D/R balance did not separate winners there; the SAD
+> the analysis vectors save, the leaf's coded cost, one direction per node and a ranking-cost
+> bound do the work, in the shared `rd_split/shape_gate.rs`.
+
 **Question (owner, 2026-12-01).** "Consider this common work across all codecs that support
 rectangular partitions" and "check how SVT-AV1 does fast decision". Gap #4 of
 `tool-coverage-2026-12-01.md` (rectangular inter partitions: HEVC 2NxN/Nx2N/AMP, AV1/VP9/AV2

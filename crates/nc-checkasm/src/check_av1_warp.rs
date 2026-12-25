@@ -1,12 +1,14 @@
 //! AV1 warped motion exactness: whole blocks warped by the candidate's and
 //! the scalar reference's 8x8 warp kernel (`av1_warp`, `av1_warp_compound`),
 //! over random valid models near the shear limits, blocks at and past the
-//! plane edges, and extreme sample patterns.
+//! plane edges, and extreme sample patterns. Final pixels are also compared
+//! with the any-depth path (`av1_warp_at`), scalar throughout: `av1_warp`
+//! packs its rows by target architecture, whatever the [`Dsp`].
 
 use crate::{check::CheckReport, rng::Rng};
-use nc_common::{PlaneView, PlaneViewMut};
+use nc_common::{BitDepth, PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;
-use nc_dsp::mc::av1::warp::{av1_setup_shear, av1_warp, av1_warp_compound};
+use nc_dsp::mc::av1::warp::{av1_setup_shear, av1_warp, av1_warp_at, av1_warp_compound};
 
 /// Models drawn per plane pattern.
 const MODELS: usize = 40;
@@ -78,8 +80,20 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                 );
                 (pixels, compound)
             };
+            let mut scalar = vec![0u8; size.0 * size.1];
+            av1_warp_at(
+                &plane,
+                &model,
+                shear,
+                position,
+                size,
+                (sub, sub),
+                &mut PlaneViewMut::new(&mut scalar, size.0, size.0, size.1).unwrap(),
+                BitDepth::EIGHT,
+            );
+            let warped = warp(candidate);
             report.cases += 1;
-            if warp(candidate) != warp(reference) {
+            if warped != warp(reference) || warped.0 != scalar {
                 report.failures.push(format!(
                     "AV1 warp mismatch: model {model:?}, block {size:?} at {position:?}, \
                      pattern {pattern}, sub {sub}"

@@ -28,7 +28,8 @@
     "j": -27.35,
     "fps": 142.4723778307472,
     "toward_slower": 0.2119,
-    "toward_faster": 0.1596
+    "toward_faster": 0.1596,
+    "provisional": "j, fps and slope are the rung's before it was re-pointed on 2026-12-24, until a benchmark report holds this rung; on_front: dev-A and dev-B dJ with c8i and c8g timing, docs/handoff/presets.md \"AV1 ladder, 2026-12-24\""
    },
    "faster": {
     "k": 0.2994,
@@ -45,7 +46,7 @@
    "slow": {
     "k": 0.0864,
     "chord": [
-     "av1@slower",
+     "av1@veryslow",
      "av1"
     ],
     "on_front": true,
@@ -57,14 +58,15 @@
    "slower": {
     "k": 0.0865,
     "chord": [
-     "av1@slower",
+     "av1@veryslow",
      "av1@slow"
     ],
     "on_front": true,
-    "j": -40.54,
-    "fps": 28.99502371628575,
-    "toward_slower": null,
-    "toward_faster": 0.0865
+    "j": null,
+    "fps": null,
+    "toward_slower": 0.0865,
+    "toward_faster": 0.0865,
+    "provisional": "the slow-veryslow chord's slope until a benchmark report holds this rung; on_front: dev-A and dev-B dJ with c8i and c8g timing, docs/handoff/presets.md \"AV1 ladder, 2026-12-24\""
    },
    "veryfast": {
     "k": 0.4069,
@@ -77,9 +79,46 @@
     "fps": 248.24124355667664,
     "toward_slower": 0.4069,
     "toward_faster": null
+   },
+   "veryslow": {
+    "k": 0.0865,
+    "chord": [
+     "av1@veryslow",
+     "av1@slow"
+    ],
+    "on_front": true,
+    "j": -40.54,
+    "fps": 28.99502371628575,
+    "toward_slower": null,
+    "toward_faster": 0.0865
+   },
+   "ultrafast": {
+    "k": 0.4069,
+    "chord": [
+     "av1@veryfast",
+     "av1@ultrafast"
+    ],
+    "on_front": true,
+    "j": null,
+    "fps": null,
+    "toward_slower": 0.4069,
+    "toward_faster": null,
+    "provisional": "veryfast's slope until a benchmark report holds this rung; on_front: dev-A and dev-B dJ with c8i and c8g timing, docs/handoff/presets.md \"AV1 ladder, 2026-12-24\""
    }
   },
   "av2": {
+   "veryfast": {
+    "k": 0.5,
+    "chord": [
+     "av2@faster",
+     "av2@veryfast"
+    ],
+    "on_front": true,
+    "j": null,
+    "fps": null,
+    "toward_slower": 0.5,
+    "toward_faster": null
+   },
    "medium": {
     "k": 0.1586,
     "chord": [
@@ -119,7 +158,7 @@
    "slow": {
     "k": 0.0586,
     "chord": [
-     "av2@slower",
+     "av2@veryslow",
      "av2"
     ],
     "on_front": true,
@@ -129,9 +168,21 @@
     "toward_faster": 0.1246
    },
    "slower": {
+    "k": 0.055,
+    "chord": [
+     "av2@veryslow",
+     "av2@slow"
+    ],
+    "on_front": true,
+    "j": null,
+    "fps": null,
+    "toward_slower": 0.049,
+    "toward_faster": 0.062
+   },
+   "veryslow": {
     "k": 0.0474,
     "chord": [
-     "av2@slower",
+     "av2@veryslow",
      "av2@slow"
     ],
     "on_front": true,

@@ -3,6 +3,7 @@
 //! candidates; each does nothing while the dump is off.
 
 use super::super::engine_trial::EngineMark;
+use super::super::half_motion::HalfMotion;
 use super::super::{Encoder, FrameInputs};
 use super::candidates::{Candidate, Candidates, MAX_CANDIDATES, Planned, ShapeReach};
 use super::{RdSplit, StaticNodes};
@@ -12,6 +13,7 @@ use crate::partition::Block;
 use crate::partition_plan::Partition;
 use crate::shape::MAX_SHAPE_PARTS;
 use crate::stop_inputs::{StopEvidence, StopInputs};
+use nc_common::{Picture, Source};
 
 /// The search's state outside the node trial (`Encoder::dump_side_state`).
 pub(super) struct DumpSide {
@@ -61,6 +63,7 @@ impl<B: CodecBackend> Encoder<B> {
             context: None,
             deepen_residual: 0.0,
             shape_min_cost: 0.0,
+            shape_gate: None,
             shapes: ShapeReach::Leaves,
             static_nodes: StaticNodes::Search,
             ..rd
@@ -224,6 +227,32 @@ impl<B: CodecBackend> Encoder<B> {
             share(|l| l.mode == labels::MODE_INTRA),
         ];
         labeller.node_mut(index).first = first;
+    }
+
+    /// Note what the analysis vectors say of `node`'s halves.
+    pub(super) fn record_half_motion(
+        &mut self,
+        label: Option<u32>,
+        node: &Block,
+        frame: Option<&FrameInputs<'_>>,
+        pictures: (&Source<'_>, &Picture),
+    ) {
+        let (Some(index), Some(frame)) = (label, frame) else {
+            return;
+        };
+        let halves = HalfMotion::measure(&self.dsp, frame.motion, node, pictures);
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.node_mut(index).half_motion =
+                [true, false].map(|stacked| halves.saving(stacked) as f32);
+        }
+    }
+
+    /// Note `candidate`'s ranking costs, just coded.
+    pub(super) fn record_ranked(&mut self, label: Option<u32>, candidate: Candidate) {
+        if let (Some(index), Some(labeller)) = (label, self.labels.as_mut()) {
+            labeller.node_mut(index).ranked[usize::from(label_slot(candidate))] =
+                self.decision_scratch.ranked.spent;
+        }
     }
 
     /// Note that the preset's gates and bounds admitted `candidate` at

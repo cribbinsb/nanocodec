@@ -1,0 +1,115 @@
+# AV1 ultrafast (`--preset ultrafast`): veryfast with the pieces of work in the first block left
+# out, the fastest point of AV1's front (2026-12-24, docs/handoff/presets.md "AV1 ladder,
+# 2026-12-24"). Veryfast against it: dJ -13.84 % [-15.90, -11.78] (45 dev-A clips, CBR
+# ladder), at 1/1.28 (c8i) and 1/1.26 (c8g) of the speed. Beside each piece: its dJ alone on veryfast
+# (30 dev-A clips, CBR ladder) and its Jetson cycles. They do not add up.
+#
+# No deblocking (CDEF stays: without the per-superblock choice alone the loss is five times this
+# one): +5.1 %, -6.1 %.
+av1.loop_filter = 0
+# No half-resolution stage in the motion search: +3.7 %, -4.3 %.
+analysis.hme_level1 = 0
+# The vectors then arrive in steps of four samples, so the non-base frames' full-pel window
+# reaches half a step: at veryfast's 1 a camera shake of two samples was out of reach, and
+# single frames fell up to 3.9 dB under veryfast's (two static clips of 1,200 frames: 28 and 73
+# frames more than 1 dB under it). With 2, and veryfast's sub-pel walk kept for the
+# quarter-sample shakes, 9 and none, 1.6 dB at most.
+# Non-monotone: the window stands in for the half-resolution stage, which only this rung lacks.
+nonbase.analysis.window_half_width = 2  # Measured: AV1 ultrafast dev-A, 2 against 1 dJ -0.62 %, dev-B -0.47 %, x86 instructions -0.8 %, 2026-12-24 (idea av1-ladder-2026-12-24)
+# The first key without the engine's rate-control setup (its size cap and refinement): +2.5 %, -6.8 %.
+rate.key_cap_frames_first = 0
+rate.first_key_keep_loan = 0
+rate.first_key_error_damp = 0
+rate.first_key_refine_qp = 0
+# No integer-neighbour probe on the base frames either: +0.5 %, -2.1 %.
+decision.codec_fullpel_probe = 0
+# One NEARMV candidate on every frame: +0.4 %, -0.9 %.
+av1.near_count = 1
+# The zero vector alone is searched below twice the engine's scene change: +0.8 %, -1.1 %.
+analysis.one_position_sad_per_pixel = 1.6666666
+# Inter blocks of 32x32 and up: 16x16 blocks by veryfast's price are dJ -3.62 % [-4.78, -2.45] for
+# +4.4 % instructions (46 dev-A clips), little better than the step to veryfast itself buys, and would
+# narrow the distance to it.
+planner.inter_min_log2 = 5
+#
+# Everything below is veryfast's, whose file says why.
+decision.subpel_walk = 2
+decision.subpel_walk_max_noise_sigma = 0.5
+decision.subpel_quarter_predict = 2
+adapt.quarter = 1
+decision.subpel_move_bias = 1.1
+decision.subpel_move_bias_nonzero = 1.1
+decision.subpel_fractional_bias = 1.1
+decision.refine_cheap_vector = 0
+av1.inter_tx_split = 0
+light.av1.pre_tx_skip_model = 0
+light.av1.pre_tx_skip_rd = 100
+av1.transform_rd_gain_scale = 1.25
+av1.transform_rd_skip = 2
+av1.transform_rd_skip_chroma = 1
+av1.transform_rd_uv_max_noise_sigma = 0.5
+av1.cdef_local_strong_model_scale = 3
+quant.trellis = 0
+av1.keyframe_directional = 0
+av1.keyframe_angle_deltas = 0
+av1.keyframe_filter_intra = 0
+av1.keyframe_intra_modes = 0
+av1.keyframe_satd_modes = 4
+av1.keyframe_model_candidates = 7
+av1.keyframe_intra_rd_candidates = 1
+av1.keyframe_flat_gate = 150
+av1.keyframe_flat_gate_size_scale = 3
+decision.intra_directional = 0
+av1.inter_intra_search = 0
+av1.partial_forward = 2
+light.av1.pre_tx_skip_energy = 100
+decision.codec_subpel_seed_lambdas = 0.1
+av1.cdef_search_row_step = 8
+av1.cdef_local_search_period = 4
+layers.count = 3
+av1.inter_rounding_q7 = 32
+light.av1.skip_bias_energy = 0.25
+decision.exact_rank_margin = 1.1
+av1.keyframe_cfl = 0
+light.av1.chroma_skip_sad_num = 7
+planner.fine_floor_bias = 0
+planner.fine_floor_motion_gain = 0
+planner.fine_floor_camera = 0
+rate.fixed_qp_moving_key = 0
+quant.rd_trim = 1
+quant.rd_trim_block = 1
+quant.trellis_key = 0
+analysis.zero_gate_cell = 64
+rate.cadence_period = 4
+rate.cadence_startup_period = 8
+av1.keyframe_tx_type_search = 0
+av1.keyframe_chroma_modes = 0
+av1.restoration = 0
+av1.restoration_luma_taps = 7
+av1.cdef_key_sets = 0
+av1.delta_q_res = 0
+gate.partial_transform_min_quantizer = 0.5
+analysis.skip_hme_sad_per_pixel = 3
+av1.interp_switchable = 0
+analysis.quadrant_min_sad_per_pixel = 0
+av1.pre_tx_skip = 1
+nonbase.av1.pre_tx_skip = 1
+layers.propagation = 0
+effort.regular_fraction = 0
+effort.light_nonbase_only = 1
+light.decision.refine_cheap_vector = 0
+nonbase.decision.subpel_half_only = 1
+nonbase.decision.intra_gate_variance = 1024
+#
+# These cannot act here (the 32x32 floor leaves no depth to remove, without
+# `decision.refine_cheap_vector` there is no second seed to compare, and the integer-neighbour
+# probe is off): stated at veryfast's values so that the ladder reads as one switch
+# (tools/ci/check_uniform_settings.py).
+planner.depth_removal_min_quantizer = 0
+planner.depth_removal_leaf_bits = 20
+light.planner.depth_removal_leaf_bits = 20
+light.planner.depth_removal_min_quantizer = 0
+adapt.depth = 1
+decision.seed_refine_ratio = 0
+light.decision.seed_refine_ratio = 0
+decision.codec_fullpel_probe_min_lambdas = 0.0094

@@ -33,7 +33,7 @@
 //! No winner walk, measured later (medium, 16 unused clips, whole streams): H.264
 //! instructions -1.5 %, J -0.05 % +- 0.59; VP9 -0.2 %, -0.08 % +- 0.19. The other
 //! codecs do not walk at medium. Not measured in the slower presets it also changes:
-//! H.264 slow, VP9 slow and slower, AV1, AV2 and HEVC slower, HEVC and VVC veryslow.
+//! H.264 slow, VP9 slow and slower, AV1 and HEVC slower, HEVC, VVC and AV2 veryslow.
 //!
 //! SVT-AV1 also searches its top-layer pictures more lightly
 //! (`enc_mode_config.c`); the choice of cuts here is our own measurement.

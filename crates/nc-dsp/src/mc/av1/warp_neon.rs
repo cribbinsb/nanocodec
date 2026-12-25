@@ -17,10 +17,11 @@
 use core::arch::aarch64::{
     int8x8_t, int16x8_t, int32x4_t, vaddq_s16, vcombine_s8, vdup_n_s8, vdupq_n_s16, vdupq_n_s32,
     vdupq_n_u8, veorq_u8, vext_s8, vextq_s16, vget_high_s8, vget_high_s16, vget_low_s8,
-    vget_low_s16, vld1_s8, vld1q_s16, vld1q_u8, vmlal_high_s16, vmlal_s16, vmovl_s8, vmull_s8,
-    vmull_s16, vpaddq_s16, vpaddq_s32, vreinterpretq_s8_s32, vreinterpretq_s8_u8,
-    vreinterpretq_s16_s8, vreinterpretq_s16_s32, vreinterpretq_s32_s16, vrshlq_s32, vrshrq_n_s16,
-    vst1q_s32, vtrn1q_s16, vtrn1q_s32, vtrn2q_s16, vtrn2q_s32, vuzp1q_s16, vzip1q_s8,
+    vget_low_s16, vld1_s8, vld1q_s16, vld1q_s32, vld1q_u8, vmlal_high_s16, vmlal_s16, vmovl_s8,
+    vmull_s8, vmull_s16, vpaddq_s16, vpaddq_s32, vqmovn_high_s32, vqmovn_s32, vqmovun_s16,
+    vreinterpretq_s8_s32, vreinterpretq_s8_u8, vreinterpretq_s16_s8, vreinterpretq_s16_s32,
+    vreinterpretq_s32_s16, vrshlq_s32, vrshrq_n_s16, vst1_u8, vst1q_s32, vtrn1q_s16, vtrn1q_s32,
+    vtrn2q_s16, vtrn2q_s32, vuzp1q_s16, vzip1q_s8,
 };
 
 use super::warp::{
@@ -154,6 +155,18 @@ unsafe fn vertical_taps(
             vmovl_s8(vget_high_s8(t2)),
             vmovl_s8(vget_high_s8(t3)),
         ]
+    }
+}
+
+/// One row of outputs clipped to 8-bit samples.
+#[inline(always)]
+pub(super) fn store_row(line: &mut [u8; WARP_BLOCK], values: &[i32; WARP_BLOCK]) {
+    // SAFETY: every aarch64 build enables NEON; `values` holds two
+    // registers, `line` the eight bytes stored.
+    unsafe {
+        let left = vqmovn_s32(vld1q_s32(values.as_ptr()));
+        let words = vqmovn_high_s32(left, vld1q_s32(values.as_ptr().add(WARP_BLOCK / 2)));
+        vst1_u8(line.as_mut_ptr(), vqmovun_s16(words));
     }
 }
 

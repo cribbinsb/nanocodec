@@ -26,8 +26,10 @@ vvc.sao_luma_lambda_scale = 1.4
 decision.lambda_scale = 0.8
 vvc.unit_zero_rd = 0
 rate.fixed_qp_profile = 0
-planner.depth_removal_th_32_16 = 25
-planner.depth_removal_th_16_8 = 50
+# Depth removal by price, the value of AV2 veryfast and faster (light frames), HEVC faster, VP9
+# veryfast and faster, VVC faster and fast; AV1's fast rungs keep the SAD ratios for now
+# (docs/handoff/av2.md "What veryfast lost").
+planner.depth_removal_leaf_bits = 20  # Measured: VVC fast dev-B, against the ratios dJ +0.02 %, dCPU -0.7 %, 2026-12-24 (idea priced-depth-removal)
 adapt.subpel = 1
 # adapt.rank and adapt.probe dropped 2026-12-01 (docs/analysis/adaptive-thresholds-2026-12-01.md):
 # the exact-rank margin is 1.0 (it prunes nothing) and the integer-probe gate 0 here, so they

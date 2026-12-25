@@ -130,7 +130,7 @@ impl ThresholdControl {
         planner: &mut PlannerParams,
     ) {
         if let Some(scale) = self.adapted(role, Tool::Depth) {
-            planner.depth_removal_qp_scale *= scale;
+            planner.depth_removal_leaf_bits *= scale;
         }
         if let Some(scale) = self.adapted(role, Tool::Subpel) {
             decision.codec_subpel_seed_lambdas *= scale;

@@ -565,6 +565,7 @@ impl BandCdef {
         let mut luma = recon.plane_mut(PlaneIndex::Y).view_mut();
         let unfiltered = scratch.unfiltered_luma();
         add_luma_gains(
+            dsp,
             source,
             unfiltered,
             &luma.as_view(),
@@ -892,6 +893,7 @@ fn band_strengths(params: CdefParams) -> nc_dsp::CdefStrengths {
 /// Their SSE terms cancel exactly. Accumulate only those units, retaining the
 /// original sampling phase relative to each 64x64 filter block.
 fn add_luma_gains(
+    dsp: &Dsp,
     source: &mut SourceFetch<'_>,
     band: &CdefSource,
     filtered: &PlaneView<'_>,
@@ -906,6 +908,13 @@ fn add_luma_gains(
         let y0 = row_blocks[0].y;
         let y_end = (y0 + FILTER_UNIT_SIZE).min(height);
         let original = source.fetch_plane_rows(PlaneIndex::Y, y0..y_end);
+        if row_step == 1 {
+            let unfiltered = (&unfiltered, y0 - first_row);
+            for run in row_blocks.chunk_by(|a, b| a.x + FILTER_UNIT_SIZE == b.x) {
+                add_run_gains(dsp, &original, unfiltered, filtered, run, gains);
+            }
+            continue;
+        }
         // A unit's row of the source: the unit lies in the input or in an
         // edge block, a whole row of the plane need not be one piece.
         let source_row =
@@ -939,6 +948,36 @@ fn add_luma_gains(
                 ));
             }
             y += row_step;
+        }
+    }
+}
+
+/// Add the gains of `run`, adjacent whole units of one unit row, measured on
+/// every sample. `band_row`: the units' first row in the `unfiltered` band.
+fn add_run_gains(
+    dsp: &Dsp,
+    original: &SourcePlane<'_>,
+    (unfiltered, band_row): (&PlaneView<'_>, usize),
+    filtered: &PlaneView<'_>,
+    run: &[CdefBlock],
+    gains: &mut [i64],
+) {
+    // A filter block's units at a time: each block has its own gain.
+    for units in run.chunk_by(|a, b| a.x / FILTER_BLOCK_SIZE == b.x / FILTER_BLOCK_SIZE) {
+        let (x, y, width) = (units[0].x, units[0].y, units.len() * FILTER_UNIT_SIZE);
+        let gain = &mut gains[x / FILTER_BLOCK_SIZE];
+        for part in original.parts(x..x + width, y..y + FILTER_UNIT_SIZE) {
+            let width = part.view.width();
+            let mut errors = [0; FILTER_BLOCK_SIZE / FILTER_UNIT_SIZE];
+            let errors = &mut errors[..width / FILTER_UNIT_SIZE];
+            let mut error_of = |plane: &PlaneView<'_>, row: usize| -> i64 {
+                let view = plane
+                    .sub_view(part.x, row, width, FILTER_UNIT_SIZE)
+                    .expect("a coded unit lies in the picture");
+                dsp.sse_8x8_row(&part.view, &view, errors);
+                errors.iter().map(|&error| i64::from(error)).sum()
+            };
+            *gain += error_of(unfiltered, band_row) - error_of(filtered, y);
         }
     }
 }

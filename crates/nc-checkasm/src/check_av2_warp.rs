@@ -11,23 +11,35 @@ use nc_dsp::av2_dec::warp::{
 
 use crate::{CheckReport, rng::Rng};
 
+/// Phase of a position half way between samples.
+const HALF_SAMPLE: i32 = 1 << 15;
+/// Where the half-sample warp filter's taps are positive. 255 under these and
+/// 0 under the others, and the inverse, take a row's first horizontal sum to
+/// nearly its highest and lowest.
+const HALF_SAMPLE_POSITIVE: [bool; 8] = [false, true, false, true, true, false, true, false];
+
 pub(crate) fn check(dsp: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     const DEST: usize = 16;
     const START: usize = 2 * DEST + 3;
     const DEPTH: BitDepth = BitDepth::EIGHT;
     for stride in [15, 16, 32] {
         let origin = 3 * stride + 3;
-        for pattern in 0..4 {
+        for pattern in 0..6 {
             let src: Vec<_> = (0..stride * 15)
                 .map(|i| match pattern {
                     0 => rng.below(256) as u8,
                     1 => (((i % stride + i / stride) & 1) * 255) as u8,
                     2 => 0,
-                    _ => 255,
+                    3 => 255,
+                    _ => {
+                        let positive = HALF_SAMPLE_POSITIVE[i % stride % 8];
+                        if positive == (pattern == 4) { 255 } else { 0 }
+                    }
                 })
                 .collect();
             for (shear, phase) in [
                 ([0; 4], (0, 0)),
+                ([0; 4], (HALF_SAMPLE, HALF_SAMPLE)),
                 ([100, -200, 300, -50], (5632, 42944)),
                 ([-1200, 300, 40, 200], (-781, 10243)),
                 ([5120, 1200, -3199, -800], (4352, -45328)),

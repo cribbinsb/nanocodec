@@ -132,7 +132,7 @@ sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
 import localscore  # noqa: E402
 import report  # noqa: E402
-from nceval import bdj, fairness, legacy_layers, perframe, retention  # noqa: E402
+from nceval import bdj, fairness, legacy_layers, perframe, recorded_rungs, retention  # noqa: E402
 from nceval.pchip import Pchip  # noqa: E402
 
 DATA = Path.home() / "nanocodec-data"
@@ -188,8 +188,8 @@ RUN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 MANIFEST = "manifest.json"
 #: Box minutes per 1,000 encodes of 150 frames (pool_ab's measurement); a 600-frame encode
 #: counts four.
-BOX_MINUTES_PER_1000 = {"veryfast": 1.0, "faster": 1.5, "fast": 2.0, "medium": 2.5,
-                        "slow": 3.5, "slower": 5.0, "veryslow": 7.0}
+BOX_MINUTES_PER_1000 = {"ultrafast": 0.8, "veryfast": 1.0, "faster": 1.5, "fast": 2.0,
+                        "medium": 2.5, "slow": 3.5, "slower": 5.0, "veryslow": 7.0}
 #: The shortest box job nc-remote is told to expect: the first run of a box uploads the clips.
 MIN_BOX_MINUTES = 10
 #: Rounds of main-only support rungs (pending_support): each adds the rung below main's
@@ -280,7 +280,9 @@ def resolve_baseline(name: str, codecs: list[str] | None = None) -> str:
 
 def day_jobs(day: str, codecs: list[str] | None = None) -> list[tuple[Path, dict]]:
     """(run, job) of our families of `day` as PLANNED (jobs.json), a later run's job of the
-    same id replacing an earlier one's (a fill)."""
+    same id replacing an earlier one's (a fill). Each family has today's name of the rung its
+    command runs (nceval.recorded_rungs; the id and command stay as stored); a rung retired
+    since is left out."""
     out: dict[str, tuple[Path, dict]] = {}
     for run in day_runs(day):
         for job in json.loads((run / "jobs.json").read_text()):
@@ -292,7 +294,15 @@ def day_jobs(day: str, codecs: list[str] | None = None) -> list[tuple[Path, dict
                 raise Refusal(f"{job['id']}: {run.name} plans it for another commit than "
                               f"{out[job['id']][0].name}")
             out[job["id"]] = (run, job)
-    return list(out.values())
+    return under_todays_names([(run, job, job["history_commit"]) for run, job in out.values()])
+
+
+def under_todays_names(entries: list[tuple[Path, dict, str]]) -> list[tuple[Path, dict]]:
+    """(run, job) of each (run, job, the commit whose rung names the job's command uses), the
+    family by today's name; the jobs of rungs retired since left out."""
+    named = [(run, job, recorded_rungs.today_family(job["family"], job["argv"], commit))
+             for run, job, commit in entries]
+    return [(run, {**job, "family": family}) for run, job, family in named if family]
 
 
 def day_points(day: str, codecs: list[str] | None = None,
@@ -580,11 +590,16 @@ def heldout_jobs(dataset: str, commit: str) -> list[tuple[Path, dict]]:
     """(run, job) of a held-out dataset's clips as the benchmark's BP-4 run of our families
     planned them (its exact commands, windows and rungs; HELDOUT names the run), each family
     named `<family>~bp4` and planned for `commit` (the baseline day's: the two runs' commands
-    are of one form, which `check_conditions` checks on every coded job)."""
+    are of one form, which `check_conditions` checks on every coded job). The rungs' names are
+    those of the run's own day (`names_commit`)."""
     run = BENCH / json.loads(HELDOUT.read_text())["datasets"][HELDOUT_KEYS[dataset]]["templates"]
     names = {c["name"] for c in heldout_clips(dataset)}
-    return [(run, {**job, "family": f"{job['family']}~{HELDOUT_TAG}", "history_commit": commit})
-            for job in planned_jobs(run) if job["input"] in names]
+    planned = json.loads((run / "manifest.json").read_text())["procedure_commit"]
+    return under_todays_names([
+        (run, {**job, "family": f"{job['family']}~{HELDOUT_TAG}", "history_commit": commit,
+               "names_commit": planned}, planned)
+        for job in planned_jobs(run)
+        if job["input"] in names and job["family"].startswith(report.OURS_PREFIX)])
 
 
 @functools.cache
@@ -1232,9 +1247,11 @@ def with_support(manifest: dict, run: Path) -> dict:
 
 
 def point_jobs(name: str, run: Path, templates: dict, points: dict[tuple, int],
-               builds: dict[str, str]) -> list[dict]:
+               builds: dict[str, str], commits: dict[str, str | None]) -> list[dict]:
     """The jobs coding `points` ({(family, kind, clip): rung}) with each build ({tag: SHA-256}):
-    the baseline day's command with the binary swapped, family `<family>~<tag>`."""
+    the baseline day's command with the binary swapped, family `<family>~<tag>`, its rung by the
+    name the build's commit (`commits`, None: not known) has for it. A build without the rung is
+    refused."""
     jobs = []
     for tag, digest in builds.items():
         named = f"nanocodec-{tag}"
@@ -1246,10 +1263,18 @@ def point_jobs(name: str, run: Path, templates: dict, points: dict[tuple, int],
             # The day's command as this build must run it to code what the day coded
             # (nceval.legacy_layers); the stored argv stays the job's identity (jobs_digest).
             argv, translated = legacy_layers.current_argv(job["argv"], job["history_commit"])
-            jobs.append({**{k: v for k, v in job.items() if not k.startswith("history_")},
+            try:
+                argv, renamed = recorded_rungs.current_argv(
+                    job["codec"], argv, job.get("names_commit", job["history_commit"]),
+                    commits[tag])
+            except recorded_rungs.UnknownRung as why:
+                raise Refusal(f"the {tag} build cannot code {family}: {why} (choose the rungs with "
+                              "--preset)") from why
+            jobs.append({**{k: v for k, v in job.items()
+                            if not k.startswith(("history_", "names_"))},
                          "family": fam, "id": f"{name}/{fam}|{clip}|cbr{rung}",
                          "argv": [f"{{BIN}}/{named}", *argv[1:]],
-                         **({"argv_recorded": job["argv"]} if translated else {}),
+                         **({"argv_recorded": job["argv"]} if translated or renamed else {}),
                          "binary_source": str(run / "bin" / named), "binary_sha256": digest,
                          "unit": clip, "unit_order": len(jobs),
                          "baseline_id": job["id"], "baseline_run": str(run_dir)})
@@ -1299,14 +1324,14 @@ def stage_binaries(run: Path, binaries: dict[str, Path], builds: dict[str, str])
 
 
 def make_run(run: Path, name: str, baseline: str, manifest: dict, binaries: dict[str, Path],
-             builds: dict[str, str], record: dict) -> None:
+             builds: dict[str, str], commits: dict[str, str | None], record: dict) -> None:
     """The run directory pool_ab's coder and scorer take: the jobs, binaries and clip links."""
     import localscreen
     (run / "stage" / "clips").mkdir(parents=True)
     (run / "series" / localscreen.SERIES).mkdir(parents=True)
     stage_binaries(run, binaries, builds)
     points = {(f, k, c): r for (f, k), by in manifest["picks"].items() for c, r in by.items()}
-    jobs = point_jobs(name, run, templates_of(baseline), points, builds)
+    jobs = point_jobs(name, run, templates_of(baseline), points, builds, commits)
     for job in jobs:
         link = run / "stage" / "clips" / f"{job['input']}.yuv.zst"
         if not link.exists():
@@ -1317,12 +1342,13 @@ def make_run(run: Path, name: str, baseline: str, manifest: dict, binaries: dict
 
 
 def add_followups(run: Path, name: str, baseline: str, followups: dict,
-                  builds: dict[str, str], field: str = "followups") -> None:
+                  builds: dict[str, str], commits: dict[str, str | None],
+                  field: str = "followups") -> None:
     """The follow-up points' jobs added to the run (and its manifest's `field`: "followups",
     coded by every build, or "support", coded by main alone)."""
     jobs = json.loads((run / "jobs.json").read_text())
     known = {j["id"] for j in jobs}
-    new = [j for j in point_jobs(name, run, templates_of(baseline), followups, builds)
+    new = [j for j in point_jobs(name, run, templates_of(baseline), followups, builds, commits)
            if j["id"] not in known]
     for i, job in enumerate(new):
         job["unit_order"] = len(jobs) + i
@@ -1565,6 +1591,8 @@ def run(a) -> dict:
     if a.main:
         binaries["main"] = build_cache.binary_arg(a.main)
     builds = {tag: file_sha256(b) for tag, b in binaries.items()}
+    commits = {tag: build_commit(str(a.commit if tag == "cand" else a.main), binary)
+               for tag, binary in binaries.items()}
     record = run_manifest(baseline, commit, a, manifest, builds)
     sizes = plan_sizes(manifest, templates_of(baseline), len(builds))
     for dataset, size in sizes.items():
@@ -1591,7 +1619,7 @@ def run(a) -> dict:
     elif run_dir.exists():
         raise Refusal(f"{run_dir} exists without a manifest: use another --name")
     else:
-        make_run(run_dir, name, baseline, manifest, binaries, builds, record)
+        make_run(run_dir, name, baseline, manifest, binaries, builds, commits, record)
     (run_dir / pool_ab.OWNER).write_text(f"{os.getpid()}\n")
     about = {**provenance(a, binaries, builds), "baseline": baseline,
              "baseline_commit": commit, "date": a.date,
@@ -1614,7 +1642,7 @@ def run(a) -> dict:
         followups = pending_followups(result, manifest)
         if followups:
             print(f"{len(followups)} undecided clips: coding their follow-up rungs", flush=True)
-            add_followups(run_dir, name, baseline, followups, builds)
+            add_followups(run_dir, name, baseline, followups, builds, commits)
             encode_and_score(run_dir, a.priority)
             result = judged()
         for _ in range(SUPPORT_ROUNDS if "main" in builds else 0):
@@ -1628,7 +1656,7 @@ def run(a) -> dict:
             print(f"{len(support)} clips with a pair bounded one way only: coding main at "
                   "the rung beyond its points", flush=True)
             add_followups(run_dir, name, baseline, support, {"main": builds["main"]},
-                          "support")
+                          commits, "support")
             encode_and_score(run_dir, a.priority)
             result = judged()
     except NoVerdict as why:

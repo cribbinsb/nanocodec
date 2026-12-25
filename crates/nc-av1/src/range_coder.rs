@@ -22,10 +22,7 @@
 //! `disable_cdf_update` ([`SymbolWriter::restart`]); booleans and
 //! literals (`L(n)`) use fixed probabilities (AV1 §8.2.3).
 
-use nc_common::detmath::DetMath;
-use std::sync::OnceLock;
-
-use nc_encoder::symbol_cost::BitCounter;
+use nc_encoder::symbol_cost::{BitCounter, product_bits};
 
 use crate::cdf::{Cdf, CdfContext, CdfJournal};
 
@@ -822,27 +819,14 @@ impl SymbolWriter {
     /// `EC_MIN_PROB` floor left out).
     #[must_use]
     pub fn bits_since(&self, mark: usize) -> f32 {
-        // Keep the original f32 costs and summation order. Different trials
-        // can price the same intervals, so compute each possible cost once.
-        static COSTS: OnceLock<Box<[f32]>> = OnceLock::new();
-        let costs = COSTS.get_or_init(|| {
-            let top = (PROB_TOP as f32).det_log2();
-            (0..=PROB_TOP)
-                .map(|width| top - (width.max(1) as f32).det_log2())
-                .collect()
-        });
-        let mut bits = 0.;
-        for &iv in &self.recording.intervals[mark..] {
-            if iv.is_literal_run() {
-                // Keep rounding at every symbol, as before packing the run.
-                for _ in 0..iv.literal_count() {
-                    bits += 1.;
-                }
+        let bits = product_bits(&self.recording.intervals[mark..], |interval| {
+            if interval.is_literal_run() {
+                (PROB_TOP, interval.literal_count())
             } else {
-                bits += costs[iv.width()];
+                (interval.width().max(1) as u32, 0)
             }
-        }
-        bits
+        });
+        bits as f32
     }
 
     /// Bits the tile holds so far: the bytes the coder finished and the bits

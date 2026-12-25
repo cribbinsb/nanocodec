@@ -251,6 +251,8 @@ pub const NODE: &[Spec<NodeLabel>] = &[
     col!("nonzero", "<u2", [CANDIDATE_SLOTS], |r, _| r.nonzero),
     col!("tx_blocks", "<u2", [CANDIDATE_SLOTS], |r, _| r.tx_blocks),
     col!("max_tx", "|u1", [CANDIDATE_SLOTS], |r, _| r.max_tx),
+    col!("half_motion", "<f4", [2], |r, _| r.half_motion),
+    col!("ranked", "<f4", [CANDIDATE_SLOTS], |r, _| r.ranked),
 ];
 
 pub const PLAN: &[Spec<PlanLabel>] = &[

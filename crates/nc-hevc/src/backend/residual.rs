@@ -472,10 +472,21 @@ pub(super) fn coarse_energy(quads: &[nc_dsp::Variance; 4]) -> (u64, u64) {
 }
 
 /// The transform units of a CU, `(x, y, log2)` in luma samples, in coding
-/// (z) order.
+/// (z) order; of half a CU, which has none of its own, those of its two
+/// squares (what pricing the half alone transforms).
 pub(super) fn transform_units(block: &Block, max_log2: u8) -> TuPositions {
     fn append(block: &Block, max_log2: u8, out: &mut TuPositions) {
-        if block.log2_size() <= max_log2 {
+        if !block.is_square() {
+            let log2 = block.log2_width.min(block.log2_height);
+            let side = 1 << log2;
+            let second = (
+                block.x + block.width() - side,
+                block.y + block.height() - side,
+            );
+            for (x, y) in [(block.x, block.y), second] {
+                append(&Block::square(x, y, log2), max_log2, out);
+            }
+        } else if block.log2_size() <= max_log2 {
             out.push((block.x, block.y, block.log2_size()));
         } else {
             for child in block.quadrants() {
@@ -488,22 +499,42 @@ pub(super) fn transform_units(block: &Block, max_log2: u8) -> TuPositions {
     out
 }
 
-/// Positions of a CU's transform units (no heap allocation).
+/// Positions of a CU's transform units (no heap allocation), as 16-bit
+/// coordinates (a picture side is at most 16888, §A.4.1): it is returned by
+/// value for every CU.
 #[derive(Debug, Default)]
 pub(super) struct TuPositions {
-    positions: [(usize, usize, u8); MAX_TUS],
+    positions: [(u16, u16, u8); MAX_TUS],
     len: usize,
 }
 
 impl TuPositions {
-    pub(super) fn push(&mut self, position: (usize, usize, u8)) {
-        self.positions[self.len] = position;
+    pub(super) fn push(&mut self, (x, y, log2): (usize, usize, u8)) {
+        self.positions[self.len] = (x as u16, y as u16, log2);
         self.len += 1;
     }
 
-    pub(super) fn as_slice(&self) -> &[(usize, usize, u8)] {
-        &self.positions[..self.len]
+    pub(super) fn len(&self) -> usize {
+        self.len
     }
+
+    /// The units' `(x, y, log2)`, in coding order.
+    pub(super) fn iter(&self) -> impl Iterator<Item = (usize, usize, u8)> + '_ {
+        let units = self.positions[..self.len].iter();
+        units.map(|&(x, y, log2)| (usize::from(x), usize::from(y), log2))
+    }
+}
+
+/// Position, width and height of the part of `plane` that luma `block`
+/// covers.
+pub(super) fn plane_area(plane: PlaneIndex, block: &Block) -> (usize, usize, usize, usize) {
+    let shift = usize::from(plane != PlaneIndex::Y);
+    (
+        block.x >> shift,
+        block.y >> shift,
+        block.width() >> shift,
+        block.height() >> shift,
+    )
 }
 
 /// Position and side of a luma transform block's area in `plane`.

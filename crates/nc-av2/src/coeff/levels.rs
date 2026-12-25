@@ -520,6 +520,47 @@ pub(super) fn luma_base_magnitude(
     magnitude::<LUMA_TEMPLATE>(neighbours, cap).min(usize::from(at.luma_base_cap))
 }
 
+/// The clipped sum of two neighbour levels packed as nibbles, by their byte.
+pub(super) type PairSums = [u8; 256];
+
+const fn pair_sums(cap: u8) -> PairSums {
+    let mut sums = [0; 256];
+    let mut pair = 0;
+    while pair < sums.len() {
+        let (low, high) = ((pair & 15) as u8, (pair >> 4) as u8);
+        sums[pair] = if low < cap { low } else { cap } + if high < cap { high } else { cap };
+        pair += 1;
+    }
+    sums
+}
+
+static LOW_FREQUENCY_PAIR_SUMS: PairSums = pair_sums(LOW_FREQUENCY_CLIP as u8);
+static DEFAULT_PAIR_SUMS: PairSums = pair_sums(DEFAULT_CLIP as u8);
+
+/// The table [`packed_luma_base_magnitude`] reads for luma `region`.
+pub(super) fn luma_pair_sums(region: Region) -> &'static PairSums {
+    if region == Region::LumaLow {
+        &LOW_FREQUENCY_PAIR_SUMS
+    } else {
+        &DEFAULT_PAIR_SUMS
+    }
+}
+
+/// [`luma_base_magnitude`] from the neighbours as nibbles: `next` holds the
+/// two on the next diagonal (right, below), `after` the three beyond (two
+/// right, below-right, two below), lowest nibble first. `sums` is the
+/// region's table ([`luma_pair_sums`]).
+#[inline]
+pub(super) fn packed_luma_base_magnitude(
+    (next, after): (u32, u32),
+    at: ScanPosition,
+    sums: &PairSums,
+) -> usize {
+    let sum = |pair: u32| u32::from(sums[(pair & 0xFF) as usize]);
+    let magnitude = (sum(next) + sum(after) + sum((after >> 8) & 15) + 1) >> 1;
+    magnitude.min(u32::from(at.luma_base_cap)) as usize
+}
+
 /// Largest [`luma_base_magnitude`] (the DC's cap).
 pub(super) const MAX_LUMA_BASE_MAGNITUDE: usize = LF_DC_MAX;
 
@@ -601,6 +642,25 @@ mod tests {
                 assert_eq!(
                     end_of_block(&nc_dsp::Dsp::new(), &coefficients, tx),
                     index + 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn packed_base_magnitudes_match_the_unpacked() {
+        for at in [POSITIONS8[0], POSITIONS8[1], POSITIONS8[5], POSITIONS8[20]] {
+            let region = at.region(PLANE_Y);
+            let cap = CONTEXT_LEVEL_CAP + 1;
+            for code in 0..cap.pow(5) {
+                let level = |i: u32| code / cap.pow(i) % cap;
+                let [right, below, diagonal, right2, below2] =
+                    std::array::from_fn(|i| level(i as u32));
+                let packed = (right | below << 4, right2 | diagonal << 4 | below2 << 8);
+                let unpacked = [right, below, diagonal, right2, below2].map(|l| l as u8);
+                assert_eq!(
+                    packed_luma_base_magnitude(packed, at, luma_pair_sums(region)),
+                    luma_base_magnitude(unpacked, at, region)
                 );
             }
         }

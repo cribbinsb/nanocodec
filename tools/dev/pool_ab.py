@@ -74,7 +74,7 @@ import fit_gate  # noqa: E402
 import localscreen  # noqa: E402
 import refcache  # noqa: E402
 import skip_model  # noqa: E402  (screen_clips, spearman)
-from nceval import diskguard, perframe, rate_warnings, scorerphases  # noqa: E402
+from nceval import devclips, devsets, diskguard, perframe, rate_warnings, scorerphases  # noqa: E402
 
 DATA = Path.home() / "nanocodec-data"
 #: The runs: the agents' scratch, swept when finished (retention.toml).
@@ -105,8 +105,8 @@ OWNER = "owner.pid"
 
 #: Box minutes per 1,000 encodes of 150 frames (measured 2026-12-03 on the 48-CPU box:
 #: H.264 veryfast about 1, AV1 slower about 5); other rungs between.
-BOX_MINUTES_PER_1000 = {"veryfast": 1.0, "faster": 1.5, "fast": 2.0, "medium": 2.5,
-                        "slow": 3.5, "slower": 5.0, "veryslow": 7.0}
+BOX_MINUTES_PER_1000 = {"ultrafast": 0.8, "veryfast": 1.0, "faster": 1.5, "fast": 2.0,
+                        "medium": 2.5, "slow": 3.5, "slower": 5.0, "veryslow": 7.0}
 #: Scoring seconds per stream on the shared GPU scorer when it is free (measured: 1,296
 #: streams in about 8 min).
 SCORE_S_PER_STREAM = 0.4
@@ -122,11 +122,15 @@ def box_minutes(preset: str, encodes: int) -> float:
     return BOX_MINUTES_PER_1000.get(preset, 3.0) * encodes / 1000
 
 
-def pool_clips(frames: int) -> list[dict]:
-    """The whole active dev set's clip entries, each coded at `frames` (its own length if
-    shorter)."""
+def pool_clips(frames: int, one_in: int = 1, confirm: bool = False) -> list[dict]:
+    """The whole active dev set's clip entries (dev-A; with `confirm` dev-B's), each coded at
+    `frames` (its own length if shorter); with `one_in` N, every Nth of them in name order
+    (the name starts with the source): a fixed share, which nobody picks."""
+    entries = (devclips.dev_set_entries(devscreen.prepared_frames(), devsets.CONFIRMATION)
+               if confirm else fit_gate.clip_entries(None))
+    clips = sorted(entries, key=lambda c: c["name"])
     return [{**c, "frames_available": min(frames, c["frames_available"])}
-            for c in fit_gate.clip_entries(None)]
+            for c in clips[::one_in]]
 
 
 def window(job: dict, frames: int) -> dict:
@@ -237,7 +241,10 @@ def encode_on_box(run: Path, clips: list[dict], frames: int, expect_minutes: int
     store = store or BOX_STORE.format(frames=frames)
     sent = Path.home() / store
     for _ in range(3):
+        # Its own name on the box: two runs of one worktree under its default name sync into
+        # one source copy at once and break each other's transfer.
         command = [str(REMOTE), "run", "--expect-minutes", str(expect_minutes),
+                   "--name", f"pool-{run.name}",
                    "--justify", justify or JUSTIFY, "--data", str(run),
                    "--fetch", f"~/{relative}/series",
                    "--", "bash", "-c", box_script(run, frames, sorted(by_name), priority, store)]
@@ -659,7 +666,7 @@ def summary(lines: list[dict]) -> dict:
 def run(a) -> None:
     started = time.monotonic()
     a.name = a.name or time.strftime(f"{REPO.name}-%Y%m%d-%H%M%S-{a.codec}-{a.preset}")
-    clips = pool_clips(a.frames)
+    clips = pool_clips(a.frames, a.one_in, a.confirm)
     missing = [c for c in clips if not (fit_gate.DEV_CLIPS / f"{c['name']}.yuv.zst").exists()]
     if missing:  # about 10 s a clip (one decode of its frames), as fit_gate's record does
         print(f"making {len(missing)} raw clips in {fit_gate.DEV_CLIPS} first", flush=True)
@@ -707,6 +714,12 @@ def main(argv: list[str] | None = None) -> None:
                    help="a binary, or a commit (binary_for.sh)")
     r.add_argument("--base-binary", type=binary_arg, help="a binary, or a commit (binary_for.sh)")
     r.add_argument("--frames", type=int, default=devscreen.SHORT)
+    r.add_argument("--one-in", type=int, default=1, metavar="N",
+                   help="code every Nth clip of the pool: to rank ideas in minutes, never a "
+                        "result")
+    r.add_argument("--confirm", action="store_true",
+                   help="code dev-B, the confirmation set, instead of dev-A: to confirm a "
+                        "settled choice, never to tune one")
     r.add_argument("--name")
     r.add_argument("--expect-minutes", type=int, default=12)
     r.add_argument("--priority", choices=sorted(PRIORITIES), default="research",

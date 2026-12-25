@@ -91,10 +91,10 @@ decision.lambda_scale = 0.8
 vvc.unit_zero_rd = 0
 # VVC Default's fixed-QP profile (2026-11-15) stays off here: pinned, byte-identical.
 rate.fixed_qp_profile = 0
-# The engine's depth removal before 2026-11-15, pinned so this preset's
-# streams do not move with the engine default.
-planner.depth_removal_th_32_16 = 25
-planner.depth_removal_th_16_8 = 50
+# Depth removal by price, the value of AV2 veryfast and faster (light frames), HEVC faster, VP9
+# veryfast and faster, VVC faster and fast; AV1's fast rungs keep the SAD ratios for now
+# (docs/handoff/av2.md "What veryfast lost").
+planner.depth_removal_leaf_bits = 20  # Measured: VVC faster dev-A, against the ratios dJ 0.00 %, dCPU +0.6 %, 2026-12-24 (idea priced-depth-removal)
 
 # Adaptive tool thresholds (2026-11-17, docs/handoff/light-pipeline.md
 # "Adaptive tool thresholds"): the sub-pel seed gate moves per clip and

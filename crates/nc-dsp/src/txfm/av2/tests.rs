@@ -23,16 +23,25 @@ fn round_shift(value: i64, shift: u32) -> i64 {
     (value + (1 << (shift - 1))) >> shift
 }
 
-/// AVM `fwd_txfm_c` as two plain matrix products.
+/// AVM `fwd_txfm_c` as two plain matrix products; 64x64 sums its residual
+/// over 2x2 squares first and runs on 32 points (module docs, "Passes").
 fn forward_reference(size: Av2TxSize, residual: &[i16]) -> Vec<i32> {
-    let (n, c) = (size.side(), size.coded_side());
+    let c = size.coded_side();
+    let (n, scale) = (c, size.side() / c);
+    let folded: Vec<i64> = (0..n * n)
+        .map(|i| {
+            let (x, y) = (i % n * scale, i / n * scale);
+            (0..scale * scale)
+                .map(|s| (y + s / scale) * size.side() + x + s % scale)
+                .map(|sample| i64::from(residual[sample]))
+                .sum()
+        })
+        .collect();
     let (first, second) = size.forward_shifts();
     let mut columns = vec![0i64; c * n];
     for k in 0..c {
         for x in 0..n {
-            let sum: i64 = (0..n)
-                .map(|y| matrix(n, k, y) * i64::from(residual[y * n + x]))
-                .sum();
+            let sum: i64 = (0..n).map(|y| matrix(n, k, y) * folded[y * n + x]).sum();
             columns[k * n + x] = round_shift(sum, first);
         }
     }

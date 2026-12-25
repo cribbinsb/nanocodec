@@ -1,16 +1,8 @@
-# AV1 slower (`--preset slower`; `slow` until 2026-11-21): the shared slower bundle (presets/slower.toml,
-# applied first: the second reference with the full decision) plus AV1's
-# levers. Re-picked 2026-11-19 (docs/handoff/presets.md "Slow presets"):
-# everything heavy on at once, then cut back by component cost. Alone on the
-# Default (fixed QP J, 23 clips / x86 callgrind P instructions): the winner
-# walk -1.5% / +16%, the pre-transform skip off -1.5% / +8%, the inter-frame
-# intra search widened -0.8% / +5%, key-frame trellis -0.9% / 0%, the biased
-# skip off -0.4% / +1%, four trellis survivors -0.3% / +20%. Left out: the
-# final stage (+2.4%, worse), chroma trellis (+2.5%), 8x8 inter blocks (the
-# planner set, +2.4%), the luma residual check on every vector (+0.9%), loop
-# restoration (+0.3% at +142%), the sub-sample refinement gates (no gain in
-# the bundle at +11%), the square winner walk and every transform-split
-# trial (-0.1 J each for +12..+29 points).
+# AV1 slower (`--preset slower`): veryslow with its partition search left to slow's context gate,
+# the rung between slow and veryslow on AV1's front (docs/handoff/presets.md "AV1 ladder,
+# 2026-12-24"; the rung that had this name until then is veryslow). Against slow
+# dJ -3.44 % [-4.06, -2.82] (44 dev-A clips, CBR ladder), and veryslow is 1.26 %
+# [0.99, 1.54] better at 1.21x its time (c8i and c8g).
 #
 # The winner walk: three quarter-sample moves along the row and column.
 decision.winner_walk_steps = 3
@@ -26,18 +18,19 @@ av1.skip_bias_pct = 100
 # Trellis on key frames too, with four survivors.
 # (quant.trellis_key: inherited since 2026-12-03, no pin.)
 quant.trellis_states = 4
-# The RD partition search (2026-11-21, docs/handoff/av1.md "RD partition
-# search"): each inter node decided by coding the leaf and the quad split one
-# level either side of the plan (node trials: logged symbols, CDF copies).
-# Fixed QP J (24 clips) -4.5% [-5.0, -4.0] against this Slow without it; with
-# 8x8 inter blocks on offer -5.4% for about twice the added instructions; no
-# deeper split -1.9%, no larger leaf -1.3%. CBR k 0: L1 -4.24%, L2 -3.77%.
+# The RD partition search where the neighbours' and co-located leaf sizes suggest it, as slow.
 planner.rd_split = 1
-
-# The zero-trial split selector (planner.split_selector, engine default 1) is still pinned off
-# here: fast loop 2026-12-02 (12 DEV clips, instructions; its adoption screen is pending)
-# dJ +0.08 %, instructions -2.64 %, score -0.13 [-0.49, +0.26].
-planner.split_selector = 0
+# Non-monotone: planner.rd_split_context is a setting of the search, whose own ladder is monotone:
+# off up to medium, gated at slow and slower, open at veryslow. The gate is all that separates
+# this rung from veryslow, which is dJ 1.26 % [0.99, 1.54] better (dev-A, CBR ladder) at 1.21x the
+# time on c8i and on c8g: at slow's slope (0.0864) the gate scores 0.4 better here. Up to medium
+# the search runs on one picture only, the first key's refinement
+# (`rate.first_key_refine_rd_split`), ungated as before.
+planner.rd_split_context = 1  # Measured: AV1 slower dev-A, gated against open dJ +1.22 %, Jetson cycles -16 %, 2026-12-24 (idea av1-ladder-2026-12-24)
+planner.split_selector = 1  # Measured: AV1 veryslow dev-A, on against off dJ -0.50 %, Jetson cycles -1.3 %, 2026-12-24 (idea av1-ladder-2026-12-24)
+# The last high-quality frame as a second reference on every frame, as veryslow takes it from
+# the slowest rung's bundle (presets/slowest.toml).
+refs.second = 2  # Measured: AV1 slow dev-A, on against off dJ -0.54 %, Jetson cycles +10 %; beside the winner walk -1.94 % against the walk alone -1.51 %, 2026-12-24 (idea av1-ladder-2026-12-24)
 
 # Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs,
 # docs/handoff/temporal-lambda.md). nceval.train (k 0, base f953cd97d): L3 (n 108)

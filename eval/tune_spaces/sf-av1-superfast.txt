@@ -17,4 +17,3 @@ decision.codec_fullpel_probe 0 1 int
 av1.near_count 1 3 int
 planner.inter_min_log2 4 5 int
 planner.intra_plan 1 2 int
-planner.depth_removal_th_32_16 25 100

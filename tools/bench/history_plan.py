@@ -39,7 +39,7 @@ from nceval import legacy_layers  # noqa: E402
 from nceval.encoders.nanocodec import preset_cli_args, preset_path  # noqa: E402
 
 #: Today's single-layer rung names, as the record's families use them.
-RUNGS = ("veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
+RUNGS = ("ultrafast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
 CBR_FROM, HOLD_FROM, INFO_FROM, LAYERS_FROM, STRICT_FLAG_FROM = (
     "2026-11-09", "2026-11-11", "2026-11-23", "2026-11-08", "2026-11-22")
 #: All-skip output for held frames (`hold.code_skip`, 96d1626d6). Before it, a held frame was

@@ -63,7 +63,8 @@ REFERENCES = (
     Reference("svtav1-m8", "SVT-AV1 M8", ((Codec.AV1, (MEDIUM,)), (Codec.AV2, (MEDIUM,)))),
     Reference("svtav1-m10", "SVT-AV1 M10"),
     Reference("svtav1-m12", "SVT-AV1 M12", ((Codec.AV2, ("faster",)),)),
-    Reference("svtav1-m13", "SVT-AV1 M13", ((Codec.AV1, ("veryfast",)), (Codec.HEVC, ("faster",)))),
+    Reference("svtav1-m13", "SVT-AV1 M13", ((Codec.AV1, ("veryfast",)), (Codec.HEVC, ("faster",)),
+                                             (Codec.AV2, ("veryfast",)))),
     Reference("libvpx-vp9-cpu7", "libvpx VP9 rt 7", ((Codec.VP9, (MEDIUM,)),)),
     Reference("libvpx-vp9-cpu9", "libvpx VP9 rt 9", ((Codec.VP9, ("fast", "faster", "veryfast")),)),
     Reference("libaom-av1-cpu8", "libaom rt 8", ((Codec.AV1, (MEDIUM,)),)),
@@ -124,11 +125,13 @@ def nearest_rung(rungs: list[str], rung: str) -> str | None:
 
 
 def bar(family: OwnFamily, presets: Path = PRESETS_DIR) -> str | None:
-    """The family's bar (BARS) as a family name."""
+    """The family's bar (BARS) as a family name: past the other codec's slowest rung
+    (AV2 veryslow against AV1), that slowest rung."""
     target = BARS[family.codec]
     if not isinstance(target, Codec):  # Codec is a str enum: test it first
         return target
-    rung = nearest_rung(own_rungs(target, presets), family.rung)
+    rungs = own_rungs(target, presets)
+    rung = nearest_rung(rungs, family.rung) or next(iter(rungs), None)
     return OwnFamily(target, rung).name if rung else None
 
 

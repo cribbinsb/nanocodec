@@ -1,7 +1,6 @@
 //! The 8x8 warp filter of warped motion (AV1 §7.11.3.5) as one kernel per
-//! [`crate::Dsp`]: a scalar reference and a SIMD version written once over
-//! [`I16x8Shuffles`] (SIMD128); AVX2 and NEON use dedicated byte
-//! kernels (`warp_avx2`, `warp_neon`).
+//! [`crate::Dsp`]: a scalar reference here and a byte kernel per tier
+//! (`warp_avx2`, `warp_neon`, `warp_simd128`).
 //!
 //! The kernel takes the block's source window (15 rows of 15 samples, the
 //! 8x8 block with the 8-tap filters' reach, edges already clamped by the
@@ -9,10 +8,7 @@
 //! by `round1`. As in dav1d 1.5.4 `warp_affine_8x8_c` (`src/mc_tmpl.c`,
 //! BSD-2-Clause, see `THIRD_PARTY.md`), the horizontal pass filters 15
 //! rows of 8 outputs into a 16-bit intermediate and the vertical pass 8
-//! rows from it; each output has its own filter phase. The SIMD version
-//! computes every output as one 8-tap dot product (`pmaddwd` and a
-//! horizontal sum of four), storing the horizontal pass transposed so the
-//! vertical pass is the same dot product along a column.
+//! rows from it; each output has its own filter phase.
 //!
 //! Every value stays exact: horizontal sums are at most `255 · Σ|taps|`
 //! (the taps sum to 128, with at most 47 of negative weight), so the
@@ -26,8 +22,6 @@ use nc_common::Sample;
 use super::warp::warp_taps_i16;
 use super::{INTER_ROUND0, round2};
 use crate::Isa;
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-use crate::simd::{I16x8Shuffles, I32Lanes};
 
 /// Side of the warped blocks.
 pub(crate) const WARP_BLOCK: usize = 8;
@@ -124,7 +118,7 @@ pub(crate) fn kernel(isa: Isa) -> WarpFn {
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => super::warp_neon::warp8x8,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        Isa::Simd128 => warp8x8_simd128,
+        Isa::Simd128 => super::warp_simd128::warp8x8,
         _ => warp8x8_scalar,
     }
 }
@@ -169,112 +163,6 @@ pub(crate) fn warp8x8_scalar_at<T: Sample>(
                 .sum();
             out[r * WARP_BLOCK + c] = round2(sum, round1);
         }
-    }
-}
-
-/// Four 8-tap dot products: `samples(q)` against the taps of `phase(q)`,
-/// each rounded by `bits`.
-///
-/// # Safety
-///
-/// `V`'s ISA must be available.
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[inline(always)]
-unsafe fn dot4<'a, V: I16x8Shuffles>(
-    samples: impl Fn(usize) -> &'a [i16],
-    phase: impl Fn(usize) -> i32,
-    filter: impl Fn(i32) -> &'static [i16; TAPS],
-    bits: u32,
-) -> [i32; 4] {
-    let products: [V::Wide; 4] =
-        core::array::from_fn(|q| V::load(samples(q)).madd(V::load(filter(phase(q)))));
-    let mut sums = [0; 4];
-    V::sum_lanes4(products).round_shift(bits).store(&mut sums);
-    sums
-}
-
-/// The SIMD kernel over 8-lane `V`.
-///
-/// # Safety
-///
-/// `V`'s ISA must be available.
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[inline(always)]
-unsafe fn warp8x8_lanes<V: I16x8Shuffles>(
-    (window, stride): (&[u8], usize),
-    phases: &WarpPhases,
-    round1: u32,
-    out: &mut WarpOut,
-    filter: impl Fn(i32) -> &'static [i16; TAPS] + Copy,
-) {
-    // The horizontal pass, stored by column: `columns[c][i]` is output
-    // column `c` of window row `i` (row 15 is padding).
-    let mut columns = [[0i16; WINDOW_STRIDE]; WARP_BLOCK];
-    let mut row = [0i16; WINDOW_STRIDE];
-    for i in 0..WINDOW_SIDE {
-        let source = &window[i * stride..][..WINDOW_STRIDE];
-        V::load_u8(&source[..8]).store(&mut row[..8]);
-        V::load_u8(&source[8..]).store(&mut row[8..]);
-        for half in [0, 4] {
-            // SAFETY: the caller's ISA contract.
-            let sums = unsafe {
-                dot4::<V>(
-                    |q| &row[half + q..],
-                    |q| phases.horizontal(i, half + q),
-                    filter,
-                    INTER_ROUND0,
-                )
-            };
-            for (q, &sum) in sums.iter().enumerate() {
-                // In 16 bits by the module docs' bound.
-                columns[half + q][i] = sum as i16;
-            }
-        }
-    }
-    for (c, column) in columns.iter().enumerate() {
-        for half in [0, 4] {
-            // SAFETY: the caller's ISA contract.
-            let sums = unsafe {
-                dot4::<V>(
-                    |q| &column[half + q..],
-                    |q| phases.vertical(half + q, c),
-                    filter,
-                    round1,
-                )
-            };
-            for (q, &sum) in sums.iter().enumerate() {
-                out[(half + q) * WARP_BLOCK + c] = sum;
-            }
-        }
-    }
-}
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-unsafe fn warp8x8_simd128(
-    window: (&[u8], usize),
-    phases: &WarpPhases,
-    round1: u32,
-    out: &mut WarpOut,
-) {
-    // SAFETY: SIMD128 is enabled for the whole module in this build.
-    unsafe {
-        warp8x8_lanes::<crate::simd::simd128::I16x8>(window, phases, round1, out, warp_taps_i16);
-    }
-}
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-pub(crate) unsafe fn warp8x8_av2_simd128(
-    window: (&[u8], usize),
-    phases: &WarpPhases,
-    round1: u32,
-    out: &mut WarpOut,
-) {
-    // SAFETY: SIMD128 is enabled for the module and AV2 supplies the
-    // same eight-bit source window and phase rounding.
-    unsafe {
-        warp8x8_lanes::<crate::simd::simd128::I16x8>(window, phases, round1, out, |phase| {
-            crate::av2_dec::warp::taps_i16_unchecked(phase)
-        });
     }
 }
 

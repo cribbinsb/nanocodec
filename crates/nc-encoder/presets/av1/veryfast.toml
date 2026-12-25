@@ -13,9 +13,7 @@
 # the key planned against its mini-GOP's mean step): see "Fixed layers" and
 # "Shaking cameras flat" at the end.
 #
-# AV1 Faster's settings, pinned so this preset does not move with it (its
-# probe threshold is left out: Veryfast's base frames probe at the engine's
-# threshold, as measured, and its other frames do not probe).
+# AV1 Faster's settings, pinned so this preset does not move with it.
 decision.subpel_move_bias = 1.1
 decision.subpel_move_bias_nonzero = 1.1
 decision.subpel_fractional_bias = 1.1
@@ -29,6 +27,9 @@ av1.transform_rd_skip_chroma = 1
 av1.transform_rd_uv_max_noise_sigma = 0.5
 decision.subpel_walk = 2
 decision.subpel_walk_max_noise_sigma = 0.5
+# The base frames' integer-neighbour probe (the others have none) runs only where the search
+# vector's residual is worth it, as at faster.
+decision.codec_fullpel_probe_min_lambdas = 0.0094  # Measured: AV1 veryfast dev-A, 0.0094 against 0 dJ +0.02 %, instructions -0.37 %; dev-B +0.01 %, -0.46 %, 2026-12-24 (idea av1-veryfast-probe-gate)
 av1.cdef_local_strong_model_scale = 3
 # Deblocking on key and base frames only (off on the rest, as before on every
 # frame), as AV1 Faster. Fixed QP (24 clips) J -2.5% [-3.4, -1.8] (everywhere
@@ -42,7 +43,6 @@ av1.cdef_local_strong_model_scale = 3
 # about a fifth of the gain there.
 # (av1.loop_filter: inherited since 2026-12-03, no pin.)
 nonbase.av1.loop_filter = 0
-planner.depth_removal_min_quantizer = 0
 quant.trellis = 0
 av1.keyframe_directional = 0
 av1.keyframe_angle_deltas = 0
@@ -86,8 +86,6 @@ layers.count = 3
 av1.inter_rounding_q7 = 32
 light.av1.skip_bias_energy = 0.25
 decision.seed_refine_ratio = 0
-planner.depth_removal_th_32_16 = 25
-planner.depth_removal_th_16_8 = 50
 decision.exact_rank_margin = 1.1
 av1.keyframe_cfl = 0
 #
@@ -99,16 +97,8 @@ av1.keyframe_cfl = 0
 # Chroma skipped below 7/8 of the luma SAD threshold (Faster: the codec's 5):
 # -1.7% / -2.2% / +2.2% / +0.2, +0.2.
 light.av1.chroma_skip_sad_num = 7
-# Inter blocks of 32x32 and up only: -8.7% / -4.1% / +2.7% / +1.6, +1.8.
-light.planner.inter_min_log2 = 5
-# Depth removal twice as eager as Faster's: -1.9% / -1.1% / +0.9% / +0.5,
-# +0.4.
-planner.depth_removal_qp_scale = 8
 # One NEARMV candidate: -0.8% / -1.6% / (not screened alone) / +0.2, +0.3.
 light.av1.near_count = 1
-# Key frames planned by source variance (not the RD key planner): -5.4% /
-# -4.4% / +1.8% / +3.1, +2.9.
-planner.intra_plan = 1
 #
 # Layers stay adaptive (`layers.adaptive`): the rate controller's learned
 # structure choice decides each mini-GOP (the camera-jitter gate that kept
@@ -116,10 +106,10 @@ planner.intra_plan = 1
 # 2026-12-09).
 #
 # Effort by frame role, "base-only" (2026-11-17, docs/analysis/zen5-fixed-qp-goal.md
-# "Veryfast and Faster base-only re-mix"): keys and base frames (T0) code
-# with Faster's values of the four Veryfast per-block levers and Fast's
-# pre-transform skip and skip bias (below); the other frames keep the
-# Veryfast values, the `light.*` lines above. The base frames are what the
+# "Veryfast and Faster base-only re-mix"): since then keys and base frames (T0)
+# take the engine's values of the four per-block levers whose Veryfast values are
+# the `light.*` lines above, for the other frames only. The 32x32 floor of
+# 2026-12-24 is on every frame. The base frames are what the
 # frames between them predict from. Against Veryfast (build e329c8b59):
 # fixed-QP lens Weighted / J against x264 medium +7.7 / -6.2 -> +3.3 / -10.4;
 # c8a.large fixed-QP chart timing 1087.3 -> 1044.3 and 1082.4 -> 1037.2 fps
@@ -130,9 +120,15 @@ planner.intra_plan = 1
 # the base frames as well: +2.4 / -10.6 at 1022 fps, CBR L3 -0.46 %
 # [-1.11, +0.15] (dCPU +7.4 %); with Fast's depth removal and full forward
 # transform too: +1.2 / -10.9 at 949 fps, slower than M13.
+#
+# Inter blocks of 16x16 where they save the search SAD their bits cost, at every quantizer
+# (docs/handoff/presets.md "AV1 veryfast by price"). For the few hours before, a floor of 32x32,
+# taken because the SAD ratios then in use rarely allowed a 16x16 block.
 planner.inter_min_log2 = 4
-# The Default's motion-gain gate on its 8x8 floor (salvage-review-2026-11-29) is off here: this
-# rung keeps the plain 16x16 floor (unscreened).
+planner.depth_removal_leaf_bits = 20  # Measured: AV1 veryfast, the price against a 32x32 floor: dev-A dJ -4.68 %, instructions +5.0 %; dev-B -5.51 %, +5.6 %, 2026-12-25 (idea av1-veryfast-leaf-price)
+light.planner.depth_removal_leaf_bits = 20  # Measured: as planner.depth_removal_leaf_bits, on every frame (idea av1-veryfast-leaf-price)
+planner.depth_removal_min_quantizer = 0
+light.planner.depth_removal_min_quantizer = 0
 planner.fine_floor_bias = 0
 planner.fine_floor_motion_gain = 0
 planner.fine_floor_camera = 0
@@ -187,14 +183,16 @@ adapt.depth = 1
 # -0.07 %, score -0.88 [-1.70, -0.19] / -0.88 [-1.71, -0.17], IMPROVES THE FRONT.
 gate.partial_transform_min_quantizer = 0.5
 
-# The engine's uniform first key (docs/handoff/key-frame-size.md) does not pay at veryfast: its
-# stage-1 end-rung check (2026-11-30, 15 clips, c8i / c8g, the landed build against the one
-# before) scored +2.71 / +2.61 (dJ -0.70 %, dCPU +5.95 / +5.79 %), over the +0.3 key-size
-# allowance. This rung keeps its earlier first key: no frame cap and no refinement.
-rate.key_cap_frames_first = 0
-rate.first_key_keep_loan = 0
-rate.first_key_error_damp = 0
-rate.first_key_refine_qp = 0
+# The motion search's coarse stage is skipped below twice the engine's scene change per sample
+# (2026-12-24): dJ +0.46 % [-0.06, +0.99] for -6.9 % Jetson cycles (30 dev-A clips, CBR ladder).
+analysis.skip_hme_sad_per_pixel = 3  # Measured: AV1 veryfast dev-A, 3 against 1.5 dJ +0.46 %, Jetson cycles -6.9 %, 2026-12-24 (idea av1-ladder-2026-12-24)
+# The key planner is the engine's since 2026-12-24 (no pin), and so is the first key's setup, stated
+# because the other codecs' veryfast turn it off: on this rung the planner is dJ -1.85 % [-2.24, -1.45] for +3.4 % Jetson cycles and the first key
+# -2.51 % [-3.32, -1.71] for +6.8 % (46 dev-A clips), paid for by the two cuts above.
+rate.key_cap_frames_first = 12  # Measured: AV1 veryfast dev-A, the four first-key settings on against off dJ -2.51 %, Jetson cycles +6.8 %, 2026-12-24 (idea av1-ladder-2026-12-24)
+rate.first_key_keep_loan = 1  # Measured: AV1 veryfast dev-A, the four first-key settings on against off dJ -2.51 %, Jetson cycles +6.8 %, 2026-12-24 (idea av1-ladder-2026-12-24)
+rate.first_key_error_damp = 0.7  # Measured: AV1 veryfast dev-A, the four first-key settings on against off dJ -2.51 %, Jetson cycles +6.8 %, 2026-12-24 (idea av1-ladder-2026-12-24)
+rate.first_key_refine_qp = 9  # Measured: AV1 veryfast dev-A, the four first-key settings on against off dJ -2.51 %, Jetson cycles +6.8 %, 2026-12-24 (idea av1-ladder-2026-12-24)
 
 # Switchable interpolation filters are on from medium to the slow end (AV1 DEFAULT_PARAMS,
 # screens 2026-12-01: faster DOES NOT IMPROVE, score +0.45 / +0.62); this rung codes regular only.
@@ -222,7 +220,6 @@ effort.light_nonbase_only = 1
 light.decision.refine_cheap_vector = 0
 light.decision.seed_refine_ratio = 0
 light.decision.codec_fullpel_probe = 0
-light.planner.depth_removal_min_quantizer = 0
 
 # Cheap non-base frames, one rule for every codec (uniform settings, owner order 2026-12-09):
 # half-sample vectors, the narrow search window and no intra trial below the variance gate,

@@ -9,8 +9,8 @@ use super::{Encoder, FrameInputs, FramePictures};
 use crate::aq::{BlockAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, ReferenceChoice};
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock, LeafShare, Survival};
-use crate::cu_pricing;
-use crate::decision::{PricingHint, leaf_area, leaf_extent};
+use crate::cu_pricing::{self, KeptCoding};
+use crate::decision::{PricingHint, codes_alone, is_square_leaf, leaf_area, leaf_extent};
 use crate::in_frame_rate::InFrameRate;
 use crate::mv::Mv;
 use crate::partition::{Block, should_split};
@@ -290,6 +290,9 @@ impl<B: CodecBackend> Encoder<B> {
                 (mode, chosen, intra_fallback, Some(picture), pricing)
             }
         };
+        if !is_square_leaf::<B>(&node) && self.stops_at_part(&node) {
+            return;
+        }
         self.note_leaf_offset(&node, qp_offset);
         self.reuse_planned_luma_stats(&node, planned, mode, chosen);
         let decision = BlockDecision {
@@ -298,7 +301,7 @@ impl<B: CodecBackend> Encoder<B> {
             qp_offset,
             intra_fallback,
         };
-        let decision = self.encode_leaf(
+        let (decision, coding) = self.encode_leaf(
             &node,
             decision,
             (pricing, region == RefreshRegion::Dirty),
@@ -306,7 +309,7 @@ impl<B: CodecBackend> Encoder<B> {
             recon,
         );
         let share = self.carried_share(&node, inter, planned);
-        self.record_coded_leaf(node, decision, (inter.is_some(), share));
+        self.record_coded_leaf(node, (decision, coding), (inter.is_some(), share));
         let coded = (&decision, qp_offset, positions);
         self.label_coded_leaf(&node, coded, inter, static_trial, (source, recon));
         self.note_reused_leaf(&node, &decision, qp_offset, (inter.is_some(), share));
@@ -512,7 +515,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// Code leaf `node` as `decision` (compound, whole-CU priced where
     /// `pricing` allows and the leaf is outside intra refresh's constrained
     /// region, or plain);
-    /// returns what was coded. The pictures are the source, the decision's
+    /// returns what was coded, and how. The pictures are the source, the decision's
     /// reference (`None` only for a key frame's leaf), the primary and the
     /// secondary.
     pub(super) fn encode_leaf(
@@ -527,7 +530,7 @@ impl<B: CodecBackend> Encoder<B> {
             Option<&Picture>,
         ),
         recon: &mut Picture,
-    ) -> BlockDecision {
+    ) -> (BlockDecision, KeptCoding) {
         if let ReferenceChoice::Compound { .. } = decision.reference {
             self.backend.encode_compound_block(
                 node,
@@ -537,12 +540,12 @@ impl<B: CodecBackend> Encoder<B> {
                 secondary.expect("only frames with a secondary reference choose compound"),
                 recon,
             );
-            decision
+            (decision, KeptCoding::Plain)
         } else if let ReferenceChoice::PrimaryPair { .. } = decision.reference {
             self.backend
                 .encode_compound_block(node, &decision, source, reference, reference, recon);
-            decision
-        } else if unconstrained && pricing != PricingHint::NONE {
+            (decision, KeptCoding::Plain)
+        } else if unconstrained && pricing != PricingHint::NONE && codes_alone::<B>(node) {
             cu_pricing::code_leaf(
                 &mut self.backend,
                 node,
@@ -559,7 +562,7 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             self.backend
                 .encode_block(node, &decision, source, selected_ref, recon);
-            decision
+            (decision, KeptCoding::Plain)
         }
     }
 

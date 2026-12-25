@@ -25,7 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 #: The speed ladder, fastest first (nc_encoder::presets::Speed::LADDER).
-LADDER = ("veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
+LADDER = ("ultrafast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
 
 
 @dataclass(frozen=True)

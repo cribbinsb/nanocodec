@@ -1,20 +1,17 @@
 [
  {
   "decision.codec_subpel_seed_lambdas": 0.016145063744705736,
-  "planner.depth_removal_qp_scale": 0.8248990956959201,
   "analysis.skip_hme_sad_per_pixel": 1.0672979626738177,
   "av2.interp_switchable": 3,
   "av2.intra_rd_candidates": 3
  },
  {
-  "planner.depth_removal_qp_scale": 1.4773894590841445,
   "av2.inter_split_min_nonzero": 2,
   "av2.interp_switchable": 3
  },
  {
   "decision.codec_subpel_seed_lambdas": 0.04797446140148396,
   "decision.intra_gate_variance": 77.05473354589029,
-  "planner.depth_removal_qp_scale": 1.3672638579487764,
   "av2.inter_split_min_nonzero": 3,
   "av2.interp_switchable": 2
  },

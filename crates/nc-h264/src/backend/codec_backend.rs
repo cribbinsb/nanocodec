@@ -63,6 +63,7 @@ impl CodecBackend for H264Backend {
     );
     /// The macroblock records (`mbs`) answer `coded_zero_copy`.
     const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Provided;
+    const SHAPE_RESIDUAL: nc_encoder::ShapeResidual = nc_encoder::ShapeResidual::PerLeaf;
     const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "16x8 and 8x16 macroblock partitions are coded through sub_block_motion, not as engine leaves (H.264 §7.4.5 mb_type)",
     );

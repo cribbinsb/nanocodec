@@ -42,24 +42,24 @@ struct InterTree {
 
 impl HevcBackend {
     /// Code the transform tree of inter `block` from its prediction: the
-    /// luma tree first, then chroma along its leaves.
+    /// luma tree first, then chroma along its leaves, into `tus` (empty).
     pub(super) fn code_inter_tree(
         &self,
         block: &Block,
         source: &Source<'_>,
         recon: &mut Picture,
-    ) -> TransformUnits {
+        tus: &mut TransformUnits,
+    ) {
         let min_log2 = min_transform_log2(
             block.log2_size(),
             self.info.inter_transform_depth,
             self.info.max_transform_log2,
         );
-        let mut tus = TransformUnits::default();
         let tree = InterTree {
             cu: *block,
             min_log2,
         };
-        self.code_luma_node(&tree, *block, false, source, recon, &mut tus);
+        self.code_luma_node(&tree, *block, false, source, recon, tus);
         for tu in tus.as_mut_slice() {
             let area = (tu.x, tu.y, tu.log2);
             let mut final_plane = |plane| {
@@ -75,7 +75,6 @@ impl HevcBackend {
             tu.cb = final_plane(PlaneIndex::U);
             tu.cr = final_plane(PlaneIndex::V);
         }
-        tus
     }
 
     /// Code the luma of `node` of the tree into `tus` (chroma left

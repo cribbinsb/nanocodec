@@ -87,6 +87,7 @@ impl CodecBackend for Vp9Backend {
     const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "not implemented: the coded-copy lookup (work/fastpath-5); the early skip test decides",
     );
+    const SHAPE_RESIDUAL: nc_encoder::ShapeResidual = nc_encoder::ShapeResidual::PerLeaf;
     const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "not implemented: PARTITION_HORZ and PARTITION_VERT leaves (VP9 §6.4.3); codec-hook-inventory-2026-12-04.md tool families",
     );

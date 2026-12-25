@@ -526,10 +526,18 @@ pub(crate) fn warp_filter_index(phase: i32) -> usize {
 
 /// [`warp_filter_index`] is `(phase + PHASE_ROUND) >> PHASE_SHIFT` (for
 /// kernels that compute it in vector lanes).
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) const PHASE_SHIFT: u32 = DIFF_BITS;
 /// See [`PHASE_SHIFT`]: the rounding and the offset of phase 0.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) const PHASE_ROUND: i32 = (1 << (DIFF_BITS - 1)) + (PHASE_OFFSET << DIFF_BITS);
 
 /// Resolve the 8×8 warp phases and reference window before filtering.
@@ -725,6 +733,25 @@ fn store_warp_row<D: Copy>(line: &mut [D], values: &[i32], convert: impl Fn(i32)
     }
 }
 
+/// [`store_warp_row`] of 8-bit samples. That loop's clip vectorises for
+/// AVX2 only: on aarch64 and in V8 it stayed scalar, a third of the warp's
+/// instructions (2026-12-24), so those tiers pack whole rows themselves.
+#[inline]
+pub(crate) fn store_byte_row(line: &mut [u8], values: &[i32]) {
+    #[cfg(any(
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    if let (Some(line), Ok(values)) = (line.first_chunk_mut(), values.try_into()) {
+        #[cfg(target_arch = "aarch64")]
+        super::warp_neon::store_row(line, values);
+        #[cfg(target_arch = "wasm32")]
+        super::warp_simd128::store_row(line, values);
+        return;
+    }
+    store_warp_row(line, values, |v| BitDepth::EIGHT.clip_to(v));
+}
+
 /// Warped prediction (AV1 §7.11.3.5) of the `w`x`h` block at plane sample
 /// `(x, y)` of a plane subsampled by `sub` = (`sub_x`, `sub_y`), from the
 /// whole `reference` plane (its samples clamped at the edges), at final
@@ -750,7 +777,7 @@ pub fn av1_warp(
     let kernel = |window: (&[u8], usize), phases: &WarpPhases, round1, out: &mut WarpOut| {
         dsp.av1_warp8x8(window, phases, round1, out);
     };
-    warp_final(
+    warp_to(
         &kernel,
         reference,
         (model, shear),
@@ -758,7 +785,8 @@ pub fn av1_warp(
         (w, h),
         sub,
         dst,
-        BitDepth::EIGHT,
+        inter_round1_final(BitDepth::EIGHT),
+        store_byte_row,
     );
 }
 
@@ -799,12 +827,39 @@ pub fn av1_warp_at<T: Sample>(
 pub(crate) fn warp_final<T: Sample>(
     kernel: &impl Fn((&[T], usize), &WarpPhases, u32, &mut WarpOut),
     reference: &PlaneView<'_, T>,
+    model: (&[i32; 6], Av1Shear),
+    position: (usize, usize),
+    size: (usize, usize),
+    sub: (bool, bool),
+    dst: &mut PlaneViewMut<'_, T>,
+    depth: BitDepth,
+) {
+    warp_to(
+        kernel,
+        reference,
+        model,
+        position,
+        size,
+        sub,
+        dst,
+        inter_round1_final(depth),
+        |line, values| store_warp_row(line, values, |v| depth.clip_to(v)),
+    );
+}
+
+/// [`warp_final`] with the second rounding `round1`, `store` clipping a row
+/// of a block's outputs into the start of a line.
+#[allow(clippy::too_many_arguments, reason = "the warp process's inputs")]
+fn warp_to<T: Sample>(
+    kernel: &impl Fn((&[T], usize), &WarpPhases, u32, &mut WarpOut),
+    reference: &PlaneView<'_, T>,
     (model, shear): (&[i32; 6], Av1Shear),
     position: (usize, usize),
     (w, h): (usize, usize),
     sub: (bool, bool),
     dst: &mut PlaneViewMut<'_, T>,
-    depth: BitDepth,
+    round1: u32,
+    store: impl Fn(&mut [T], &[i32]),
 ) {
     assert!(
         dst.width() >= w && dst.height() >= h,
@@ -818,10 +873,8 @@ pub(crate) fn warp_final<T: Sample>(
         position,
         (w, h),
         sub,
-        inter_round1_final(depth),
-        |r, c, values| {
-            store_warp_row(&mut dst.row_mut(r)[c..], values, |v| depth.clip_to(v));
-        },
+        round1,
+        |r, c, values| store(&mut dst.row_mut(r)[c..], values),
     );
 }
 

@@ -219,8 +219,8 @@ LAMBDA = Target(
 PLANNER_ANALYSIS_READERS = (
     "planner.high_8x8_cost_variance: partition_plan.rs:1158-1160 (analysis cost_variance_8x8 "
     "caps the superblock size)",
-    "planner.depth_removal_min_quantizer / _qp_scale / _th_16_8 / _th_32_16: "
-    "partition_plan.rs:1171-1180 and 1248-1305 (analysis me_dist at 8/16/32/64 removes depths; "
+    "planner.depth_removal_min_quantizer / _leaf_bits: "
+    "partition_plan.rs:1274-1281 and 1300-1365 (analysis me_dist at 8/16/32/64 removes depths; "
     "AV1 DEF depth_removal_min_quantizer 0.8)",
     "planner.inter_floor_motion_gate / inter_floor_sad_ratio: partition_plan.rs:701-729 "
     "(aggregated field whole vs split SAD opens the inter floor)",
@@ -243,8 +243,7 @@ PLANNER = Target(
                 "planner.bias_q_slope", "planner.bias_min", "planner.bias_max",
                 "planner.dc_bits", "planner.leaf_bits", "planner.distortion_cap_per_lambda",
                 "planner.intra_bias", "planner.rect_bias", "planner.high_8x8_cost_variance",
-                "planner.depth_removal_qp_scale", "planner.depth_removal_th_16_8",
-                "planner.depth_removal_th_32_16", "planner.split_selector_scale"),
+                "planner.depth_removal_leaf_bits", "planner.split_selector_scale"),
     datasets=("node-records",),
     ground_truth="the coded cost of leaf against split for the same node",
     objective="J-weighted log-loss of the planner's leaf/split call against the coded winner, "

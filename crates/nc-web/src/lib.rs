@@ -166,7 +166,8 @@ impl BrowserEncoder {
     /// Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
     /// `preset_name` is a rung of the speed ladder: "medium" (the codec's
     /// Default), "slow", "fast", "faster" (every codec), "slower" (every codec
-    /// but H.264), "veryslow" (HEVC and VVC) or "veryfast" (H.264, AV1 and VP9) ([`nc_encoder::speeds`]
+    /// but H.264), "veryslow" (HEVC, VVC, AV1 and AV2), "veryfast" (H.264, AV1, VP9 and AV2)
+    /// or "ultrafast" (AV1) ([`nc_encoder::speeds`]
     /// lists a codec's rungs); `spatial_layers` (optional, default 1) picks the
     /// rung's file for two or three spatial layers (AV1 and VP9, at "medium"
     /// and "fast");
@@ -1414,17 +1415,15 @@ mod preset_tests {
     }
 
     #[test]
-    fn av1_fast_uses_adaptive_chroma_and_residual_rejection() {
+    fn av1_fast_rejects_residuals_on_non_base_frames_and_medium_sets_no_tool() {
         let fast = nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap();
         let fast = on_non_base_frames(&fast);
-        for (name, expected) in [("av1.transform_rd_skip", 2.0), ("av1.pre_tx_skip", 1.0)] {
-            let spec = Av1Backend::PARAM_SPECS
-                .iter()
-                .flat_map(|specs| specs.iter())
-                .find(|s| s.name == name)
-                .unwrap();
-            assert_eq!(fast.value(spec), expected);
-        }
+        let skip = Av1Backend::PARAM_SPECS
+            .iter()
+            .flat_map(|specs| specs.iter())
+            .find(|spec| spec.name == "av1.pre_tx_skip")
+            .unwrap();
+        assert_eq!(fast.value(skip), 1.0);
         // Medium is the codec's Default: its preset sets only the rung's front slope
         // and the learned structure choice's codec and speed inputs.
         let medium = encoder_params(Codec::Av1, "medium", 1, "", false, false, None, None).unwrap();

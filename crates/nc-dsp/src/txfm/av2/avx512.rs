@@ -13,16 +13,12 @@ use nc_common::PlaneViewMut;
 
 use super::typed::Av2TxType;
 use super::typed_lanes::{self, Av2TypedFns};
-use super::{Av2TxfmFns, paired, size_of_side};
+use super::{Av2TxSize, Av2TxfmFns, generic as g, paired, size_of_side};
 use crate::simd::avx512::I32x16;
 
 /// Overrides the forward transforms of 16 points and more.
 pub(crate) fn install(table: &mut Av2TxfmFns) {
-    table.forward[2..].copy_from_slice(&[
-        forward::<16, 16>,
-        forward_vnni::<32, 32>,
-        forward_vnni::<64, 32>,
-    ]);
+    table.forward[2..].copy_from_slice(&[forward::<16>, forward_vnni::<32>, forward64_vnni]);
 }
 
 pub(crate) fn install_typed(table: &mut Av2TypedFns) {
@@ -52,28 +48,42 @@ unsafe fn typed_inverse<const N: usize>(
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn forward<const N: usize, const C: usize>(
-    residual: &[i16],
-    stride: usize,
-    out: &mut [i32],
-) {
+unsafe fn forward<const N: usize>(residual: &[i16], stride: usize, out: &mut [i32]) {
     let shifts = const { size_of_side(N) }.forward_shifts();
     // SAFETY: AVX-512F/BW/VL are enabled for this function; 16 lanes <= C.
-    unsafe { paired::forward::<I32x16, N, C>(residual, stride, shifts, out) }
+    unsafe { paired::forward::<I32x16, N, N>(residual, stride, shifts, out) }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
-unsafe fn forward_vnni<const N: usize, const C: usize>(
+unsafe fn forward_vnni<const N: usize>(residual: &[i16], stride: usize, out: &mut [i32]) {
+    let shifts = const { size_of_side(N) }.forward_shifts();
+    // SAFETY: AVX-512F/BW/VL/VNNI are enabled for this function.
+    unsafe { forward_dots::<N>(residual, stride, shifts, out) }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn forward64_vnni(residual: &[i16], stride: usize, out: &mut [i32]) {
+    let folded = g::fold_residual64(residual, stride);
+    // SAFETY: AVX-512F/BW/VL/VNNI are enabled for this function.
+    unsafe { forward_dots::<32>(&folded, 32, Av2TxSize::Tx64.forward_shifts(), out) }
+}
+
+/// The paired forward of side `N` with VNNI word dots.
+///
+/// # Safety
+/// As [`paired::forward_with_dots`]; AVX-512 VNNI must be available.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+unsafe fn forward_dots<const N: usize>(
     residual: &[i16],
     stride: usize,
+    shifts: (u32, u32),
     out: &mut [i32],
 ) {
-    let shifts = const { size_of_side(N) }.forward_shifts();
     // SAFETY: the caller checked the full typed block. A highest odd
-    // level has at most 32 signed word terms with |weight| <= 90, so
+    // level has at most 16 signed word terms with |weight| <= 90, so
     // the independent dword chains cannot reach saturation.
     unsafe {
-        paired::forward_with_dots::<I32x16, N, C, true>(
+        paired::forward_with_dots::<I32x16, N, N, true>(
             residual,
             stride,
             shifts,

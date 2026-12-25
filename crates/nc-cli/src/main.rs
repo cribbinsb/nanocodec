@@ -19,7 +19,7 @@
 //! picture's per-plane squared error against the reference (`sse_log.rs`).
 //! `--intra-period N` codes a key frame every N frames and inter frames in
 //! between; the default is a key frame every 10 seconds of video.
-//! Heuristic parameters: `--preset` (the speed ladder `veryfast`, `faster`,
+//! Heuristic parameters: `--preset` (the speed ladder `ultrafast`, `veryfast`, `faster`,
 //! `fast`, `medium` = the codec's Default and the default; names relative to
 //! our own Default, not x264's speeds), then `--params FILE`, then each
 //! `--param name=value`, later settings winning (see `params.rs`).

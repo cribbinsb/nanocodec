@@ -37,7 +37,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 #: The speed ladder, fastest first (nc_encoder::presets::Speed::LADDER).
-LADDER = ("veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
+LADDER = ("ultrafast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
 CODECS = ("h264", "hevc", "av1", "vp9", "av2", "vvc")
 PRESETS = "crates/nc-encoder/presets"
 SLOWEST_BUNDLE = f"{PRESETS}/slowest.toml"

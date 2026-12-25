@@ -41,15 +41,10 @@ param_group! {
         /// 16x16 and 8x8 children it would drop. Adoption screens (k 0.1,
         /// pool draw 2026-11-15, L3 600 f): HEVC -1.01% (with merge 4),
         /// AV2 -3.12% (with parity hiding), AV1 -0.66% [-1.13, -0.24], VVC
-        /// +0.01% [-0.02, +0.05] (equal), VP9 -0.06% [-0.20, +0.08] (BETTER). AV1 tripped the periodic-key
-        /// pulse guard by 0.01 dB (+0.26 > +0.25), adopted on judgement. The Fast presets
-        /// pin the old 25 / 50.
-        depth_removal_th_32_16: 0.0, [0.0, 200.0],
-            "depth removal 32→16 improvement threshold (‰): higher removes small blocks more",
-        depth_removal_th_16_8: 0.0, [0.0, 400.0],
-            "depth removal 16→8 improvement threshold (‰): higher removes small blocks more",
-        depth_removal_qp_scale: 2.0, [0.0, 8.0],
-            "depth removal threshold multiplier: higher removes small blocks more",
+        /// +0.01% [-0.02, +0.05] (equal), VP9 -0.06% [-0.20, +0.08] (BETTER).
+        /// The fast rungs remove at 20 bits a leaf.
+        depth_removal_leaf_bits: 0.0, [0.0, 1000.0],
+            "depth removal: sizes below 32x32 are removed where they save less motion-search SAD than this many bits per extra leaf cost (0 off): higher removes small blocks more",
         depth_removal_min_quantizer: 0.0, [0.0, 1.0],
             "relative quantizer (0 finest, 1 coarsest) below which depth removal is skipped: higher keeps small blocks on offer at fine quantizers, at more planning work",
         /// 4 (16x16) is SVT M10+ (`partition_plan.rs`); 3 re-allows 8x8
@@ -234,6 +229,17 @@ param_group! {
             "with the RD partition search on, the post-trial stop's term per unit of the stop network's last hidden activation 7 (in [0, 1]): a positive score skips the planned node's other candidates (all net terms 0: the network is off)",
         rd_split_tt_margin: 0.05, [0.0, 1.0],
             "with the RD partition search on, a ternary shape is tried only where the binary shape of its direction cost at most this fraction more than the best so far (1: always): lower is faster",
+        /// The shape gate of inter nodes (`rd_split/shape_gate.rs`), one value for
+        /// every codec, measured on HEVC (docs/handoff/hevc.md "Rectangular inter
+        /// partitions"), the one codec whose presets try shapes on inter frames.
+        shape_gain: 16.0, [0.0, 256.0],
+            "with the RD partition search on, a rectangular shape of an inter node is tried only where its estimated gain reaches this: the SAD a vector for each half saves, in units of the square root of λ, plus `planner.shape_cost_weight` of the coded leaf's cost in λ per 8x8 (0: always): higher is faster",
+        shape_max_log2: 4.0, [3.0, 7.0],
+            "with the RD partition search on, the largest inter node (log2) whose rectangular shapes are tried: lower is faster, and larger nodes keep the square and the split",
+        shape_cost_weight: 0.25, [0.0, 4.0],
+            "the weight of the coded leaf's cost in `planner.shape_gain`'s estimate: higher tries more shapes where the leaf predicts badly although the search found one motion",
+        shape_rank_ratio: 0.98, [0.0, 2.0],
+            "with the RD partition search on, a rectangular shape of an inter node is coded only while its leaves' mode-decision costs sum to less than this share of the leaf's (0: always): lower is faster",
         rd_split_tail_satd: 0.0, [0.0, 1.0],
             "with the RD partition search on, fraction of an approximate luma SATD tail cost counted when pruning a split or shape near its bound (0: exact search without this estimate)",
         /// The RD partition search on key frames (`rd_split.rs` "Key

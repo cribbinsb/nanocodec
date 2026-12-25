@@ -374,7 +374,7 @@ layers, long-term references, intra-leaf costs).
 | Codec | Profile and tools (encoder) | Decoder (suites passed and every gap: [FAQ](FAQ.md#conformance)) |
 |---|---|---|
 | H.264 (`nc-h264`) | High, CABAC; 16x16 to 8x8 inter partitions, intra 4x4/16x16, 8x8 transform; quarter-sample MC; trellis; deblocking | Baseline to High 4:4:4 Predictive, 8 to 14 bits, progressive and interlaced |
-| HEVC (`nc-hevc`) | Main; CTU 64, 2Nx2N CUs 8–64 (NxN intra at 8x8), angular intra, merge/AMVP/TMVP, transform trees to 4x4 with DST; deblocking + SAO edge offset | Main / Main 10 / Main Still Picture and the range extensions |
+| HEVC (`nc-hevc`) | Main; CTU 64, 2Nx2N CUs 8–64 (NxN intra at 8x8; 2NxN and Nx2N inter at 16x16 from slower), angular intra, merge/AMVP/TMVP, transform trees to 4x4 with DST; deblocking + SAO edge offset | Main / Main 10 / Main Still Picture and the range extensions |
 | AV1 (`nc-av1`) | Main 8-bit 4:2:0; SB64 with square and rectangular partitions; directional intra with angle deltas, filter intra, CfL; single-reference inter plus LTR slot; adaptive CDFs; trellis on P frames; deblocking + CDEF | Main, High and Professional; not large-scale tile decoding |
 | VP9 (`nc-vp9`) | Profile 0; 64x64 to 8x8 partitions, DC intra, single-reference inter, transforms to 32x32, deblocking | profiles 0 to 3 |
 | AV2 (`nc-av2`) | 8-bit 4:2:0 I/P; intra modes except CfL, skip, quarter-pel motion | AVM v1.0.0 draft: 8 and 10 bits, 4:2:0 and 4:0:0; not yet 4:2:2, 4:4:4, extended layers |
@@ -469,7 +469,7 @@ node (SIMD128), since CI here only cross-checks aarch64.
   (`nc-encoder/src/params.rs` for the engine, the backend crates for theirs)
   and read once per encoder. `nanocodec params` lists them; `--preset`,
   `--params FILE` and `--param name=value` set them.
-- Every codec shares one preset ladder (`--preset veryfast | faster | fast |
+- Every codec shares one preset ladder (`--preset ultrafast | veryfast | faster | fast |
   medium`, files `presets/<codec>/<name>.toml`; README "Presets"). **Default**
   (`medium`, built in) is the quality point and **Fast** (`fast`) the speed
   point, which carries the CPU bar; Default must cost at least 1.5× Fast's CPU

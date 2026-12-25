@@ -118,6 +118,44 @@ lands off (streams identical, conformance checked with it on) as the base for th
    PC when it is quiet), no paid screen without the owner's go.
 2. Score VMAF and MS-SSIM too (the proxy is PSNR only).
 
+## Second try: the vector searched under the warp (2026-12-24), not landed
+
+**Result: still off on every rung.** The missing vector refinement was built on branch `b-warp`, which
+is kept and is not on main. It gains on average, but on the clips its settings were not chosen on the
+gain is not clear, the typical clip loses, and warped streams cost more to decode, mostly in browsers,
+where our streams are played.
+
+What was tried: after mode decision the vector is moved to where the warped prediction fits best, by
+least-squares sums over the prediction's gradients (at most two warps a block) instead of libaom's
+exhaustive steps; trials are spent by what recent ones earned; and a coded warp must gain a margin, for
+the decoder's work.
+
+16 clips drawn by seed per set (15 of dev-B's have enough rungs), 150 frames, the benchmark's CBR ladder,
+J (PSNR-YUV, VMAF v1, MS-SSIM in thirds), callgrind instructions (AVX2), score = dJ + k x dCPU
+(negative is better), mean and 95 % range over clips. Settings were chosen at slow on dev-A.
+"Slower" is the slowest rung before the ladder of 2026-12-24, now veryslow (and since changed); today's
+slower was not measured.
+
+| rung | set | dJ % | instructions % | score | median score | clips that lose |
+|---|---|---|---|---|---|---|
+| slow | A | -1.73 | +9.9 | -0.93 ±0.69 | -0.58 | 5 of 16 |
+| **slow** | **B** | -0.99 | +9.5 | **-0.21 ±0.70** | **+0.27** | **9 of 15** |
+| slower | A | -1.39 | +5.8 | -0.91 ±0.83 | -0.29 | 4 of 16 |
+| **slower** | **B** | -0.90 | +6.5 | **-0.36 ±0.74** | **+0.11** | **10 of 15** |
+| medium (dearer trials, no margin) | A | -0.79 | +5.0 | -0.02 ±0.39 | +0.24 | |
+
+- **Who gains:** about a third of the clips (drone, night, kitchen, ferry, one VC-1K outdoor clip), -2 to -7 % J.
+- **Decoding:** native instructions on dev-B +6.7 % mean at slow and +6.8 % at slower, +33 % at most. In
+  WebAssembly under Node, on two moving clips at slow with the byte warp kernel, +37 and +21 % (drone
+  540p at 300 and 1000 kbit/s), +23 and +7 % (outdoor 720p, same rates).
+- **Encoding on Arm** (Jetson, slow, whole-encode cycles, five clips): +2 % (static) to +29 % (drone).
+- **Upper bound** (medium, dev-A, quality only): libaom's exhaustive refinement in our encoder gives J
+  -2.34 ±0.83 % at +70..85 % instructions.
+- **Choosing trials by recent yield** moves along the front, not forward: against fixed gates, paired over
+  the 31 clips at slow, instructions -4.4 ±1.7 points, J +0.37 ±0.21, score +0.03 ±0.20. No more gate tuning.
+
+**Untested lead:** plan block sizes with the warp in mind; they are planned on translation alone.
+
 ## Carry-over to other codecs
 
 - **AV2 causal warp** (`WARP_CAUSAL`, warp extend, warp delta): our AV2 decoder derives it

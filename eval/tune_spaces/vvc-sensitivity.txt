@@ -6,8 +6,6 @@ decision.intra_gate_variance
 decision.lambda_scale
 planner.lambda_scale
 planner.split_rate_factor
-planner.depth_removal_qp_scale
-planner.depth_removal_th_32_16
 analysis.skip_hme_sad_per_pixel
 vvc.intra_rounding int
 vvc.inter_rounding int

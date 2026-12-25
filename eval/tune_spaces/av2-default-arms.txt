@@ -7,7 +7,6 @@ decision.intra_gate_variance
 decision.lambda_scale
 planner.lambda_scale
 planner.split_rate_factor
-planner.depth_removal_qp_scale
 analysis.skip_hme_sad_per_pixel
 av2.lambda_per_step_squared
 av2.inter_rounding_q7 int

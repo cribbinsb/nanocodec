@@ -6,9 +6,6 @@ light.decision.seed_refine_ratio 0 1.1
 light.av1.pre_tx_skip_model 0 1 int
 light.av1.partial_forward 0 2 int
 light.av1.pre_tx_skip_energy 15 100
-light.planner.depth_removal_th_32_16 0 25
-light.planner.depth_removal_th_16_8 0 50
-light.planner.depth_removal_qp_scale 2 4
 av1.inter_tx_split 0 1 int
 av1.transform_rd_skip 0 2 int
 av1.cdef_search_row_step 2 8 int

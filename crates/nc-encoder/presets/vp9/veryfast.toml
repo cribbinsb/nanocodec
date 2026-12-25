@@ -103,10 +103,10 @@ vp9.inter_rounding_divisor = 4
 vp9.lambda_per_step_squared = 0.09
 quant.trellis_lambda_scale = 1
 vp9.filter_level_scale = 1
-# The engine's depth removal before 2026-11-15, pinned so this preset's
-# streams do not move with the engine default.
-planner.depth_removal_th_32_16 = 25
-planner.depth_removal_th_16_8 = 50
+# Depth removal by price, the value of AV2 veryfast and faster (light frames), HEVC faster, VP9
+# veryfast and faster, VVC faster and fast; AV1's fast rungs keep the SAD ratios for now
+# (docs/handoff/av2.md "What veryfast lost").
+planner.depth_removal_leaf_bits = 20  # Measured: VP9 veryfast dev-A, against the ratios dJ -0.30 %, dCPU 0, 2026-12-24 (idea priced-depth-removal)
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0

@@ -11,5 +11,4 @@ av1.cdef_search_row_step 1 3 int
 quant.trellis_lambda_scale 0.4 0.9
 quant.rd_trim 0 1 int
 decision.intra_gate_variance 32 128 log
-planner.depth_removal_qp_scale 1.2 3
 rate.key_level_finer 1.5 5

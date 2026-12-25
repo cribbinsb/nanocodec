@@ -32,7 +32,7 @@ def presets_in(tree: Path) -> Path:
 CODEC_DIRS = frozenset(codec.value for codec in Codec)
 #: The codec-independent speed ladder, fastest first. `medium` is each codec's
 #: Default (the engine defaults): it has no file and is what no `@stem` means.
-LADDER = ("veryfast", "faster", "fast", "medium")
+LADDER = ("ultrafast", "veryfast", "faster", "fast", "medium")
 MEDIUM = "medium"
 #: A preset file stem `l2-fast` is the ladder name `fast` in a scalability
 #: mode: `--scalability <mode> --preset fast`. The mode named here is the one
@@ -81,6 +81,9 @@ RUNG_RENAMES = (
     RungRename("faster", "fast", "h264/faster.toml", "h264", "`fast` until 2026-11-21"),
     RungRename("veryslow", "slower", "hevc/veryslow.toml", "hevc"),  # 2026-11-21
     RungRename("veryslow", "slower", "vvc/veryslow.toml", "vvc"),  # 2026-11-21
+    RungRename("veryslow", "slower", "av1/veryslow.toml", "av1"),  # 2026-12-24
+    # 2026-12-24, after release 0.15.0: its AV2 slower is today's veryslow
+    RungRename("veryslow", "slower", "av2/veryslow.toml", "av2"),
 )
 #: `nc_encoder::MAX_TEMPORAL_LAYERS`.
 MAX_TEMPORAL_LAYERS = 3

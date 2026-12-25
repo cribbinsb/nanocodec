@@ -463,7 +463,8 @@ def encode_job(job: dict, cpu: int, group: Path | None, box: dict, out: Path,
                       "(libaom's example has no working frame-count option)")
     if job.get("input_sha256") and sha256(clip) != job["input_sha256"]:
         raise Refusal(f"V4: {clip.name} is not the manifest's clip")
-    check_resident(clip, box.get("tmpfs", True))
+    if wrap is None:  # a wrapped encode is never timed: reading the disk changes no figure
+        check_resident(clip, box.get("tmpfs", True))
     codec = Codec(job["codec"])
     name = f"{job['id'].replace('/', '_').replace('|', '_')}{codec.bitstream_suffix}"
     stream = box["streams"] / name

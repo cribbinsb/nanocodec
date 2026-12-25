@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="The nanocodec preset ladder (veryfast, faster, fast, medium, slow, slower), what the Default is, and tuning parameters.">
+  <meta name="description" content="The nanocodec preset ladder (ultrafast, veryfast, faster, fast, medium, slow, slower, veryslow), what the Default is, and tuning parameters.">
   <link rel="icon" href="../icon.svg" type="image/svg+xml">
   <title>nanocodec: presets</title>
   <link rel="stylesheet" href="../site-header.css">
@@ -26,7 +26,7 @@
 <main>
   <h1>Presets and tuning</h1>
   <p class="lede">A preset is a set of encoder parameters that trades compression for speed. The presets form one
-    ladder, the same names for every codec: <code>veryfast</code>, <code>faster</code>, <code>fast</code>,
+    ladder, the same names for every codec: <code>ultrafast</code>, <code>veryfast</code>, <code>faster</code>, <code>fast</code>,
     <code>medium</code>, <code>slow</code>, <code>slower</code> and <code>veryslow</code>, fastest first; a name
     is a position on that codec's ladder, and a codec may lack some names. A codec's rungs are points
     on its own speed/quality front, chosen to be spaced roughly evenly in log(speed).</p>
@@ -40,7 +40,7 @@
       How much, per codec and machine, is on the <a href="../results/codecs.html">results by codec</a>.</li>
     <li>The names are relative to our own Default for each codec: our <code>veryfast</code> is not as fast as
       x264's, nor our <code>medium</code> as slow as x264's.</li>
-    <li>The slowest rung (<code>veryslow</code> for HEVC and VVC, <code>slow</code> for H.264, <code>slower</code> for
+    <li>The slowest rung (<code>veryslow</code> for HEVC, VVC and AV1, <code>slow</code> for H.264, <code>slower</code> for
       the others) is the quality-first rung: Default plus the work the Default limits for speed (wider decision and
       refinement searches and, except in H.264, a second reference). Its CPU cost against Default, per codec and machine, is on the
       <a href="../results/codecs.html">results by codec</a>. It stays

@@ -20,7 +20,7 @@
     {"flag": "--rtp-dd-id", "value": "ID|none", "help": "Dependency Descriptor extension id of --rtp (AV1 default 1, others none)."}]},
    {"title": "Codec and preset", "options": [
     {"flag": "--codec", "value": "av1|h264|hevc|vvc|vp9|av2", "help": "Output format (`h266` is accepted for vvc). Required."},
-    {"flag": "--preset", "value": "veryfast|faster|fast|medium|slow|slower|veryslow", "help": "A rung of the speed ladder; medium is the codec's Default and is used without --preset. A name is a position on that codec's ladder (in this order); not every codec has every rung (`nanocodec params --codec C`); with --scalability L2*/L3* a rung takes the codec's file for that many layers."},
+    {"flag": "--preset", "value": "ultrafast|veryfast|faster|fast|medium|slow|slower|veryslow", "help": "A rung of the speed ladder; medium is the codec's Default and is used without --preset. A name is a position on that codec's ladder (in this order); not every codec has every rung (`nanocodec params --codec C`); with --scalability L2*/L3* a rung takes the codec's file for that many layers."},
     {"flag": "--block", "value": "8|16|32|64", "help": "Fixed key-frame leaf size (default 16; AV2 8, VVC 32), coded only with the key planner off (`planner.intra_plan` 0; H.264 is always 16): refused where the planner chooses every block size, as the presets do."}]},
    {"title": "Fixed QP", "options": [
     {"flag": "--qp", "value": "Q", "help": "Fixed quantiser in the codec's scale (H.264, HEVC: QP 0-51; VVC: QP 0-63; AV1, VP9, AV2: base_q_idx); with --bitrate, only a hint for the start: rate control picks every frame's quantiser, the first included. One of --qp and --bitrate is required."},
@@ -127,8 +127,8 @@
   "h264": ["veryfast", "faster", "fast", "medium", "slow"],
   "hevc": ["faster", "fast", "medium", "slow", "slower", "veryslow"],
   "vvc": ["faster", "fast", "medium", "slow", "slower", "veryslow"],
-  "av1": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
+  "av1": ["ultrafast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"],
   "vp9": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
-  "av2": ["faster", "fast", "medium", "slow", "slower"]
+  "av2": ["veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"]
  }
 }

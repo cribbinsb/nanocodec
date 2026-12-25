@@ -156,7 +156,7 @@ impl RandomSyntax {
     ) -> TuPositions {
         // The units the forced splits alone make, reserved up front so a
         // random split never takes the room a later forced split needs.
-        let forced = transform_units(block, max_log2).as_slice().len();
+        let forced = transform_units(block, max_log2).len();
         let mut extra = 0;
         let mut out = TuPositions::default();
         let limits = SplitLimits {
@@ -292,7 +292,7 @@ impl HevcBackend {
                 .transform_units(block, max_log2, depth, MIN_INTRA_TU_LOG2)
         };
         let mut tus = TransformUnits::default();
-        for &(x, y, log2) in positions.as_slice() {
+        for (x, y, log2) in positions.iter() {
             let luma_area = plane_rect(PlaneIndex::Y, x, y, log2);
             let luma_res = self.random_intra_block(
                 PlaneIndex::Y,
@@ -395,7 +395,7 @@ impl HevcBackend {
             self.random_syntax()
                 .transform_units(block, max_log2, depth, MIN_INTER_TU_LOG2);
         let mut tus = TransformUnits::default();
-        for &(x, y, log2) in positions.as_slice() {
+        for (x, y, log2) in positions.iter() {
             let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
                 let (px, py, size) = plane_rect(plane, x, y, log2);
                 let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size());

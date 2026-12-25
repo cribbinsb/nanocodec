@@ -310,7 +310,9 @@ impl<B: CodecBackend> Encoder<B> {
         let splittable = sb_log2 > self.backend.min_block_log2();
         // Intra refresh constrains leaves by region; rectangular shapes stay
         // out of it (`CodecBackend::partition_shapes`).
-        let shapes = self.window.is_none();
+        // No superblock holds a shape whose leaves are as large as itself.
+        let shapes =
+            self.window.is_none() && planner_params.rect_min_log2.round() < f32::from(sb_log2);
         let row_watch = watches_rows(sb_log2);
         // Static superblocks coded as skips in runs (`skip_run.rs`).
         let mut skip_runs = self.skip_runs(

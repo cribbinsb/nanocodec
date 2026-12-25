@@ -28,6 +28,7 @@ pub(crate) mod parity;
 mod rate_model;
 mod symbols;
 pub(crate) mod tcq;
+pub(crate) mod tcq_search;
 pub(crate) mod trellis;
 
 pub use crate::tx_size::TxSize;
@@ -154,7 +155,8 @@ pub fn write_typed(
 /// it starts: their end of block, from one raster pass that also checks the
 /// 20-bit magnitude limit. An encoder computes it once when it quantizes
 /// and keeps it with the levels, so each rate estimate and the final write
-/// of the same levels skip those passes.
+/// of the same levels skip those passes. The levels themselves mean nothing
+/// where the end of block is 0: no reader looks at them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct LevelStats {
     eob: u16,
@@ -213,9 +215,8 @@ pub(crate) fn write_typed_with_stats(
     qindex: u8,
     kind: Kind,
 ) -> Result<u8> {
-    debug_assert_eq!(
-        LevelStats::of(&Dsp::new(), coefficients, tx).ok(),
-        Some(stats)
+    debug_assert!(
+        stats.eob() == 0 || LevelStats::of(&Dsp::new(), coefficients, tx).ok() == Some(stats)
     );
     if !w.estimates_frozen_now() {
         return write_with(w, coefficients, stats, tx, ctx, qindex, kind);

@@ -254,7 +254,7 @@ pub use screen_plane::ScreenPlane;
 pub use second_reference::{holds_second_reference, second_reference_enabled, uses_long_term_slot};
 pub use sent_units::{PairSplitter, SentUnit, SentUnits};
 pub use session_switches::{SessionSwitches, requested_temporal_layers};
-pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
+pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeResidual, ShapeSet};
 pub use source_reach::SourceReach;
 pub use spatial::{LayerShow, SpatialFraming};
 pub use still_camera::still_camera_params;

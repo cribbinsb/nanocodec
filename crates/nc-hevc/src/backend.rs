@@ -64,10 +64,12 @@ mod codec_backend;
 mod coded_snapshot;
 mod cu_trial;
 mod final_cost;
+mod halves;
 mod inter_coding;
 mod inter_tree;
 mod intra;
 mod key_cost;
+mod leaf_choices;
 mod loop_filter;
 mod node_trial;
 mod quantization;
@@ -356,6 +358,8 @@ pub struct HevcBackend {
     /// Inter prediction of the current CU, per plane (allocated once).
     inter_pred: [Vec<u8>; 3],
     cached_luma: Option<CachedLuma>,
+    /// The CU of two prediction units being coded (`halves.rs`).
+    halves: halves::Halves,
     early_merge_lambdas: f32,
     /// How P-frame intra CUs choose their luma mode
     /// (`hevc.coarse_inter_intra`, `hevc.inter_intra_dc_only`).
@@ -364,6 +368,8 @@ pub struct HevcBackend {
     /// (`hevc.key_intra_coarse`).
     key_intra: InterIntraSearch,
     early_merge: Option<EarlyMergeHint>,
+    /// What a replayed re-code repeats of a leaf's own choices.
+    leaf_choices: leaf_choices::LeafChoiceSlots,
     /// The CU `try_static_skip` accepted: the next `encode_block` codes it
     /// with no residual.
     still_skipped: Option<(usize, usize)>,
@@ -553,6 +559,8 @@ struct CodingTools {
     /// `hevc.inter_tu_split` and its spread gate.
     inter_tu_split: bool,
     inter_tu_split_spread: f32,
+    /// `hevc.rect_partitions`.
+    rect_partitions: bool,
 }
 
 impl CodingTools {
@@ -569,6 +577,7 @@ impl CodingTools {
             intra_tu_split_min_cost: params.intra_tu_split_min_cost,
             inter_tu_split: params.inter_tu_split >= 0.5,
             inter_tu_split_spread: params.inter_tu_split_spread,
+            rect_partitions: params.rect_partitions >= 0.5,
         }
     }
 }
@@ -773,6 +782,8 @@ nc_encoder::param_group! {
             "1 decides every inter CU's transform tree by rate-distortion trials (down to 8x8): better residual coding, more transform work",
         inter_tu_split_spread: 2.0, [1.0, 4.0],
             "an inter transform split is tried only when the luma residual's largest quadrant holds at least this fraction x 1/4 of its energy: higher is faster",
+        rect_partitions: 0.0, [0.0, 1.0],
+            "1 lets inter CUs of 16x16 and up be predicted as two halves (PART_2NxN, PART_Nx2N), tried by the partition search (planner.rd_split): better prediction where motion differs across a block, more search work",
     }
 }
 
@@ -1001,12 +1012,19 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // medium (61 clips, k 0.106) dJ -1.25 %, dCPU +3.10 / +2.83 %, -0.92 / -0.95, upper
     // bound -0.41; slower (61 clips, k 0.097) dJ -1.76 %, dCPU +4.17 / +3.06 %,
     // -1.36 / -1.47, upper bound -0.74. Slow, between them, takes it unscreened (monotone
-    // ladder); faster and fast pin the plain 16x16 floor (not screened), veryslow its
-    // ungated 8x8 floor.
+    // ladder); faster and fast pin the plain 16x16 floor (not screened). Veryslow has it
+    // since 2026-12-24 (presets/hevc/veryslow.toml).
     ("planner.inter_min_log2", 3.0),
+    // Measured: veryslow, 2026-12-24, presets/hevc/veryslow.toml.
     ("planner.fine_floor_bias", -0.05),
+    // Measured: veryslow, 2026-12-24, presets/hevc/veryslow.toml.
     ("planner.fine_floor_motion_gain", 1.0),
+    // Measured: veryslow, 2026-12-24, presets/hevc/veryslow.toml.
     ("planner.fine_floor_camera", -1.0),
+    // Codec reason: the planner proposes no halves of a CU (`hevc.rect_partitions`), whose
+    // variance estimate misses the transform tree the halves share, and shapes it favoured coded
+    // worse (VVC +4.6 %, `rd_split.rs`). The RD partition search alone tries them.
+    ("planner.rect_min_log2", 6.0),
 ];
 
 /// Read per CU (`BlockSettings`); transform trees and `NxN` intra can only
@@ -1064,7 +1082,9 @@ impl HevcBackend {
         // The block's own left and above neighbours always precede it
         // ([`ReferenceAvailability`]), so one answer covers each of those
         // sides and each extension (below-left, above-right) is uniform: exact.
-        let availability = self.grid.reference_availability(lx, ly, n << scale);
+        let availability = self
+            .grid
+            .reference_availability((lx, ly), (n << scale, n << scale));
         Refs::gather_regions(
             samples,
             (x, y),
@@ -1319,8 +1339,8 @@ mod transform_unit_tests {
                 let positions = transform_units(&block, max_log2);
                 let leaf_log2 = log2_size.min(max_log2);
                 let depth = log2_size - leaf_log2;
-                assert_eq!(positions.as_slice().len(), 1 << (2 * depth));
-                for (i, &(x, y, log2)) in positions.as_slice().iter().enumerate() {
+                assert_eq!(positions.len(), 1 << (2 * depth));
+                for (i, (x, y, log2)) in positions.iter().enumerate() {
                     let (mut tx, mut ty) = (0, 0);
                     for bit in 0..depth {
                         tx |= ((i >> (2 * bit)) & 1) << bit;
@@ -1352,7 +1372,7 @@ mod transform_unit_tests {
                 }
                 return;
             }
-            for &(x, y, log2) in transform_units(&block, cap).as_slice() {
+            for (x, y, log2) in transform_units(&block, cap).iter() {
                 let n = 1usize << log2;
                 assert!(x + n <= width && y + n <= height);
                 for row in y..y + n {
@@ -1490,8 +1510,8 @@ mod mixed_transform_tests {
         let block = Block::square(0, 0, 6);
         let positions = backend.inter_transform_units(&block, &source);
         assert_eq!(
-            positions.as_slice(),
-            &[
+            positions.iter().collect::<Vec<_>>(),
+            [
                 (0, 0, 4),
                 (16, 0, 4),
                 (0, 16, 4),
@@ -1502,23 +1522,11 @@ mod mixed_transform_tests {
             ]
         );
         backend.info.inter_transform_depth = 0;
-        assert_eq!(
-            backend
-                .inter_transform_units(&block, &source)
-                .as_slice()
-                .len(),
-            4
-        );
+        assert_eq!(backend.inter_transform_units(&block, &source).len(), 4);
         config.params.set("hevc.max_transform_log2", 4.0);
         let forced16 = HevcBackend::new(&config).unwrap();
         assert_eq!(forced16.info.inter_transform_depth, 0);
-        assert_eq!(
-            forced16
-                .inter_transform_units(&block, &source)
-                .as_slice()
-                .len(),
-            16
-        );
+        assert_eq!(forced16.inter_transform_units(&block, &source).len(), 16);
     }
 }
 
@@ -1573,7 +1581,7 @@ mod exact_prediction_cache_tests {
 
         let stale = || {
             Some(L1Amvp {
-                key: (8, 0, 3, 0),
+                key: (Block::square(8, 0, 3), 0),
                 list: [Mv { x: 12, y: -4 }; AMVP_CANDIDATES],
             })
         };
@@ -1764,6 +1772,82 @@ mod early_merge_tests {
         });
         assert!(backend.early_merge.is_none());
         assert!(!backend.prefer_cached_inter(&block, Mv::ZERO, stats, 4.0));
+    }
+
+    /// An undone copy of the square leaves nothing for its halves to report.
+    #[test]
+    fn halves_report_no_kept_coding_of_an_undone_trial() {
+        let mut backend = backend();
+        let cu = Block::square(0, 0, 4);
+        let mut picture = Picture::new(64, 64, 64).unwrap();
+        picture.extend_borders();
+        let source = nc_common::Source::from(&picture);
+        let mut recon = Picture::new(64, 64, 64).unwrap();
+        let whole = Block::square(0, 0, 6);
+        backend.begin_node_trial(&whole, &recon);
+        backend.encode_inter_cu(&cu, Mv::ZERO, &source, &picture, &mut recon);
+        assert!(backend.kept_leaf(&cu).zero_copy());
+        backend.undo_node_trial(&mut recon);
+
+        let shape = nc_encoder::PartitionShape::Horizontal;
+        backend.write_shape(&cu, shape);
+        for half in &shape.parts(&cu)[..2] {
+            backend.encode_inter_cu(half, Mv::ZERO, &source, &picture, &mut recon);
+            assert_eq!(backend.kept_leaf(half), nc_encoder::KeptLeaf::default());
+        }
+        assert_eq!(backend.halved_cus(), 1);
+    }
+
+    /// A shape undone after its first half leaves no CU open: a skip coded
+    /// next is reported as one.
+    #[test]
+    fn a_shape_undone_after_its_first_half_is_forgotten() {
+        let mut backend = backend();
+        let cu = Block::square(0, 0, 4);
+        let mut picture = Picture::new(64, 64, 64).unwrap();
+        picture.extend_borders();
+        let source = nc_common::Source::from(&picture);
+        let mut recon = Picture::new(64, 64, 64).unwrap();
+        backend.begin_node_trial(&Block::square(0, 0, 6), &recon);
+        let shape = nc_encoder::PartitionShape::Horizontal;
+        backend.write_shape(&cu, shape);
+        let [first, ..] = shape.parts(&cu);
+        backend.encode_inter_cu(&first, Mv::ZERO, &source, &picture, &mut recon);
+        backend.undo_node_trial(&mut recon);
+
+        backend.encode_inter_cu(&cu, Mv::ZERO, &source, &picture, &mut recon);
+        assert!(backend.last_cu_skipped());
+    }
+
+    /// A replayed early merge skips on merge candidate 0, so it holds only
+    /// while the leaf's vector is that candidate: where the re-code changed
+    /// the neighbour it came from, the residual is coded, or a decoder would
+    /// predict at the neighbour's new vector.
+    #[test]
+    fn a_replayed_early_merge_needs_its_merge_candidate() {
+        const ONE_SAMPLE: Mv = Mv { x: 4, y: 0 };
+        let (left, block) = (Block::square(0, 0, 4), Block::square(16, 0, 4));
+        let mut reference = Picture::new(64, 64, 64).unwrap();
+        let mut picture = Picture::new(64, 64, 64).unwrap();
+        for plane in PlaneIndex::ALL {
+            reference.plane_mut(plane).view_mut().fill(128);
+            picture.plane_mut(plane).view_mut().fill(128);
+        }
+        reference.extend_borders();
+        // A luma residual that is coded unless the leaf merges early.
+        picture.plane_mut(PlaneIndex::Y).view_mut().fill(168);
+        let source = nc_common::Source::from(&picture);
+        for (neighbour, skipped) in [(Mv::ZERO, true), (ONE_SAMPLE, false)] {
+            let mut backend = backend();
+            let mut recon = Picture::new(64, 64, 64).unwrap();
+            backend.encode_inter_cu(&left, neighbour, &source, &reference, &mut recon);
+            assert!(!backend.last_cu_skipped());
+            backend.leaf_choices.note_early_merge(1.);
+            let choices = backend.coded_leaf_choices().unwrap();
+            backend.replay_leaf_choices(choices);
+            backend.encode_inter_cu(&block, Mv::ZERO, &source, &reference, &mut recon);
+            assert_eq!(backend.last_cu_skipped(), skipped, "{neighbour:?}");
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@
 //! answers CDEF's per-8×8 skip question.
 use std::cell::Cell;
 
-use crate::coeff::{self, TxSize};
+use crate::coeff::{self, LevelStats, TxSize};
 use crate::deblock::{BlockEdges, EdgeGrid};
 use crate::interp_filter;
 use crate::intra_modes::Mode;
@@ -467,9 +467,14 @@ impl BlockState {
         plane: usize,
         (x, y): (usize, usize),
         tx: TxSize,
-        coefficients: &[i32],
+        (levels, stats): (&[i32], LevelStats),
     ) {
-        self.set_coeff_context(plane, (x, y), tx, coeff::entropy_context(coefficients));
+        let context = if stats.eob() == 0 {
+            0
+        } else {
+            coeff::entropy_context(levels)
+        };
+        self.set_coeff_context(plane, (x, y), tx, context);
     }
 
     /// Set the entropy contexts of the transform of `tx` at `(x, y)` in

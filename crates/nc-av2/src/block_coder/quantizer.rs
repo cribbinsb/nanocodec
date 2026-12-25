@@ -5,7 +5,7 @@ use super::{
     CoderOptions, Forward, ForwardSlot, MAX_PLANE_AREA, Output, RateSource, TEXTURE_ZERO_MIN_SIDE,
     pixel_step,
 };
-use crate::coeff::tcq::{TcqQuantizer, TcqSearch};
+use crate::coeff::tcq_search::{TcqQuantizer, TcqSearch};
 use crate::coeff::trellis::{CodedBlock, TrellisQuantizer};
 use crate::coeff::{LevelCoding, LevelStats};
 use crate::coeff_trim::Trim;
@@ -327,7 +327,8 @@ impl Quantizer {
     /// reconstruct it or estimate its distortion as `output` says. With a
     /// `rate` source the frame's trellis chooses the levels of a trellised
     /// plane; otherwise the plain quantiser does, followed by trimming
-    /// where it is on. A `forward` slot keeps the forward transform, or
+    /// where it is on. A transform coded as all zero leaves `levels` as they were: its
+    /// [`LevelStats`] say it has none. A `forward` slot keeps the forward transform, or
     /// supplies it when it already holds this type's.
     #[allow(
         clippy::too_many_lines,
@@ -405,7 +406,6 @@ impl Quantizer {
             };
         }
         if zero {
-            levels.fill(0);
             output.without_residual(&self.dsp, block, &source, prediction, known_residual.sse);
             return Ok(LevelStats::EMPTY);
         }

@@ -404,6 +404,12 @@ pub struct NodeLabel {
     /// left/above neighbours' and co-located leaf log2 minus the node's,
     /// from the superblocks coded before this one.
     pub final_context: [i8; 2],
+    /// What a vector for each half saves of the node's SAD, for stacked halves
+    /// and for halves side by side (`half_motion.rs`; NaN where not measured).
+    pub half_motion: [f32; 2],
+    /// The leaf decisions' ranking costs of the leaf and each shape, summed
+    /// over its parts (`Choice::cost`; the split's slot is not kept).
+    pub ranked: [f32; CANDIDATE_SLOTS],
 }
 
 /// One coded leaf of the frame's final coding.
@@ -876,6 +882,8 @@ impl Labeller {
             pre: [0.0; 5],
             first: [f32::NAN; 3],
             final_context: [0; 2],
+            half_motion: [f32::NAN; 2],
+            ranked: [f32::NAN; CANDIDATE_SLOTS],
         });
         self.open.push(index);
         index

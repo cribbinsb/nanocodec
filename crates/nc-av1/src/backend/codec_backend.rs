@@ -74,6 +74,7 @@ impl CodecBackend for Av1Backend {
     const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "not implemented: the coded-copy lookup (work/fastpath-5); the early skip test decides",
     );
+    const SHAPE_RESIDUAL: nc_encoder::ShapeResidual = nc_encoder::ShapeResidual::PerLeaf;
     const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Provided;
 
     // Answers that are this codec's syntax facts (no trait defaults:

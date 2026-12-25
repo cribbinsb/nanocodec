@@ -30,6 +30,8 @@ struct Coded {
     data: Vec<u8>,
     recon: Picture,
     temporal_id: u8,
+    /// Its CUs of two prediction units.
+    halves: usize,
 }
 
 /// A picture the following ones may reference.
@@ -101,6 +103,7 @@ fn code(
                 temporal_id: crate::access_unit_layer(&packet.data).unwrap(),
                 data: packet.data,
                 recon: encoder.reconstruction().clone(),
+                halves: encoder.backend().halved_cus(),
             });
         }
     }
@@ -380,6 +383,7 @@ fn code_delayed(mut encoder: Encoder<HevcBackend>, repeats: bool) -> Vec<(u64, C
                 temporal_id: frame.metadata.temporal_layer,
                 data: frame.data,
                 recon: encoder.reconstruction().clone(),
+                halves: encoder.backend().halved_cus(),
             };
             (frame.metadata.input, coded)
         }));
@@ -497,5 +501,29 @@ fn changing_patterns_with_delay_nest() {
             let name = format!("{layers} layers changing with delay, seed {seed}");
             check_delayed(&name, stream, &all(layers));
         }
+    }
+}
+
+/// CUs of two prediction units (`hevc.rect_partitions`) in pictures between
+/// their two references decode exactly.
+#[test]
+fn halved_cus_with_delay_decode_exactly() {
+    for (random, second) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (2.0, 1.0)] {
+        let params = [
+            ("structure.delay_frames", 1.0),
+            ("hevc.rect_partitions", 1.0),
+            ("planner.rd_split", 1.0),
+            ("planner.shape_gain", 0.0),
+            ("planner.shape_max_log2", 7.0),
+            ("planner.shape_rank_ratio", 0.0),
+            ("refs.second", second),
+            ("debug.random_decisions", random),
+        ];
+        let encoder = Encoder::new_delayed(config(2, 1000, &params)).unwrap();
+        let name = format!("halves, random {random}, second reference {second}");
+        let stream = code_delayed(encoder, false);
+        let halves: usize = stream.iter().map(|(_, coded)| coded.halves).sum();
+        assert!(halves > 0, "{name}: no CU was halved");
+        check_delayed(&name, stream, &[0, 1]);
     }
 }

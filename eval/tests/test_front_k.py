@@ -117,3 +117,15 @@ def test_a_benchmark_report_gives_slopes_only_when_cbr_with_checked_speed(tmp_pa
     path.write_text(json.dumps({"speed_provisional": True, "series": {}}))
     with pytest.raises(front_k.NoSlope, match="provisional"):
         front_k.report_day(path, "c8i", "2026-11-24", "abc")
+
+
+def test_the_table_shows_rungs_no_report_has_measured_and_says_what_is_borrowed():
+    table = json.loads(front_k.TABLE.read_text())
+    row = {"k": 0.4, "chord": ["x@fast", "x@new"], "on_front": True, "j": None, "fps": None,
+           "toward_slower": 0.4, "toward_faster": None, "provisional": "fast's slope"}
+    measured = {**row, "j": -4.0, "fps": 90.0}
+    del measured["provisional"]
+    lines = front_k.show({**table, "rungs": {"x": {"new": row, "fast": measured}}}).splitlines()
+    assert "-4.00" in lines[2] and "provisional" not in lines[2]
+    assert "(provisional: fast's slope)" in lines[3]
+    front_k.show(table)  # the checked-in table, its unmeasured rungs included

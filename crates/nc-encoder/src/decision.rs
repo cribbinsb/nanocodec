@@ -56,8 +56,8 @@ mod measurer;
 mod ranking;
 mod refine;
 pub(crate) use measurer::{
-    MeasureSetup, Measurer, is_square_leaf, leaf_area, leaf_extent, leaf_log2_min_side, n_variance,
-    source_variance,
+    MeasureSetup, Measurer, codes_alone, is_square_leaf, leaf_area, leaf_extent,
+    leaf_log2_min_side, n_variance, source_variance,
 };
 pub(crate) use refine::refined_vector;
 
@@ -377,6 +377,34 @@ pub(crate) struct DecisionScratch {
     /// What the gated tools achieved just inside their gates this frame
     /// (`threshold_control.rs`), read by the encoder after the frame.
     pub(crate) evidence: FrameEvidence,
+    /// The ranking costs of the partition candidate being coded.
+    pub(crate) ranked: RankedCosts,
+}
+
+/// The chosen modes' ranking costs ([`Choice::cost`]) of the leaves decided
+/// since a partition candidate started, and what they may come to.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RankedCosts {
+    pub(crate) spent: f32,
+    /// A leaf that brings `spent` to this is not coded (`rd_split.rs`
+    /// `ShapeGate`).
+    pub(crate) bound: f32,
+}
+
+impl Default for RankedCosts {
+    fn default() -> Self {
+        Self {
+            spent: 0.0,
+            bound: f32::INFINITY,
+        }
+    }
+}
+
+impl RankedCosts {
+    /// Whether the leaves decided so far already lose.
+    pub(crate) fn lose(self) -> bool {
+        self.spent >= self.bound
+    }
 }
 
 /// What a leaf decision's measurers share ([`MeasureSetup::scratch`]).

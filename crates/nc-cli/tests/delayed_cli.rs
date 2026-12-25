@@ -150,13 +150,14 @@ fn a_lost_first_key_leaves_out_what_came_before_the_next() {
 fn a_long_term_anchor_lets_the_picture_between_be_dropped() {
     let scratch = Scratch::new("delayed-drop-long-term");
     let (log, recon) = (scratch.path("log.csv"), scratch.path("recon.yuv"));
-    for codec in ["vp9", "av2"] {
+    // A rate (kbit/s) and a buffer so small that the first pair fills it: it does so in a
+    // narrow range of each codec's, since the pair must also be coded at all.
+    for (codec, kbps, buffer_ms) in [("vp9", "40", "100"), ("av2", "56", "80")] {
         // The first pair is inputs 2 and 1. The second input is where the key, received,
         // may be replaced as the long-term reference.
         for (lost, dropped) in [("21", true), ("2", false)] {
-            // So small a buffer that the first pair fills it.
-            run(command_at("40", "encode", codec, &scratch)
-                .args(["--frame-drop", "--buffer-ms", "100"])
+            run(command_at(kbps, "encode", codec, &scratch)
+                .args(["--frame-drop", "--buffer-ms", buffer_ms])
                 .args(["--ltr-interval", "2", "--simulate-loss", lost])
                 .arg("--output")
                 .arg(scratch.path("out.bin"))

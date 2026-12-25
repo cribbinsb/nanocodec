@@ -1227,19 +1227,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // `structure.unified` 1 is the engine default since 2026-12-09 (uniform settings: every
     // codec and rung); the record above is this codec's evidence for it.
 
-    // Depth removal at half the engine's threshold scale (SVT
-    // `qp_scale_factor`): the scale grows with the headroom below the
-    // top quantizer, and AV2's coarser qindex scale (step doubling every
-    // 24) leaves more headroom than AV1 at the same step, so at 2 the
-    // planner dropped 16x16 children that pay on moving and noisy
-    // content. J_real (k 0.1) vs 2: TRAIN (18 clips) BETTER -0.7% (full
-    // -0.9 / low -0.5; crowd -2.0, lowlight -1.9, worst-1% Y -1.3%),
-    // no guard; VAL (11 clips, full gate) -1.2% (VMAF v1 -2.5%), no
-    // guard. x86 instructions -0.9..+0.6%; long GOP without drift
-    // (docs/handoff/av2.md "Depth removal scale"). Switching removal
-    // off below a quantizer gate instead (0.5..1) lost the static class
-    // guard on `static_otw_homes390` at low rates.
-    ("planner.depth_removal_qp_scale", 1.0),
     // Parity hiding (`av2.parity_hiding`) and no depth removal: the
     // planner keeps the 16x16 and 8x8 children it would drop, and DC
     // parities ride on the level sums. Fixed QP (draws fixedqp-2026-11-15

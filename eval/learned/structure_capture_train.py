@@ -76,9 +76,9 @@ TREES = 120
 LADDER = {"h264": ["veryfast", "faster", "fast", "medium", "slow"],
           "hevc": ["faster", "fast", "medium", "slow", "slower", "veryslow"],
           "vvc": ["faster", "fast", "medium", "slow", "slower", "veryslow"],
-          "av1": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
+          "av1": ["ultrafast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"],
           "vp9": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
-          "av2": ["faster", "fast", "medium", "slow", "slower"]}
+          "av2": ["veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"]}
 
 
 

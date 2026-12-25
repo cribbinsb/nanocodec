@@ -22,10 +22,10 @@ decision.subpel_walk = 1
 # Non-monotone: planner.fine_floor_bias, planner.fine_floor_motion_gain, planner.fine_floor_camera
 # (the gate on at medium and slow, off here): this rung codes 8x8 inter CUs on every superblock,
 # the ungated, stronger form of the same feature, so the 8x8 share is monotone along the ladder;
-# gating an 8x8 rung only takes 8x8 away (11-23, gff-fine-floor-carry: HEVC veryslow +0.65 % J).
-planner.fine_floor_bias = 0
-planner.fine_floor_motion_gain = 0
-planner.fine_floor_camera = 0
+# the gate loses quality here, unlike at HEVC veryslow (figures at the pins).
+planner.fine_floor_bias = 0  # Measured: VVC slower, the gate on against off, dev-A / dev-B dJ +1.03 / +1.59 %, instructions -12.0 / -11.5 %, score -0.01 / +0.61, 2026-12-24 (idea vvc-slower-and-veryslow-gated-8x8-floor)
+planner.fine_floor_motion_gain = 0  # Measured: as planner.fine_floor_bias, 2026-12-24 (idea vvc-slower-and-veryslow-gated-8x8-floor)
+planner.fine_floor_camera = 0  # Measured: as planner.fine_floor_bias, 2026-12-24 (idea vvc-slower-and-veryslow-gated-8x8-floor)
 planner.rd_split_merge_context = -4
 planner.split_selector_scale = 0.4525
 vvc.angular_candidates = 5

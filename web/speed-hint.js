@@ -43,15 +43,23 @@ import { RESOLUTIONS } from './view-settings.js';
  * AV2 Fast is the native Default / Fast ratio (Jetson 1.45-1.58x, docs/handoff/av2.md "AV2
  * Fast (`presets/av2/fast.toml`)", 0.66) times its base-only x86 instruction ratio, 1.047; AV2 Faster (2026-11-18) is
  * that 0.69 times its x86 instruction ratio to Fast, 0.786 (callgrind, chart clips, CBR
- * 600 kbit/s; neither measured in WASM yet).
+ * 600 kbit/s; neither measured in WASM yet). AV1's rungs of 2026-12-24 (docs/handoff/presets.md
+ * "AV1 ladder, 2026-12-24") are the earlier numbers times x86 instruction ratios (five clips, 720p,
+ * 150 frames, CBR 500 kbit/s; not measured in WASM yet): Veryfast 0.38 times 1.016, Ultrafast that
+ * times 0.788, Fast 0.71 times 1.185, Veryslow the earlier Slower, Slower that times 0.843.
+ * Veryfast with 16x16 blocks by price (2026-12-25, "AV1 veryfast by price") is its number then times
+ * 1.088 (c8i instructions, four clips, CBR 600 kbit/s).
+ * AV2 Veryfast (2026-12-24) is Faster's 0.54 times its ratio
+ * to Faster, 0.71; Veryslow and Slower are their ratios to Medium (Jetson time and x86 instructions, log
+ * mean, 720p CBR 600, docs/handoff/av2.md "The ladder from veryfast to veryslow"; not measured in WASM yet).
  */
 export const PRESET_COST = {
   h264: { slow: 1.31, medium: 1, fast: 0.67, faster: 0.53, veryfast: 0.45 },
   hevc: { veryslow: 4.44, slower: 2.29, slow: 1.34, medium: 1, fast: 0.68, faster: 0.47 },
-  av1: { slower: 3.0, slow: 1.48, medium: 1, fast: 0.71, faster: 0.49, veryfast: 0.38 },
+  av1: { veryslow: 3.0, slower: 2.53, slow: 1.48, medium: 1, fast: 0.84, faster: 0.49, veryfast: 0.42, ultrafast: 0.30 },
   vvc: { veryslow: 3.14, slower: 1.88, slow: 1.35, medium: 1, fast: 0.63, faster: 0.55 },
   vp9: { slower: 2.86, slow: 1.40, medium: 1, fast: 0.73, faster: 0.61, veryfast: 0.45 },
-  av2: { slower: 5.61, slow: 1.32, medium: 1, fast: 0.69, faster: 0.54 },
+  av2: { veryslow: 4.47, slower: 2.38, slow: 1.32, medium: 1, fast: 0.69, faster: 0.54, veryfast: 0.38 },
 };
 /**
  * Encode time scales with picture area to this power. Less than linear: the

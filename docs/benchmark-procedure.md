@@ -221,8 +221,8 @@ and the rule it comes from. The mapping for every family, with its measured effe
 `docs/analysis/reference-fair-config-2026-11-25.md`. Changed families are coded again once per
 platform.
 
-- **Ours:** every shipped single-layer rung of H.264, HEVC, VVC, AV1, VP9 and AV2 (35 families
-  at 0d9f32bc), one build per run.
+- **Ours:** every shipped single-layer rung of H.264, HEVC, VVC, AV1, VP9 and AV2 (37 families
+  since AV1's ladder of 2026-12-24, 35 at 0d9f32bc), one build per run.
   - Published runs use the release PGO build, trained on the PGO set of
     `eval/clipset/pgo_training_2026-11-23.json`, disjoint from every dataset (V3).
   - x86_64: `anchors/x86_64-opt-bp3/nanocodec` (commit 74aaa1fcd).
@@ -910,7 +910,7 @@ Phase now: **full-start**; values per phase:
 | `--param hold.enable=1 --param hold.code_skip=1` | frame hold with all-skip output: a near-exact repeat of the last coded frame is coded as a frame whose every block copies it (no residual); every input frame is still coded | our default hold, with all-skip output (owner, 2026-11-25, D21) | every frame is coded, as on every main row. Repeats exist in the benchmark sets: held-out 20 of 97 clips (2.4 % of frames, mostly static CCTV and video calls), VC-1K 10 of 100 (0.2 %) (sealed log 23). Conformance: 725/725 streams bit-exact in every standard decoder and ours | none |
 | `(adaptive coded resolution: default, on for AV1)` | AV1 codes at half size per dimension at very low rates (standard reference scaling, no key frame) | on (owner, 2026-11-23: an allowed coding tool in standard syntax) | each reference uses resize where its project's recommended real-time configuration does: libvpx's and libaom's real-time examples set it off (vpx_temporal_svc_encoder.c rc_resize_allowed = 0; svc_encoder_rtc.cc rc_resize_mode = 0), SVT's RTC default is off; scoring upscales any size-changed frame with one pinned filter for all (section 6) | measured: response Q3 (how often ours switches, its BD effect, and the references with dynamic resize on) |
 | `--intra-period {KEYINT}` | one key frame per clip; the encoder's own real-time structure, temporal layers included (no --temporal-layers: since 2026-12-05 an explicit count is coded exactly, 1 flat; the preset's own structure, e.g. H.264's gated L1T3, applies without one) | the shared key interval; the preset's structure (owner, 2026-12-05: the commands drop --temporal-layers 1, which coded the same streams under its earlier meaning) | the key interval as every reference (--keyint, --kf-max-dist, -k); the structure as procedure section 3 rule 4 (BP-4.0) gives every encoder: its own real-time structure, temporal layers included | none |
-| `--preset {PRESET}` | the rung | every shipped single-layer rung | the references are charted at several presets each | 35 rungs against 2-4 per reference: a front through few reference points is interpolation (review M10) |
+| `--preset {PRESET}` | the rung | every shipped single-layer rung | the references are charted at several presets each | 38 rungs against 2-4 per reference: a front through few reference points is interpolation (review M10) |
 | `(no thread flag)` | threads | our encoder is single-threaded | every reference runs one thread | none |
 | `(DSP tier: runtime dispatch)` | SIMD tier | AVX-512 on the timing CPU, recorded; tiers are bit-exact (tools/ci/isa_identity.sh) | every reference uses its own best runtime dispatch on the same CPU (x265 --asm avx512, below) | none known |
 | `--qp {QP}` | Fixed QP = no rate control, a fixed base QP; ours keeps its own frame-level cadence, key offset and block offsets (rate.constant_qp off) | the codec's base-QP table (procedure section 5) | owner, 2026-11-23: every encoder keeps its own frame- and block-level QP behaviour in fixed-QP mode (x264/x265 --ipratio, SVT and the others as listed in their tables) | measured key-frame offsets per encoder: response M4 |

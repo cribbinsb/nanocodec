@@ -31,7 +31,5 @@ light.av1.chroma_skip_sad_num 7 16 int
 av1.partial_forward16_min_q 0 256 int
 av1.keyframe_satd_modes 0 4 int
 av1.keyframe_flat_gate 150 1200
-planner.depth_removal_th_32_16 25 100
-planner.depth_removal_th_16_8 50 200
 planner.inter_min_log2 4 5 int
 layers.adaptive_max_camera_jitter 8 64

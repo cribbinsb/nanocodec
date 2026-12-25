@@ -322,8 +322,10 @@ fn hevc_static_skip_never_freezes_a_colour_change() {
 
 #[test]
 fn av1_static_skip_never_freezes_a_colour_change() {
-    check::<nc_av1::Av1Backend>(Codec::Av1, "medium", &ALL);
-    check_nv12::<nc_av1::Av1Backend>(Codec::Av1, "medium");
+    for speed in ["ultrafast", "medium"] {
+        check::<nc_av1::Av1Backend>(Codec::Av1, speed, &ALL);
+        check_nv12::<nc_av1::Av1Backend>(Codec::Av1, speed);
+    }
 }
 
 #[test]
@@ -334,8 +336,10 @@ fn vp9_static_skip_never_freezes_a_colour_change() {
 
 #[test]
 fn av2_static_skip_never_freezes_a_colour_change() {
-    check::<nc_av2::Av2Backend>(Codec::Av2, "faster", &["step", "flicker"]);
-    check_nv12::<nc_av2::Av2Backend>(Codec::Av2, "faster");
+    for speed in ["veryfast", "faster"] {
+        check::<nc_av2::Av2Backend>(Codec::Av2, speed, &["step", "flicker"]);
+        check_nv12::<nc_av2::Av2Backend>(Codec::Av2, speed);
+    }
 }
 
 /// AV2 at every rung follows a slow chroma ramp and a chroma pan on still
@@ -346,7 +350,9 @@ fn av2_static_skip_never_freezes_a_colour_change() {
 /// skip estimate settled blocks whose chroma DC would code.
 #[test]
 fn av2_never_freezes_a_chroma_ramp_or_pan() {
-    for speed in ["faster", "fast", "medium", "slow", "slower"] {
+    for speed in [
+        "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
+    ] {
         check::<nc_av2::Av2Backend>(Codec::Av2, speed, &["ramp", "pan"]);
     }
 }

@@ -31,6 +31,7 @@ use nc_common::detmath::DetMath;
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, ReferenceChoice};
 use crate::coded_blocks::{LeafShare, Survival};
+use crate::cu_pricing::{self, KeptCoding};
 use crate::decision::leaf_area;
 use crate::mv::Mv;
 use crate::partition::Block;
@@ -93,11 +94,12 @@ pub(crate) enum Step<C> {
     /// `vectors` in the log's vector store.
     SubBlocks { node: Node, vectors: (u32, u32) },
     /// A leaf coded as this decision (its `qp_offset` is recomputed at the
-    /// re-code's quantizer), with the backend's own choices for it
-    /// ([`CodecBackend::coded_leaf_choices`]).
+    /// re-code's quantizer), how it was coded, and the backend's own choices
+    /// for it ([`CodecBackend::coded_leaf_choices`]).
     Leaf {
         node: Node,
         decision: BlockDecision,
+        coding: KeptCoding,
         choices: Option<C>,
         /// The share of its reference the leaf carried (layer propagation's
         /// carry, [`crate::coded_blocks::Carry::share`]): the planner's
@@ -377,12 +379,12 @@ impl<B: CodecBackend> Encoder<B> {
         self.replay.push_sub_blocks(Node::of(node), vectors);
     }
 
-    /// Record leaf `node`, just coded as `decision` (`inter`: on an inter
-    /// frame). The backend's own choices are recorded on inter frames only.
+    /// Record leaf `node`, just coded as `decision` by `coding` (`inter`: on
+    /// an inter frame). The backend's own choices are recorded on inter frames only.
     pub(super) fn record_coded_leaf(
         &mut self,
         node: Block,
-        decision: BlockDecision,
+        (decision, coding): (BlockDecision, KeptCoding),
         (inter, share): (bool, LeafShare),
     ) {
         if !self.replay.recording() {
@@ -392,6 +394,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.replay.push(Step::Leaf {
             node,
             decision,
+            coding,
             choices: if inter {
                 self.backend.coded_leaf_choices()
             } else {
@@ -430,21 +433,29 @@ impl<B: CodecBackend> Encoder<B> {
                 Step::Leaf {
                     node,
                     decision,
+                    coding,
                     choices,
                     share,
-                } => self.replay_leaf(node.block(), (decision, choices, share), pictures, inter),
+                } => self.replay_leaf(
+                    node.block(),
+                    (decision, coding),
+                    (choices, share),
+                    pictures,
+                    inter,
+                ),
                 Step::Decide { node } => self.code_leaf(node.block(), None, pictures, inter),
             }
         }
     }
 
-    /// Code leaf `node` as `decision`, with the backend's own `choices`
-    /// where it recorded them, at the block quantizer offset this coding
+    /// Code leaf `node` as `decision` by `coding`, with the backend's own
+    /// `choices` where it recorded them, at the block quantizer offset this coding
     /// gives it.
     fn replay_leaf(
         &mut self,
         node: Block,
-        (decision, choices, share): (BlockDecision, Option<B::LeafChoices>, LeafShare),
+        (decision, coding): (BlockDecision, KeptCoding),
+        (choices, share): (Option<B::LeafChoices>, LeafShare),
         pictures: FramePictures<'_>,
         inter: Option<&FrameInputs<'_>>,
     ) {
@@ -487,9 +498,14 @@ impl<B: CodecBackend> Encoder<B> {
             ReferenceChoice::PrimaryPair { .. } => self
                 .backend
                 .encode_compound_block(&node, &decision, source, reference, reference, recon),
-            _ => self
-                .backend
-                .encode_block(&node, &decision, source, selected, recon),
+            _ => cu_pricing::replay_leaf(
+                &mut self.backend,
+                &node,
+                &decision,
+                coding,
+                (source, selected),
+                recon,
+            ),
         }
         if inter.is_some()
             && secondary.is_some()
@@ -505,6 +521,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.replay.push(Step::Leaf {
             node: Node::of(node),
             decision,
+            coding,
             choices,
             share,
         });
@@ -539,6 +556,7 @@ mod tests {
         Step::Leaf {
             node: Node::of(Block::square(x, 0, 3)),
             decision: BlockDecision::new(PredictionMode::IntraDc),
+            coding: KeptCoding::Plain,
             choices: None,
             share: LeafShare::UNMEASURED,
         }

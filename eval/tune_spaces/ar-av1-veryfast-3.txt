@@ -14,4 +14,3 @@ adapt.aggression 0.5 3 log
 adapt.probe_period 4 32 int
 decision.subpel_quarter_predict 0 2 int
 decision.codec_subpel_seed_lambdas 0.05 0.25 log
-planner.depth_removal_qp_scale 4 8

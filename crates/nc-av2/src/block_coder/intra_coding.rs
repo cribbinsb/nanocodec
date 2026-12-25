@@ -345,7 +345,8 @@ impl BlockCoder {
                 stats
             };
             if saved.is_some() {
-                self.state.update_coeff_context(plane, position, tx, levels);
+                self.state
+                    .update_coeff_context(plane, position, tx, (levels, stats));
             }
             if plane == LUMA {
                 coded.luma_types[i] = tx_type;

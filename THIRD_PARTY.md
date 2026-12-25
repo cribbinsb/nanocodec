@@ -771,8 +771,9 @@ with HEVC's arithmetic.
 AV1 warped motion (`crates/nc-dsp/src/mc/av1/warp_kernels.rs`) follows
 dav1d 1.5.4 `warp_affine_8x8_c` (`src/mc_tmpl.c`): an 8x8 block per call
 from its 15x15 source window, a 16-bit horizontal intermediate and a
-vertical pass, each output with its own filter phase; reimplemented in Rust
-over our lane types; the AVX2 kernel (`av1_mc/warp_avx2.rs`) follows
+vertical pass, each output with its own filter phase; reimplemented in Rust.
+The SIMD128 kernel (`warp_simd128.rs`) keeps the NEON kernel's transposed
+coefficients with its own arithmetic. The AVX2 kernel (`av1_mc/warp_avx2.rs`) follows
 dav1d's `warp_affine_8x8_8bpc_avx2` (`src/x86/mc_avx2.asm`): byte-pair
 multiply-adds over taps reordered 0, 2, 4, 6, 1, 3, 5, 7. The baseline NEON
 kernel (`av1_mc/warp_neon.rs`) follows `warp_filter_horz_neon` and

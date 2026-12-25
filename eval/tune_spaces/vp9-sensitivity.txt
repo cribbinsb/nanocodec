@@ -7,9 +7,6 @@ decision.lambda_scale
 decision.refine_cheap_min_lambdas
 planner.lambda_scale
 planner.split_rate_factor
-planner.depth_removal_qp_scale
-planner.depth_removal_th_32_16
-planner.depth_removal_th_16_8
 analysis.skip_hme_sad_per_pixel
 analysis.one_position_sad_per_pixel
 rate.aq_strength

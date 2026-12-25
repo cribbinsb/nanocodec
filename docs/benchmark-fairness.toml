@@ -93,7 +93,7 @@ flags = "--preset {PRESET}"
 controls = "the rung"
 value = "every shipped single-layer rung"
 fair = "the references are charted at several presets each"
-remaining = "35 rungs against 2-4 per reference: a front through few reference points is interpolation (review M10)"
+remaining = "38 rungs against 2-4 per reference: a front through few reference points is interpolation (review M10)"
 [[encoder.why]]
 flags = "(no thread flag)"
 controls = "threads"

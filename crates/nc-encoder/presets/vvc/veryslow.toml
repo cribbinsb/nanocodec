@@ -27,7 +27,7 @@ decision.winner_walk_steps = 3
 decision.codec_subpel_seed_lambdas = 0
 decision.skip_no_refine_lambdas = 0
 decision.refine_cheap_min_lambdas = 0
-decision.subpel_walk = 1
+decision.subpel_walk = 1  # Measured: VVC veryslow dev-A, against the fixed crosses (0) dJ -0.18 %, dCPU level, 2026-12-24 (idea subpel-walk-along-the-av2-ladder)
 # P-frame intra: the full angular search (no coarse shortlist), chroma
 # directions searched, ISP's runner-up tried, more directions costed, and
 # the DC intra gate lower.
@@ -46,10 +46,10 @@ vvc.pre_transform_zero_scale = 1
 # Non-monotone: planner.fine_floor_bias, planner.fine_floor_motion_gain, planner.fine_floor_camera
 # (the gate on at medium and slow, off here): this rung codes 8x8 inter CUs on every superblock,
 # the ungated, stronger form of the same feature, so the 8x8 share is monotone along the ladder;
-# gating an 8x8 rung only takes 8x8 away (11-23, gff-fine-floor-carry: HEVC veryslow +0.65 % J).
-planner.fine_floor_bias = 0
-planner.fine_floor_motion_gain = 0
-planner.fine_floor_camera = 0
+# the gate loses quality here, unlike at HEVC veryslow (figures at the pins).
+planner.fine_floor_bias = 0  # Measured: VVC veryslow, the gate on against off, dev-A / dev-B dJ +0.99 / +1.53 %, instructions -15.6 / -14.5 %, score -0.40 / +0.27, 2026-12-24 (idea vvc-slower-and-veryslow-gated-8x8-floor)
+planner.fine_floor_motion_gain = 0  # Measured: as planner.fine_floor_bias, 2026-12-24 (idea vvc-slower-and-veryslow-gated-8x8-floor)
+planner.fine_floor_camera = 0  # Measured: as planner.fine_floor_bias, 2026-12-24 (idea vvc-slower-and-veryslow-gated-8x8-floor)
 planner.rect_rd = 1
 # The Default's final decision stage at the engine's margin (0.1 λ per
 # sample) and no winner limit (k 0: the Default's 0.03 / 1 λ gave fixed QP

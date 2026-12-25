@@ -24,7 +24,7 @@
 //! derivation follows our decoder's (`dec/mvpred.rs`), which is checked
 //! against HM.
 
-use nc_encoder::Mv;
+use nc_encoder::{Block, Mv};
 
 use crate::collocated::{Collocated, ListKinds, MAX_REF_IDX, scale_mv};
 use crate::grid::Grid;
@@ -243,27 +243,62 @@ struct Spatial {
 }
 
 impl Spatial {
-    fn of(grid: &Grid, x: usize, y: usize, size: usize) -> Self {
+    fn of(grid: &Grid, pu: &Block) -> Self {
         // A1, B1 and B2 border the PU and are decoded before it; only A0
         // (below-left) and B0 (above-right) need a z-scan test.
-        let availability = grid.reference_availability(x, y, size);
+        let (x, y, width, height) = (pu.x, pu.y, pu.width(), pu.height());
+        let availability = grid.reference_availability((x, y), (width, height));
         let motion = |xn: isize, yn: isize| {
             grid.reference_cell(&availability, xn, yn)
                 .filter(|c| !c.intra)
                 .map(crate::grid::Cell::motion)
         };
-        let (xi, yi, s) = (x as isize, y as isize, size as isize);
+        let (xi, yi) = (x as isize, y as isize);
+        let (w, h) = (width as isize, height as isize);
         Self {
-            a0: motion(xi - 1, yi + s),
-            a1: motion(xi - 1, yi + s - 1),
-            b0: motion(xi + s, yi - 1),
-            b1: motion(xi + s - 1, yi - 1),
+            a0: motion(xi - 1, yi + h),
+            a1: motion(xi - 1, yi + h - 1),
+            b0: motion(xi + w, yi - 1),
+            b1: motion(xi + w - 1, yi - 1),
             b2: motion(xi - 1, yi - 1),
+        }
+    }
+
+    /// The neighbours `pu` may merge with (§8.5.3.2.3): the second half of a
+    /// CU never merges with the first, which would make them one unit (A1 of
+    /// `PART_Nx2N`, B1 of `PART_2NxN`).
+    fn mergeable(self, pu: &Block) -> Self {
+        match HalfOf::of(pu) {
+            Some(HalfOf::SecondOfNx2N) => Self { a1: None, ..self },
+            Some(HalfOf::SecondOf2NxN) => Self { b1: None, ..self },
+            None => self,
         }
     }
 }
 
-/// The temporal candidate of list `list` of the PU at `(x, y)` for a
+/// A prediction unit that is the second of its CU (`partIdx` 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HalfOf {
+    SecondOf2NxN,
+    SecondOfNx2N,
+}
+
+impl HalfOf {
+    /// `pu`'s, from its place: a CU lies at a multiple of its side, so a half
+    /// off that grid is the second one.
+    fn of(pu: &Block) -> Option<Self> {
+        let (width, height) = (pu.width(), pu.height());
+        if width > height && !pu.y.is_multiple_of(width) {
+            Some(Self::SecondOf2NxN)
+        } else if height > width && !pu.x.is_multiple_of(height) {
+            Some(Self::SecondOfNx2N)
+        } else {
+            None
+        }
+    }
+}
+
+/// The temporal candidate of list `list` of `pu` for a
 /// reference `target` (its POC distance, and whether it is long-term;
 /// §8.5.3.2.8): the collocated picture's
 /// vector at the bottom-right of the PU (if it lies in the picture and in
@@ -275,7 +310,7 @@ impl Spatial {
 #[must_use]
 pub fn temporal_candidate(
     collocated: Option<&Collocated<'_>>,
-    (x, y, size): (usize, usize, usize),
+    pu: &Block,
     (target, list): ((i32, bool), List),
 ) -> Option<Mv> {
     let collocated = collocated?;
@@ -291,12 +326,13 @@ pub fn temporal_candidate(
         });
         collocated.scale(source.mv, source.ref_idx, target)
     };
-    let (br_x, br_y) = (x + size, y + size);
+    let (x, y, width, height) = (pu.x, pu.y, pu.width(), pu.height());
+    let (br_x, br_y) = (x + width, y + height);
     let same_ctb_row = (y >> LOG2_CTB) == (br_y >> LOG2_CTB);
     let bottom_right = (same_ctb_row && br_x < col.width() && br_y < col.height())
         .then(|| at(br_x, br_y))
         .flatten();
-    bottom_right.or_else(|| at(x + size / 2, y + size / 2))
+    bottom_right.or_else(|| at(x + width / 2, y + height / 2))
 }
 
 /// A PU's merge candidate list: the first `len` entries (`MaxNumMergeCand`,
@@ -366,18 +402,17 @@ pub struct SliceLists<'a> {
 }
 
 /// The merge list and the AMVP list for reference `amvp_ref` of list 0 of
-/// the 2Nx2N PU at `(x, y)`, sharing one derivation of the spatial
+/// prediction unit `pu`, sharing one derivation of the spatial
 /// neighbours. Exact; with region availability in `Spatial::of`, HEVC Fast
 /// P frames fell 1.2% in instructions (callgrind, crowd09 QP 47).
 #[must_use]
 pub fn candidate_lists(
     grid: &Grid,
     col: Option<&Collocated<'_>>,
-    (x, y, size): (usize, usize, usize),
+    pu: &Block,
     (slice, amvp_ref): (SliceLists<'_>, u8),
 ) -> (MergeList, [Mv; AMVP_CANDIDATES]) {
-    let spatial = Spatial::of(grid, x, y, size);
-    let pu = (x, y, size);
+    let spatial = Spatial::of(grid, pu);
     let references = slice.references;
     // The merge list's list 0 temporal candidate is for `ref_idx` 0; so is
     // the AMVP list's when it predicts the first reference: derive it once.
@@ -406,25 +441,23 @@ pub fn candidate_lists(
             }),
         })
     };
-    (
-        merge_list(&spatial, temporal, slice),
-        amvp_list(&spatial, amvp_temporal, references, (List::L0, amvp_ref)),
-    )
+    let amvp = amvp_list(&spatial, amvp_temporal, references, (List::L0, amvp_ref));
+    (merge_list(&spatial.mergeable(pu), temporal, slice), amvp)
 }
 
-/// The AMVP list of reference `target` of `list` for the 2Nx2N PU at
-/// `(x, y)` (list 1's half of a bi-predicted unit).
+/// The AMVP list of reference `target` of `list` for prediction unit
+/// `pu` (list 1's half of a bi-predicted unit).
 #[must_use]
 pub fn amvp_candidates(
     grid: &Grid,
     col: Option<&Collocated<'_>>,
-    (x, y, size): (usize, usize, usize),
+    pu: &Block,
     references: &ReferenceDistances,
     (list, target): (List, u8),
 ) -> [Mv; AMVP_CANDIDATES] {
-    let spatial = Spatial::of(grid, x, y, size);
+    let spatial = Spatial::of(grid, pu);
     let source = references.collocated_list(list);
-    let temporal = || temporal_candidate(col, (x, y, size), (references.target(target), source));
+    let temporal = || temporal_candidate(col, pu, (references.target(target), source));
     amvp_list(&spatial, temporal, references, (list, target))
 }
 
@@ -634,6 +667,14 @@ mod tests {
     use super::*;
     use crate::grid::Cell;
 
+    /// The 8x8 CU at (8, 8).
+    const CU: Block = Block {
+        x: 8,
+        y: 8,
+        log2_width: 3,
+        log2_height: 3,
+    };
+
     fn inter(mv: Mv) -> Cell {
         inter_ref(mv, 0)
     }
@@ -658,7 +699,7 @@ mod tests {
         Motion::uni(mv, 0)
     }
 
-    fn lists(g: &Grid, at: (usize, usize, usize), len: usize) -> (MergeList, [Mv; 2]) {
+    fn lists(g: &Grid, at: &Block, len: usize) -> (MergeList, [Mv; 2]) {
         candidate_lists(g, None, at, (p_slice(len, &ReferenceDistances::one(1)), 0))
     }
 
@@ -669,7 +710,7 @@ mod tests {
         // Left and above neighbours with the same vector: only one entry.
         g.fill(0, 8, 8, inter(v));
         g.fill(8, 0, 8, inter(v));
-        let lists = lists(&g, (8, 8, 8), DEFAULT_MERGE_CANDIDATES);
+        let lists = lists(&g, &CU, DEFAULT_MERGE_CANDIDATES);
         assert_eq!(
             lists.0.motions().collect::<Vec<_>>(),
             [on_first(v), on_first(Mv::ZERO)]
@@ -685,12 +726,12 @@ mod tests {
         g.fill(0, 0, 8, inter(corner));
         // A1, B1, then B2 (A0 and B0 are not yet decoded or are outside),
         // then a zero candidate.
-        let long = lists(&g, (8, 8, 8), MAX_MERGE_CANDIDATES - 1);
+        let long = lists(&g, &CU, MAX_MERGE_CANDIDATES - 1);
         let expected = [left, above, corner, Mv::ZERO].map(on_first);
         assert_eq!(long.0.motions().collect::<Vec<_>>(), expected);
         assert_eq!(long.0.predicting(on_first(corner)).map(|(i, _)| i), Some(2));
         // Two candidates keep the first two.
-        let short = lists(&g, (8, 8, 8), DEFAULT_MERGE_CANDIDATES);
+        let short = lists(&g, &CU, DEFAULT_MERGE_CANDIDATES);
         assert_eq!(
             short.0.motions().collect::<Vec<_>>(),
             [on_first(left), on_first(above)]
@@ -704,7 +745,7 @@ mod tests {
         g.fill(0, 0, 16, inter(v));
         // Block (0, 8): no left neighbours, B0 = B1 = v; A takes B's vector
         // and the duplicate is removed.
-        let lists = lists(&g, (0, 8, 8), DEFAULT_MERGE_CANDIDATES);
+        let lists = lists(&g, &Block::square(0, 8, 3), DEFAULT_MERGE_CANDIDATES);
         assert_eq!(lists.1, [v, Mv::ZERO]);
     }
 
@@ -720,7 +761,7 @@ mod tests {
                 ..Cell::default()
             },
         );
-        let lists = lists(&g, (8, 8, 8), DEFAULT_MERGE_CANDIDATES);
+        let lists = lists(&g, &CU, DEFAULT_MERGE_CANDIDATES);
         assert_eq!(
             lists.0.motions().collect::<Vec<_>>(),
             [on_first(Mv::ZERO); 2]
@@ -735,7 +776,7 @@ mod tests {
         g.fill(0, 8, 8, inter_ref(v, 1));
         g.fill(8, 0, 8, inter_ref(v, 0));
         let refs = ReferenceDistances::two(1, 8);
-        let (merge, _) = candidate_lists(&g, None, (8, 8, 8), (p_slice(5, &refs), 0));
+        let (merge, _) = candidate_lists(&g, None, &CU, (p_slice(5, &refs), 0));
         let zero = |ref_idx| Motion::uni(Mv::ZERO, ref_idx);
         // A1, B1, then B2 (the decoded zero-motion cell above-left), then
         // the zero candidates with zeroIdx 0 and 1.
@@ -759,10 +800,55 @@ mod tests {
         let refs = ReferenceDistances::two(1, 4);
         // For ref_idx 0 (1 picture back) its vector is scaled by 1/4; for
         // ref_idx 1 it is used as it is.
-        let (_, first) = candidate_lists(&g, None, (8, 8, 8), (p_slice(2, &refs), 0));
+        let (_, first) = candidate_lists(&g, None, &CU, (p_slice(2, &refs), 0));
         assert_eq!(first, [Mv { x: 4, y: -2 }, Mv::ZERO]);
-        let (_, second) = candidate_lists(&g, None, (8, 8, 8), (p_slice(2, &refs), 1));
+        let (_, second) = candidate_lists(&g, None, &CU, (p_slice(2, &refs), 1));
         assert_eq!(second, [Mv { x: 16, y: -8 }, Mv::ZERO]);
+    }
+
+    /// The candidate lists of the halves of the 16x16 CU at (16, 16), every
+    /// 8x8 cell having a vector of its own: which neighbours are available
+    /// (§6.4.2), the first half that the second never merges with
+    /// (§8.5.3.2.3) but may predict from (§8.5.3.2.7), and never a unit
+    /// later in z-scan order.
+    #[test]
+    fn halves_take_their_neighbours_as_units_of_one_cu() {
+        let own = |x: usize, y: usize| Mv {
+            x: 16 * (x / 8 + 1) as i16,
+            y: 16 * (y / 8 + 1) as i16,
+        };
+        let mut g = Grid::new(64, 64);
+        for (x, y) in (0..64).map(|cell| (cell % 8 * 8, cell / 8 * 8)) {
+            g.fill(x, y, 8, inter(own(x, y)));
+        }
+        let cu = Block::square(16, 16, 4);
+        let first = Mv { x: 400, y: 0 };
+        let check = |g: &Grid, half: &Block, merge: [Mv; 4], amvp: [Mv; 2]| {
+            let refs = ReferenceDistances::one(1);
+            let lists = candidate_lists(g, None, half, (p_slice(4, &refs), 0));
+            assert_eq!(lists.0.vectors(), merge, "{half:?}");
+            assert_eq!(lists.1, amvp, "{half:?}");
+        };
+        let zero = Mv::ZERO;
+
+        let [top, bottom, _] = nc_encoder::PartitionShape::Horizontal.parts(&cu);
+        // A1, B1, A0, B2; B0 (32, 15) comes later.
+        let merge = [own(15, 23), own(31, 15), own(15, 24), own(15, 15)];
+        check(&g, &top, merge, [own(15, 24), own(31, 15)]);
+        let mut stacked = g.clone();
+        stacked.set_unit(&top, on_first(first), 0);
+        // A1, B2; B1 is the first half, A0 (15, 32) and B0 (32, 23) come later.
+        let merge = [own(15, 31), own(15, 23), zero, zero];
+        check(&stacked, &bottom, merge, [own(15, 31), first]);
+
+        let [left, right, _] = nc_encoder::PartitionShape::Vertical.parts(&cu);
+        // A1, B1, B0, B2; A0 (15, 32) comes later.
+        let merge = [own(15, 31), own(23, 15), own(24, 15), own(15, 15)];
+        check(&g, &left, merge, [own(15, 31), own(24, 15)]);
+        g.set_unit(&left, on_first(first), 0);
+        // B1, B2; A1 is the first half, A0 (23, 32) and B0 (32, 15) come later.
+        let merge = [own(31, 15), own(23, 15), zero, zero];
+        check(&g, &right, merge, [first, own(31, 15)]);
     }
 
     fn bi(l0: (Mv, u8), l1: (Mv, u8)) -> Motion {
@@ -793,7 +879,7 @@ mod tests {
             references: &refs,
             bi: true,
         };
-        let (merge, _) = candidate_lists(&g, None, (8, 8, 8), (slice, 0));
+        let (merge, _) = candidate_lists(&g, None, &CU, (slice, 0));
         // A1 (uni), B1 (bi), then B2 (the zero-motion cell above-left, uni):
         // combination (0, 1) takes A1's list 0 and B1's list 1, which are the
         // same picture and vector, so it is skipped; (1, 0) and (0, 2) need
@@ -822,9 +908,9 @@ mod tests {
         });
         g.fill(0, 8, 8, left);
         let refs = ReferenceDistances::one(1);
-        let l1 = amvp_candidates(&g, None, (8, 8, 8), &refs, (List::L1, 0));
+        let l1 = amvp_candidates(&g, None, &CU, &refs, (List::L1, 0));
         assert_eq!(l1, [Mv { x: -4, y: 4 }, Mv::ZERO]);
-        let l0 = amvp_candidates(&g, None, (8, 8, 8), &refs, (List::L0, 0));
+        let l0 = amvp_candidates(&g, None, &CU, &refs, (List::L0, 0));
         assert_eq!(l0, [Mv { x: 8, y: 0 }, Mv::ZERO]);
     }
 
@@ -838,7 +924,7 @@ mod tests {
             bi: true,
         };
         // No neighbours: the zero candidates predict from both lists.
-        let (merge, _) = candidate_lists(&g, None, (0, 0, 8), (slice, 0));
+        let (merge, _) = candidate_lists(&g, None, &Block::square(0, 0, 3), (slice, 0));
         let zero = bi((Mv::ZERO, 0), (Mv::ZERO, 0));
         assert_eq!(merge.get(0), zero);
         assert_eq!(merge.predicting(Motion::uni(Mv::ZERO, 0)), Some((0, zero)));

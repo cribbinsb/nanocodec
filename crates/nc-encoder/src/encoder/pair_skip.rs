@@ -22,19 +22,20 @@ use super::static_skip::SceneStatic;
 use super::{Encoder, FrameInputs};
 use crate::backend::CodecBackend;
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock, Survival};
-use crate::decision::leaf_extent;
+use crate::decision::{codes_alone, leaf_extent};
 use crate::partition::Block;
 use crate::static_test;
 
 /// Whether `node`, of a picture between two references, is asked for the skip:
-/// the codec has one, and the scene analysis finds the block static.
+/// the codec has one, the leaf codes its own residual, and the scene analysis
+/// finds the block static.
 #[inline]
 pub(super) fn asks<B: CodecBackend>(
     scene: &mut SceneStatic,
     frame: &FrameInputs<'_>,
     node: &Block,
 ) -> bool {
-    B::PAIR_SKIP.provided() && scene.of::<B>(frame, node)
+    B::PAIR_SKIP.provided() && codes_alone::<B>(node) && scene.of::<B>(frame, node)
 }
 
 impl<B: CodecBackend> Encoder<B> {

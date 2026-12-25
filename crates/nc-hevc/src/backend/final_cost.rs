@@ -100,31 +100,29 @@ impl HevcBackend {
         block: &Block,
     ) -> (f32, f32) {
         let tus = transform_units(block, self.info.max_transform_log2);
-        let tus = tus.as_slice();
+        let first = tus.iter().next().expect("a CU has a transform unit");
         let side = block.size();
         let mut neighbours = std::mem::take(&mut self.final_scratch.neighbours);
         let luma = recon.plane(PlaneIndex::Y);
         // A single transform block reads only coded neighbours: the
         // reconstruction itself, without a copy.
-        let refs_plane = if let [(_, _, log2), _, ..] = *tus {
+        let refs_plane = if tus.len() > 1 {
             let inside = source
                 .plane(PlaneIndex::Y)
                 .block(block.x, block.y, side, side);
-            neighbours.stage(luma, &inside, (block.x, block.y, side), 1 << log2)
+            neighbours.stage(luma, &inside, (block.x, block.y, side), 1 << first.2)
         } else {
             luma
         };
         let mode = SCREENED_MODES
             .into_iter()
-            .min_by_key(|&mode| {
-                self.intra_luma_sse((source, refs_plane), block, tus[0], mode, None)
-            })
+            .min_by_key(|&mode| self.intra_luma_sse((source, refs_plane), block, first, mode, None))
             .expect("four modes");
         let mut screened = std::mem::take(&mut self.final_scratch.screened);
         screened.prediction.resize(side * side, 0);
         let total: u64 = tus
             .iter()
-            .map(|&tu| {
+            .map(|tu| {
                 self.intra_luma_sse(
                     (source, refs_plane),
                     block,
@@ -201,7 +199,7 @@ impl HevcBackend {
         let mut texture = 0.0;
         let side = block.size();
         let src_plane = source.plane(PlaneIndex::Y);
-        for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
+        for (x, y, log2) in transform_units(block, self.info.max_transform_log2).iter() {
             let n = 1usize << log2;
             let start = (y - block.y) * side + x - block.x;
             let pred = PlaneView::new(&screened.prediction[start..], side, n, n)
@@ -224,7 +222,7 @@ impl HevcBackend {
         mv: Mv,
     ) -> f32 {
         let motion = Motion::uni(mv, self.active_ref);
-        let side = block.size();
+        let (width, height) = (block.width(), block.height());
         // The ranking's winner is already predicted (`cache_exact_luma`);
         // any other vector is predicted into the stage's own scratch, so
         // the winner's prediction stays for the coder.
@@ -236,14 +234,14 @@ impl HevcBackend {
         });
         let mut scratch = std::mem::take(&mut self.final_scratch.prediction);
         if !cached {
-            scratch.resize(side * side, 0);
+            scratch.resize(width * height, 0);
             predict_luma(
                 &self.dsp,
                 reference.plane(PlaneIndex::Y),
                 block.x,
                 block.y,
-                side,
-                side,
+                width,
+                height,
                 mv,
                 &mut scratch,
             );
@@ -257,7 +255,7 @@ impl HevcBackend {
         self.final_scratch.prediction = scratch;
         let merged = self.predictors(block).merge.predicting(motion).is_some();
         let mode_bits = self.mode_bits(block, &PredictionMode::Inter(mv));
-        self.coded_inter_cost(residual, merged, mode_bits)
+        self.coded_inter_cost(block, residual, merged, mode_bits)
     }
 
     /// The coded luma cost of `block` bi-predicted by the engine's `pair`
@@ -276,27 +274,28 @@ impl HevcBackend {
             ReferenceChoice::Primary | ReferenceChoice::Secondary => return None,
         };
         let motion = bi_motion(first_mv, second);
-        let side = block.size();
+        let (width, height) = (block.width(), block.height());
         let mut scratch = std::mem::take(&mut self.final_scratch.prediction);
-        scratch.resize(side * side, 0);
+        scratch.resize(width * height, 0);
         let kernels = self.dsp.at(nc_common::BitDepth::EIGHT);
         predict_samples(
             kernels,
             references[0].plane(PlaneIndex::Y),
             (block.x, block.y),
-            (side, side),
+            (width, height),
             first_mv,
             Component::Luma,
             &mut self.bi_first,
         );
-        let mut view = PlaneViewMut::new(&mut scratch, side, side, side).expect("CU prediction");
+        let mut view =
+            PlaneViewMut::new(&mut scratch, width, width, height).expect("CU prediction");
         predict_bi_into(
             kernels,
             references[1].plane(PlaneIndex::Y),
             (block.x, block.y),
             second.0,
             Component::Luma,
-            &self.bi_first[..side * side],
+            &self.bi_first[..width * height],
             &mut view,
         );
         let residual = self.luma_residual(source, block, &scratch);
@@ -307,7 +306,7 @@ impl HevcBackend {
             .predicting(motion)
             .is_some();
         let mode_bits = self.bi_mode_bits(block, motion);
-        Some(self.coded_inter_cost(residual, merged, mode_bits))
+        Some(self.coded_inter_cost(block, residual, merged, mode_bits))
     }
 
     /// The luma residual of inter `block` against `prediction` (the CU's
@@ -319,14 +318,14 @@ impl HevcBackend {
         block: &Block,
         prediction: &[u8],
     ) -> InterResidual {
-        let side = block.size();
+        let stride = block.width();
         let plane = source.plane(PlaneIndex::Y);
         let mut residual = InterResidual::default();
-        for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
+        for (x, y, log2) in transform_units(block, self.info.max_transform_log2).iter() {
             let n = 1usize << log2;
             let src = plane.block(x, y, n, n);
-            let start = (y - block.y) * side + x - block.x;
-            let pred = PlaneView::new(&prediction[start..], side, n, n)
+            let start = (y - block.y) * stride + x - block.x;
+            let pred = PlaneView::new(&prediction[start..], stride, n, n)
                 .expect("prediction covers the block");
             let cost = self.luma_residual_cost(&src, &pred, None, self.psy_rd);
             residual.distortion += cost.distortion;
@@ -338,9 +337,17 @@ impl HevcBackend {
     }
 
     /// Distortion plus λ times the bits of an inter CU with `residual`,
-    /// merged or not, whose prediction signals in `mode_bits`.
-    fn coded_inter_cost(&self, residual: InterResidual, merged: bool, mode_bits: f32) -> f32 {
+    /// merged or not, whose prediction signals in `mode_bits`. Half a CU
+    /// pays its own motion and residual only: the CU's flags are not its.
+    fn coded_inter_cost(
+        &self,
+        block: &Block,
+        residual: InterResidual,
+        merged: bool,
+        mode_bits: f32,
+    ) -> f32 {
         let bits = match (merged, residual.coded) {
+            _ if !block.is_square() => mode_bits + residual.bits,
             // A skip: no residual syntax at all.
             (true, false) => mode_bits,
             // Merge with residual: the prediction mode, partition and merge

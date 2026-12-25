@@ -17,7 +17,7 @@ use crate::transform::{
 };
 use crate::tx_partition::TxSplit;
 use crate::{mds3, tx_partition};
-use nc_common::{Picture, PlaneIndex, Source};
+use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{Av1TxType, BlockSize};
 use nc_encoder::{Block, CodecBackend, WorkGate};
 
@@ -275,8 +275,6 @@ impl Av1Backend {
         if whole_nonzero < min_nonzero {
             return (TxSplit::NONE, Some(sse));
         }
-        let (quarters, nonzero) = self.price_tx_quarters(n, block.log2_size() - 1, originals);
-        self.scratch.tree_trial = Some((*block, nonzero, originals));
         let ctx = tx_partition::split_context(
             &self.grids.txfm,
             block.x >> MI_LOG2,
@@ -285,12 +283,15 @@ impl Av1Backend {
             block.log2_size(),
         );
         let flag = &self.cdfs.txfm_split[ctx];
-        let split_bits = flag.bits(1) - flag.bits(0);
+        let split_cost = self.lambda() * (flag.bits(1) - flag.bits(0));
         // The unsplit block may also drop its residual (distortion = the
         // prediction SSE, as the residual RD checks in `code_plane` price
         // it), so the split must beat the cheaper of coding and not coding.
         let unsplit = whole.min(sse as f32);
-        let split = if quarters + self.lambda() * split_bits < unsplit {
+        let wins = |quarters: f32| quarters + split_cost < unsplit;
+        let trial = self.price_tx_quarters((&src, &pred), block.log2_size() - 1, originals, wins);
+        self.scratch.tree_trial = trial.map(|nonzero| (*block, nonzero, originals));
+        let split = if trial.is_some() {
             TxSplit {
                 split: true,
                 quadrants: [false; 4],
@@ -301,25 +302,46 @@ impl Av1Backend {
         (split, Some(sse))
     }
 
-    /// The four `half`-sized quarter transforms of the residual in
-    /// `scratch.tree_residual` (row stride `n`), priced as
-    /// [`Self::tree_transform_cost`] prices them: their summed cost and
-    /// each one's nonzero count. Their levels (and, with `originals`, their
-    /// coefficients) are kept for `code_luma_tree` if the split wins.
-    fn price_tx_quarters(&mut self, n: usize, half: u8, originals: bool) -> (f32, [u32; 4]) {
-        let step = 1 << half;
-        let quarter_area = {
-            let coded = TxSize::from_log2(half)
-                .expect("supported transform size")
-                .coded_size();
-            coded * coded
-        };
+    /// Price the four `half`-sized quarter transforms of the residual of
+    /// `src` against `pred` (in `scratch.tree_residual`, packed), and return
+    /// each one's nonzero count if the split `wins` with their summed cost.
+    /// Their levels (and, with `originals`, their coefficients) are then kept
+    /// for `code_luma_tree`. No cost is negative, so a sum that no longer
+    /// wins never will: the quarters after it are not transformed.
+    fn price_tx_quarters(
+        &mut self,
+        (src, pred): (&PlaneView<'_>, &PlaneView<'_>),
+        half: u8,
+        originals: bool,
+        wins: impl Fn(f32) -> bool,
+    ) -> Option<[u32; 4]> {
+        let tx = TxSize::from_log2(half).expect("supported transform size");
+        let side = tx.size();
+        let stride = 2 * side;
+        let size = BlockSize::new(side, side).expect("square transform size");
+        let quarter_area = tx.coded_size() * tx.coded_size();
         let mut quarters = 0.0;
         let mut nonzero = [0_u32; 4];
         for (i, count) in nonzero.iter_mut().enumerate() {
-            let (cost, n_quarter) =
-                self.tree_transform_cost(n, ((i % 2) * step, (i / 2) * step), half);
+            let (x, y) = ((i % 2) * side, (i / 2) * side);
+            let [src, pred] = [src, pred].map(|view| {
+                view.sub_view(x, y, side, side)
+                    .expect("quarter inside the block")
+            });
+            let sse = self.dsp.variance(size, &src, &pred).sse;
+            let (cost, n_quarter) = self.residual_cost(
+                tx,
+                PlaneIndex::Y,
+                true,
+                DC_PRED,
+                u64::from(sse),
+                CoefficientRate::Coded,
+                Some((stride, y * stride + x)),
+            );
             quarters += cost;
+            if !wins(quarters) {
+                return None;
+            }
             *count = n_quarter;
             // `code_luma_tree` reuses each quarter's levels (and, for the
             // trellis, coefficients) if the split wins.
@@ -332,38 +354,7 @@ impl Av1Backend {
                     .copy_from_slice(&scratch.original_coefficients[..quarter_area]);
             }
         }
-        (quarters, nonzero)
-    }
-
-    /// Estimated cost (and nonzero count) of the `tx_log2` inter luma
-    /// transform at `offset` in the block residual (`scratch.tree_residual`,
-    /// row stride `stride`).
-    fn tree_transform_cost(
-        &mut self,
-        stride: usize,
-        (x, y): (usize, usize),
-        tx_log2: u8,
-    ) -> (f32, u32) {
-        let tx = TxSize::from_log2(tx_log2).expect("supported transform size");
-        let t = tx.size();
-        let offset = y * stride + x;
-        let mut sse = 0_u64;
-        for row in 0..t {
-            let from = &self.scratch.tree_residual[offset + row * stride..][..t];
-            sse += from
-                .iter()
-                .map(|&r| u64::from((i32::from(r) * i32::from(r)).unsigned_abs()))
-                .sum::<u64>();
-        }
-        self.residual_cost(
-            tx,
-            PlaneIndex::Y,
-            true,
-            DC_PRED,
-            sse,
-            CoefficientRate::Coded,
-            Some((stride, offset)),
-        )
+        Some(nonzero)
     }
 
     /// Predict, transform, quantise and reconstruct the luma of an inter

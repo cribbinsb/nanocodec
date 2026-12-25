@@ -7,7 +7,6 @@ decision.codec_subpel_seed_lambdas
 decision.subpel_move_bias
 decision.intra_gate_variance
 planner.split_rate_factor
-planner.depth_removal_qp_scale
 analysis.skip_hme_sad_per_pixel
 av2.interp_search_max_gain
 av2.inter_split_min_nonzero int

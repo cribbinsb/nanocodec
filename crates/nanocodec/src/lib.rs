@@ -72,7 +72,7 @@
 //! ```
 //!
 //! [`preset_params`] gives the parameters of a named speed preset
-//! (`veryfast` to `slow`) to put in [`EncoderConfig::params`].
+//! (`ultrafast` to `veryslow`) to put in [`EncoderConfig::params`].
 #![forbid(unsafe_code)]
 
 /// Picture buffers, borrowed raw frames, bit writing and errors

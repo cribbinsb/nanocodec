@@ -199,6 +199,23 @@ impl IntraLuma {
     }
 }
 
+/// `prediction_unit()` of an inter CU (§7.3.8.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitMotion {
+    /// `merge_flag` 1.
+    Merge {
+        /// Merge candidate index.
+        merge_idx: usize,
+    },
+    /// `merge_flag` 0: the lists of [`CuKind::Amvp`].
+    Amvp {
+        /// List 0.
+        l0: AmvpList,
+        /// List 1 of a bi-predicted unit (B slices only).
+        l1: Option<AmvpList>,
+    },
+}
+
 /// How a CU is coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CuKind {
@@ -228,6 +245,13 @@ pub enum CuKind {
         /// List 1 of a bi-predicted unit (B slices only); `None` codes
         /// `PRED_L0` there.
         l1: Option<AmvpList>,
+    },
+    /// Two prediction units over one transform tree, the two
+    /// [`Item::Unit`]s after the CU's item: within it they would double
+    /// every item's size, for few CUs.
+    Halves {
+        /// `PART_2NxN` (the units stacked); else `PART_Nx2N`.
+        stacked: bool,
     },
 }
 
@@ -389,6 +413,17 @@ pub enum Item {
     },
     /// A coding unit.
     Cu(CuRecord),
+    /// A prediction unit of the [`CuKind::Halves`] before it, in `partIdx`
+    /// order.
+    Unit(UnitMotion),
+}
+
+/// The two [`Item::Unit`]s that `after` a [`CuKind::Halves`] starts with.
+fn units_of_halves(after: &[Item]) -> [UnitMotion; 2] {
+    match *after {
+        [Item::Unit(first), Item::Unit(second), ..] => [first, second],
+        _ => unreachable!("a CU of two halves is followed by its units"),
+    }
 }
 
 /// Write `slice_segment_data()` for `items` and return its bits, including
@@ -418,7 +453,8 @@ pub fn write_slice_data(
     let mut ctx = Contexts::for_slice(slice, qp);
     let mut group = block_qp.then(|| QuantGroup::new(qp));
     let mut first_ctu = true;
-    for item in items {
+    let mut items = items.iter();
+    while let Some(item) = items.next() {
         match item {
             Item::Ctu { x, y } => {
                 if let Some(group) = group.as_mut() {
@@ -450,13 +486,20 @@ pub fn write_slice_data(
                     group,
                     qp: i32::from(grid.at(cu.block.x, cu.block.y).qp),
                 });
+                let cu = (cu, items.as_slice());
                 write_cu(&mut w, &mut ctx, grid, &tables, slice, cu, &mut qp);
                 if let Some(CuQp { group, qp }) = qp {
-                    let residual = cu.tus.units(tables.units).iter().any(TransformUnit::coded);
+                    let residual =
+                        cu.0.tus
+                            .units(tables.units)
+                            .iter()
+                            .any(TransformUnit::coded);
                     let coded = group.finish_cu(qp, residual);
                     debug_assert_eq!(coded, qp, "recorded QpY disagrees with the deltas");
                 }
             }
+            // Written with the CU before them.
+            Item::Unit(_) => {}
         }
     }
     // end_of_slice_segment_flag = 1, then rbsp_slice_segment_trailing_bits().
@@ -519,13 +562,14 @@ struct Tables<'a> {
     merge_candidates: usize,
 }
 
+/// Write `coding_unit()` (§7.3.8.5) of `cu`, `after` it the later items.
 fn write_cu<W: CuSink>(
     w: &mut W,
     ctx: &mut Contexts,
     grid: &Grid,
     tables: &Tables<'_>,
     slice: SliceKind,
-    cu: &CuRecord,
+    (cu, after): (&CuRecord, &[Item]),
     qp: &mut Option<CuQp<'_>>,
 ) {
     let block = &cu.block;
@@ -557,8 +601,7 @@ fn write_cu<W: CuSink>(
         CuKind::Merge { merge_idx } => {
             w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
             w.encode_bin(&mut ctx.part_mode, true); // PART_2Nx2N
-            w.encode_bin(&mut ctx.merge_flag, true);
-            write_merge_idx(w, ctx, merge_idx, tables.merge_candidates);
+            write_merge_unit(w, ctx, tables, merge_idx);
             // rqt_root_cbf is inferred 1 for a merged 2Nx2N CU.
             write_transform_tree(
                 w,
@@ -573,35 +616,97 @@ fn write_cu<W: CuSink>(
         CuKind::Amvp { l0, l1 } => {
             w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
             w.encode_bin(&mut ctx.part_mode, true); // PART_2Nx2N
-            w.encode_bin(&mut ctx.merge_flag, false);
-            if slice == SliceKind::Bi {
-                write_inter_pred_idc(w, ctx, block, l1.is_some());
-            }
-            l0.write(w, ctx);
-            if let Some(l1) = l1 {
-                // `mvd_l1_zero_flag` is 0: list 1's difference is coded.
-                l1.write(w, ctx);
-            }
-            let residual = cu.tus.units(tables.units).iter().any(TransformUnit::coded);
-            w.encode_bin(&mut ctx.rqt_root_cbf, residual);
-            if residual {
-                write_transform_tree(
-                    w,
-                    ctx,
-                    tables,
-                    block,
-                    cu.tus.units(tables.units),
-                    TreeKind::Inter,
-                    qp,
-                );
-            }
+            write_amvp_unit(w, ctx, slice, block, (l0, l1));
+            write_inter_residual(w, ctx, tables, cu, qp);
+        }
+        CuKind::Halves { stacked } => {
+            write_halves(w, ctx, tables, slice, (cu, stacked, after), qp);
         }
     }
 }
 
-/// `inter_pred_idc` of a 2Nx2N prediction unit of `block` (§9.3.4.2.2,
-/// Table 9-41): bin 0 (context `CtDepth`) is 1 for `PRED_BI`; otherwise bin
-/// 1 (the last context) is 0 for `PRED_L0`, the only uni-prediction coded.
+/// A [`CuKind::Halves`] after its `cu_skip_flag`, `after` it its units first.
+/// Out of line: most CUs are whole.
+#[inline(never)]
+fn write_halves<W: CuSink>(
+    w: &mut W,
+    ctx: &mut Contexts,
+    tables: &Tables<'_>,
+    slice: SliceKind,
+    (cu, stacked, after): (&CuRecord, bool, &[Item]),
+    qp: &mut Option<CuQp<'_>>,
+) {
+    w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
+    // part_mode without asymmetric partitions (Table 9-43): "01" for
+    // PART_2NxN, "00" for PART_Nx2N.
+    w.encode_bin(&mut ctx.part_mode, false);
+    w.encode_bin(&mut ctx.part_mode_direction, stacked);
+    for unit in units_of_halves(after) {
+        match unit {
+            UnitMotion::Merge { merge_idx } => write_merge_unit(w, ctx, tables, merge_idx),
+            UnitMotion::Amvp { l0, l1 } => write_amvp_unit(w, ctx, slice, &cu.block, (l0, l1)),
+        }
+    }
+    write_inter_residual(w, ctx, tables, cu, qp);
+}
+
+/// `prediction_unit()` (§7.3.8.6) of a merged unit.
+#[allow(clippy::inline_always)] // The hot caller is one CU kind of three.
+#[inline(always)]
+fn write_merge_unit<W: CuSink>(
+    w: &mut W,
+    ctx: &mut Contexts,
+    tables: &Tables<'_>,
+    merge_idx: usize,
+) {
+    w.encode_bin(&mut ctx.merge_flag, true);
+    write_merge_idx(w, ctx, merge_idx, tables.merge_candidates);
+}
+
+/// `prediction_unit()` (§7.3.8.6) of an AMVP unit of the CU `block`.
+#[allow(clippy::inline_always)] // The hot caller is one CU kind of three.
+#[inline(always)]
+fn write_amvp_unit<W: CuSink>(
+    w: &mut W,
+    ctx: &mut Contexts,
+    slice: SliceKind,
+    block: &Block,
+    (l0, l1): (AmvpList, Option<AmvpList>),
+) {
+    w.encode_bin(&mut ctx.merge_flag, false);
+    if slice == SliceKind::Bi {
+        write_inter_pred_idc(w, ctx, block, l1.is_some());
+    }
+    l0.write(w, ctx);
+    if let Some(l1) = l1 {
+        // `mvd_l1_zero_flag` is 0: list 1's difference is coded.
+        l1.write(w, ctx);
+    }
+}
+
+/// `rqt_root_cbf` and, if any unit is coded, the transform tree
+/// of an inter CU that is not one merged unit (§7.3.8.5).
+#[allow(clippy::inline_always)] // The hot caller is one CU kind of three.
+#[inline(always)]
+fn write_inter_residual<W: CuSink>(
+    w: &mut W,
+    ctx: &mut Contexts,
+    tables: &Tables<'_>,
+    cu: &CuRecord,
+    qp: &mut Option<CuQp<'_>>,
+) {
+    let tus = cu.tus.units(tables.units);
+    let residual = tus.iter().any(TransformUnit::coded);
+    w.encode_bin(&mut ctx.rqt_root_cbf, residual);
+    if residual {
+        write_transform_tree(w, ctx, tables, &cu.block, tus, TreeKind::Inter, qp);
+    }
+}
+
+/// `inter_pred_idc` of a prediction unit of the CU `block` (§9.3.4.2.2,
+/// Table 9-41; no unit here is 8x4 or 4x8, which code bin 1 alone): bin 0
+/// (context `CtDepth`) is 1 for `PRED_BI`; otherwise bin 1 (the last context)
+/// is 0 for `PRED_L0`, the only uni-prediction coded.
 fn write_inter_pred_idc<W: CuSink>(w: &mut W, ctx: &mut Contexts, block: &Block, bi: bool) {
     let ct_depth = LOG2_CTB as usize - usize::from(block.log2_size());
     w.encode_bin(&mut ctx.inter_pred_idc[ct_depth], bi);
@@ -918,9 +1023,9 @@ impl CuSink for BitEstimator<'_> {
     }
 }
 
-/// Estimated bits of CU `cu` of a `slice` slice written at contexts `ctx`
-/// (which adapt), without `cu_qp_delta`: the CU writer run on a
-/// [`BitEstimator`].
+/// Estimated bits of CU `cu` (with the items after it) of a `slice` slice
+/// written at contexts `ctx` (which adapt), without `cu_qp_delta`: the CU
+/// writer run on a [`BitEstimator`].
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn estimate_cu_bits(
@@ -930,7 +1035,7 @@ pub fn estimate_cu_bits(
     (levels, units): (&LevelStore, &[TransformUnit]),
     transform: TransformSyntax<'_>,
     (merge_candidates, slice): (usize, SliceKind),
-    cu: &CuRecord,
+    cu: (&CuRecord, &[Item]),
 ) -> f32 {
     let tables = Tables {
         transform,

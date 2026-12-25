@@ -4,14 +4,17 @@
 
 use super::references::Predictors;
 use super::residual::{
-    TuPositions, chroma_quadrants, coarse_energy, copy_square, plane_rect, transform_units,
+    TuPositions, chroma_quadrants, coarse_energy, copy_square, plane_area, plane_rect,
+    transform_units,
 };
 use super::{HevcBackend, Predicted, Quantisation};
 use crate::grid::Cell;
 use crate::inter::{Component, predict_bi_into, predict_chroma, predict_luma, predict_samples};
 use crate::mvpred::{ListMotion, Motion};
 use crate::scan::ScanKind;
-use crate::syntax::{AmvpList, CuKind, MVD_EG_ORDER, PlaneResidual, TransformUnit, TransformUnits};
+use crate::syntax::{
+    AmvpList, CuKind, MVD_EG_ORDER, PlaneResidual, TransformUnit, TransformUnits, UnitMotion,
+};
 use crate::transform::forward_bound;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp};
@@ -98,7 +101,32 @@ impl HevcBackend {
         })
     }
 
-    /// An inter CU predicted with `mv` from `reference`.
+    /// The SSE limit per sample of the early merge `block` was decided with
+    /// at `motion`, if any: this decision's hint, or the one a replayed
+    /// re-code repeats while `motion` is still merge candidate 0 (a
+    /// neighbour may have changed between intra and inter at the re-code's
+    /// quantizer).
+    fn early_merge_limit(
+        &mut self,
+        block: &Block,
+        motion: Motion,
+        predictors: &Predictors,
+    ) -> Option<f32> {
+        let decided = self
+            .early_merge
+            .take()
+            .filter(|hint| hint.matches(self.frame_index, block, motion))
+            .map(|hint| hint.sse_per_sample);
+        let limit = decided.or_else(|| {
+            self.leaf_choices
+                .replayed_early_merge()
+                .filter(|_| predictors.merge.get(0).as_uni() == Some(motion))
+        })?;
+        self.leaf_choices.note_early_merge(limit);
+        Some(limit)
+    }
+
+    /// An inter CU, or half of one, predicted with `mv` from `reference`.
     pub(super) fn encode_inter_cu(
         &mut self,
         block: &Block,
@@ -107,11 +135,15 @@ impl HevcBackend {
         reference: &Picture,
         recon: &mut Picture,
     ) {
+        let motion = Motion::uni(mv, self.active_ref);
+        if !block.is_square() {
+            self.predict_inter_cu(block, mv, reference);
+            return self.code_half(block, motion, source, recon);
+        }
         let predictors = self
             .current
             .get(block, self.active_ref)
             .unwrap_or_else(|| self.predictors(block));
-        let motion = Motion::uni(mv, self.active_ref);
         if self.still_skipped.take() == Some((block.x, block.y)) {
             // `try_static_skip` wrote the reconstruction (the co-located
             // reference samples); only the syntax remains.
@@ -120,13 +152,8 @@ impl HevcBackend {
             return;
         }
         self.predict_inter_cu(block, mv, reference);
-        let hint = self
-            .early_merge
-            .take()
-            .filter(|hint| hint.matches(self.frame_index, block, motion));
-        if hint.is_some_and(|hint| {
-            self.early_merge_chroma_confident(block, source, hint.sse_per_sample)
-        }) {
+        let limit = self.early_merge_limit(block, motion, &predictors);
+        if limit.is_some_and(|limit| self.early_merge_chroma_confident(block, source, limit)) {
             // Prediction remains normative. Chroma must independently pass:
             // quiet luma does not imply quiet colour residuals. A failed UV
             // check retains normal residual coding for the early-selected MV.
@@ -147,11 +174,12 @@ impl HevcBackend {
             self.push_cu(block, CuKind::Skip { merge_idx: 0 }, &[]);
             return;
         }
-        let tus = self.code_inter_residual(block, source, recon);
+        let mut tus = TransformUnits::default();
+        self.code_inter_residual(block, source, recon, &mut tus);
         self.record_inter_cu(block, motion, &predictors, &tus);
     }
 
-    /// A bi-predicted CU (B slices): `motion`'s list 0 half from
+    /// A bi-predicted CU, or half of one (B slices): `motion`'s list 0 half from
     /// `references[0]`, its list 1 half from `references[1]`.
     pub(super) fn encode_bi_cu(
         &mut self,
@@ -161,10 +189,6 @@ impl HevcBackend {
         references: [&Picture; 2],
         recon: &mut Picture,
     ) {
-        let predictors = self
-            .current
-            .get(block, motion.ref_idx)
-            .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
         let reuse_luma = self.take_cached_luma(block, motion);
         predict_bi_cu(
             &self.dsp,
@@ -173,31 +197,39 @@ impl HevcBackend {
             references,
             (&mut self.bi_first, &mut self.inter_pred),
         );
-        let tus = self.code_inter_residual(block, source, recon);
+        if !block.is_square() {
+            return self.code_half(block, motion, source, recon);
+        }
+        let predictors = self
+            .current
+            .get(block, motion.ref_idx)
+            .unwrap_or_else(|| self.predictors_for(block, motion.ref_idx));
+        let mut tus = TransformUnits::default();
+        self.code_inter_residual(block, source, recon, &mut tus);
         self.record_inter_cu(block, motion, &predictors, &tus);
     }
 
     /// Code the residual of an inter CU from its prediction (`inter_pred`)
-    /// and write its reconstruction.
-    fn code_inter_residual(
+    /// into `tus` (empty; filled in place, being too wide to return) and
+    /// write its reconstruction.
+    pub(super) fn code_inter_residual(
         &mut self,
         block: &Block,
         source: &Source<'_>,
         recon: &mut Picture,
-    ) -> TransformUnits {
+        tus: &mut TransformUnits,
+    ) {
         if self.tools.inter_tu_split {
-            self.code_inter_tree(block, source, recon)
+            self.code_inter_tree(block, source, recon, tus);
         } else {
             // The whole CU's prediction is copied once (long rows); its
             // uncoded transform blocks then need no copy of their own. Exact;
             // HEVC Fast Jetson time -1.3% (4 clips), x86 P instructions
             // 0.0% crowd09 / -1.3% lowlight_city_night.
             self.place_prediction(block, recon);
-            let mut tus = TransformUnits::default();
-            for &position in self.inter_transform_units(block, source).as_slice() {
+            for position in self.inter_transform_units(block, source).iter() {
                 tus.push(self.code_inter_tu(block, position, source, recon));
             }
-            tus
         }
     }
 
@@ -205,7 +237,7 @@ impl HevcBackend {
     /// residual path lays them out, every block uncoded).
     fn uncoded_transform_units(&self, block: &Block) -> TransformUnits {
         let mut tus = TransformUnits::default();
-        for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
+        for (x, y, log2) in transform_units(block, self.info.max_transform_log2).iter() {
             tus.push(TransformUnit {
                 x,
                 y,
@@ -228,27 +260,12 @@ impl HevcBackend {
         predictors: &Predictors,
         tus: &TransformUnits,
     ) {
-        debug_assert_eq!(predictors.ref_idx, motion.ref_idx);
         let residual = tus.as_slice().iter().any(TransformUnit::coded);
-        // A merge candidate predicting the same samples is coded instead,
-        // and its motion is the unit's (what later units derive from).
-        let (merge_idx, motion) = match predictors.merge.predicting(motion) {
-            Some((index, candidate)) => (Some(index), candidate),
-            None => (None, motion),
-        };
-        let kind = match merge_idx {
-            Some(merge_idx) if !residual => CuKind::Skip { merge_idx },
-            Some(merge_idx) => CuKind::Merge { merge_idx },
-            None => {
-                let l0_ref = (self.reference_list.count() > 1).then_some(motion.ref_idx);
-                let l0 = amvp_choice(motion.mv, l0_ref, &predictors.amvp);
-                let l1 = motion.l1.map(|l1| {
-                    let candidates = self.l1_amvp(block, l1.ref_idx);
-                    let l1_ref = self.codes_ref_idx_l1().then_some(l1.ref_idx);
-                    amvp_choice(l1.mv, l1_ref, &candidates)
-                });
-                CuKind::Amvp { l0, l1 }
-            }
+        let (motion, unit) = self.unit_motion(block, motion, predictors);
+        let kind = match unit {
+            UnitMotion::Merge { merge_idx } if !residual => CuKind::Skip { merge_idx },
+            UnitMotion::Merge { merge_idx } => CuKind::Merge { merge_idx },
+            UnitMotion::Amvp { l0, l1 } => CuKind::Amvp { l0, l1 },
         };
         let skip = matches!(kind, CuKind::Skip { .. });
         let cell = Cell {
@@ -260,6 +277,34 @@ impl HevcBackend {
         };
         self.record_cu(block, cell, tus.as_slice());
         self.push_cu(block, kind, tus.as_slice());
+    }
+
+    /// The syntax of prediction unit `block` with `motion` (merge or AMVP),
+    /// and its motion as coded.
+    ///
+    /// Inlined for the whole CU's sake: its result is wide.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(super) fn unit_motion(
+        &mut self,
+        block: &Block,
+        motion: Motion,
+        predictors: &Predictors,
+    ) -> (Motion, UnitMotion) {
+        debug_assert_eq!(predictors.ref_idx, motion.ref_idx);
+        // A merge candidate predicting the same samples is coded instead,
+        // and its motion is the unit's (what later units derive from).
+        if let Some((merge_idx, candidate)) = predictors.merge.predicting(motion) {
+            return (candidate, UnitMotion::Merge { merge_idx });
+        }
+        let l0_ref = (self.reference_list.count() > 1).then_some(motion.ref_idx);
+        let l0 = amvp_choice(motion.mv, l0_ref, &predictors.amvp);
+        let l1 = motion.l1.map(|l1| {
+            let candidates = self.l1_amvp(block, l1.ref_idx);
+            let l1_ref = self.codes_ref_idx_l1().then_some(l1.ref_idx);
+            amvp_choice(l1.mv, l1_ref, &candidates)
+        });
+        (motion, UnitMotion::Amvp { l0, l1 })
     }
 
     /// Copy the inter prediction of `block` (all planes) into `recon`.
@@ -347,7 +392,7 @@ impl HevcBackend {
             return base;
         }
         let mut out = TuPositions::default();
-        for &(x, y, log2) in base.as_slice() {
+        for (x, y, log2) in base.iter() {
             if log2 == 5 && self.prefer_tu16(block, source, x, y) {
                 for child in (Block::square(x, y, 5)).quadrants() {
                     out.push((child.x, child.y, child.log2_size()));
@@ -469,7 +514,7 @@ pub(super) fn mvd_bits(mv: Mv, pred: Mv) -> f32 {
 
 /// Motion-compensated prediction of all three planes of `block` from
 /// `reference` with `mv`, into `planes` (row-major, one per plane, each at
-/// least the CU's size; reused across CUs).
+/// least the block's size; reused across CUs).
 pub(super) fn predict_cu(
     dsp: &Dsp,
     block: &Block,
@@ -485,7 +530,7 @@ pub(super) fn predict_cu(
         if plane == PlaneIndex::Y && reuse_luma {
             continue;
         }
-        let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
+        let (x, y, width, height) = plane_area(plane, block);
         let predict = if plane == PlaneIndex::Y {
             predict_luma
         } else {
@@ -496,10 +541,10 @@ pub(super) fn predict_cu(
             reference.plane(plane),
             x,
             y,
-            n,
-            n,
+            width,
+            height,
             mv,
-            &mut pred[..n * n],
+            &mut pred[..width * height],
         );
     }
 }
@@ -529,7 +574,8 @@ fn predict_bi_cu(
     let kernels = dsp.at(nc_common::BitDepth::EIGHT);
     let planes = PlaneIndex::ALL.into_iter().zip(planes);
     for (plane, pred) in planes.skip(usize::from(reuse_luma)) {
-        let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
+        let (x, y, width, height) = plane_area(plane, block);
+        let area = width * height;
         let component = if plane == PlaneIndex::Y {
             Component::Luma
         } else {
@@ -539,19 +585,20 @@ fn predict_bi_cu(
             kernels,
             references[0].plane(plane),
             (x, y),
-            (n, n),
+            (width, height),
             motion.mv,
             component,
             first,
         );
-        let mut dst = PlaneViewMut::new(&mut pred[..n * n], n, n, n).expect("CU prediction");
+        let mut dst = PlaneViewMut::new(&mut pred[..area], width, width, height)
+            .expect("the block's prediction");
         predict_bi_into(
             kernels,
             references[1].plane(plane),
             (x, y),
             l1.mv,
             component,
-            &first[..n * n],
+            &first[..area],
             &mut dst,
         );
     }

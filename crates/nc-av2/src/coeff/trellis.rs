@@ -38,7 +38,7 @@ use super::levels::{
 };
 use super::models::BaseFamily;
 use super::symbols::{Pricer, high_range_bits};
-use super::tcq::MAX_CANDIDATES as MAX_TCQ_LEVELS;
+use super::tcq_search::MAX_CANDIDATES as MAX_TCQ_LEVELS;
 use super::{
     Block, Context, Kind, MAX_LEVEL, PLANE_Y, TxSize, TxType, code_eob, code_tx_type, models,
 };
@@ -47,9 +47,9 @@ use crate::transform::{self, Qindices};
 
 /// Diagonals the context state holds: the current one and the two its
 /// contexts read.
-const STATE_DIAGONALS: usize = 3;
+pub(super) const STATE_DIAGONALS: usize = 3;
 /// The current and next two anti-diagonals' slots by diagonal.
-const DIAGONAL_SLOTS: [[u8; STATE_DIAGONALS]; 2 * MAP_STRIDE] = {
+pub(super) const DIAGONAL_SLOTS: [[u8; STATE_DIAGONALS]; 2 * MAP_STRIDE] = {
     let mut slots = [[0; STATE_DIAGONALS]; 2 * MAP_STRIDE];
     let mut diagonal = 0;
     while diagonal < slots.len() {
@@ -232,8 +232,6 @@ impl ContextState {
 /// path's contexts needs besides the context's model costs.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct TcqSymbols {
-    /// Whether the levels are the block's last coded one.
-    last: bool,
     count: usize,
     /// Each level's base symbol.
     base: [u8; MAX_TCQ_LEVELS],
@@ -241,7 +239,7 @@ pub(super) struct TcqSymbols {
     /// range.
     low_range: [Option<u8>; MAX_TCQ_LEVELS],
     /// Whether any level's does.
-    reaches_low_range: bool,
+    pub(super) reaches_low_range: bool,
     /// Each level's sign and high-range remainder, in 1/512 bit.
     extra_q9: [u32; MAX_TCQ_LEVELS],
 }
@@ -390,7 +388,6 @@ impl<'a> RateModel<'a> {
         };
         let offset = u32::from(last);
         let mut symbols = TcqSymbols {
-            last,
             count: levels.len(),
             ..TcqSymbols::default()
         };
@@ -414,86 +411,20 @@ impl<'a> RateModel<'a> {
         symbols
     }
 
-    /// What decides the price of the TCQ levels `symbols` describes at
-    /// `scan_pos` (not the last) on the path whose contexts are `state`,
-    /// when one number does: levels short of the low range are priced by
-    /// their base context alone, which the neighbours' magnitude
-    /// ([`levels::luma_base_magnitude`]) sets. Equal keys at a position
-    /// give equal [`Self::tcq_rates`].
-    pub(super) fn tcq_key(
-        &self,
-        state: &ContextState,
-        scan_pos: usize,
-        symbols: &TcqSymbols,
-    ) -> Option<usize> {
-        debug_assert!(!symbols.last);
-        if symbols.reaches_low_range {
-            return None;
-        }
-        let at = self.positions[scan_pos];
-        Some(levels::luma_base_magnitude(
-            state.neighbours(at),
-            at,
-            at.region(PLANE_Y),
-        ))
-    }
-
-    /// [`Self::tcq_rates`] for a path whose price key ([`Self::tcq_key`])
-    /// is `key`: the levels' base context follows from it without the
-    /// path's neighbours.
-    pub(super) fn tcq_rates_by_key(
-        &mut self,
-        (scan_pos, upper): (usize, bool),
-        key: usize,
-        symbols: &TcqSymbols,
-        bits: &mut [f32],
-    ) {
-        debug_assert!(!symbols.last && !symbols.reaches_low_range);
-        let at = self.positions[scan_pos];
-        let region = at.region(PLANE_Y);
-        let family = BaseFamily {
-            region,
-            last: false,
-            upper,
-        };
-        let context = key + levels::luma_base_offset(at);
-        for (i, out) in bits[..symbols.count].iter_mut().enumerate() {
-            let q9 =
-                self.base_cost(family, context, usize::from(symbols.base[i])) + symbols.extra_q9[i];
-            *out = q9 as f32 / COST_UNITS_PER_BIT as f32;
-        }
-    }
-
-    /// The bits of the TCQ levels `symbols` describes at `scan_pos` on the
-    /// path whose contexts are `state`, under the quantizer `upper` selects
-    /// (which also selects the base models, except for the last
-    /// coefficient's).
+    /// The bits of the TCQ levels `symbols` describes, in `family`'s base
+    /// model in `base_context` and, for levels that reach the low range, in
+    /// `low_range_context` (needed only when some level does).
+    #[inline]
     pub(super) fn tcq_rates(
         &mut self,
-        state: &ContextState,
-        (scan_pos, upper): (usize, bool),
+        family: BaseFamily,
+        (base_context, low_range_context): (usize, usize),
         symbols: &TcqSymbols,
-        bits: &mut [f32],
-    ) {
-        let at = self.positions[scan_pos];
-        let region = at.region(PLANE_Y);
-        let last = symbols.last;
-        debug_assert_eq!(last, state.diagonal == NO_DIAGONAL);
-        let neighbours = state.neighbours(at);
-        let base_context = if last {
-            levels::last_base_context(scan_pos, self.block.tx)
-        } else {
-            levels::base_context(neighbours, at, region, PLANE_Y)
-        };
-        let family = BaseFamily {
-            region,
-            last,
-            upper: upper && !last,
-        };
-        let low_range = symbols.reaches_low_range.then(|| {
-            let context = levels::low_range_context(neighbours, at, region);
-            self.low_range_costs(region, context)
-        });
+    ) -> [f32; MAX_TCQ_LEVELS] {
+        let low_range = symbols
+            .reaches_low_range
+            .then(|| self.low_range_costs(family.region, low_range_context));
+        let mut bits = [0.0; MAX_TCQ_LEVELS];
         for (i, out) in bits[..symbols.count].iter_mut().enumerate() {
             let mut q9 = self.base_cost(family, base_context, usize::from(symbols.base[i]))
                 + symbols.extra_q9[i];
@@ -502,6 +433,7 @@ impl<'a> RateModel<'a> {
             }
             *out = q9 as f32 / COST_UNITS_PER_BIT as f32;
         }
+        bits
     }
 
     /// The low-range increment costs of `region` in `context`.

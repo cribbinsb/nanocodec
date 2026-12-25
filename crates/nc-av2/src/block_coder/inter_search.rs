@@ -601,7 +601,6 @@ impl BlockCoder {
         // eligible layout needs no separate chroma buffer or level copies.
         let chroma_error = coded.distortion;
         let luma_error = if luma_skipped {
-            coded.levels[LUMA].fill(0);
             coded.pixels[LUMA].copy_from_slice(&self.prediction[LUMA]);
             luma_sse
         } else {
@@ -612,12 +611,7 @@ impl BlockCoder {
             !luma_skipped
                 && (self.random.is_some()
                     || min_nonzero == 0
-                    || (!coded.plane_is_zero(LUMA)
-                        && coded.levels[LUMA]
-                            .iter()
-                            .map(|&l| u32::from(l != 0))
-                            .sum::<u32>() as usize
-                            >= min_nonzero))
+                    || (!coded.plane_is_zero(LUMA) && coded.luma_nonzero(first) >= min_nonzero))
         });
         let mut layout = first;
         let mut cost = (keep_zero || !coded.is_zero())

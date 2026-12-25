@@ -1,6 +1,6 @@
-//! The built-in presets: one codec-independent speed ladder, `veryfast`,
-//! `faster`, `fast`, `medium`, `slow`, `slower` and `veryslow`, with x264's
-//! familiar names, fastest first. The rungs of a codec are points on its own speed /
+//! The built-in presets: one codec-independent speed ladder, `ultrafast`,
+//! `veryfast`, `faster`, `fast`, `medium`, `slow`, `slower` and `veryslow`, with
+//! x264's familiar names, fastest first. The rungs of a codec are points on its own speed /
 //! quality front, roughly equally spaced in log(speed) (owner, 2026-11-21;
 //! docs/handoff/presets.md "The ladder"); a codec offers the rungs its front
 //! supports. `medium` is each codec's Default (its backend `DEFAULT_PARAMS`
@@ -15,7 +15,8 @@
 //! before the codec's file, which adds the levers that pay for that codec; a
 //! codec offers a rung by having its file. (Renames on 2026-11-21: `slow`
 //! became `slower` in every codec, and where a codec then gained a rung between
-//! `slow` and `slower`, its `slower` became `veryslow`.)
+//! `slow` and `slower`, its `slower` became `veryslow`; AV2's `slower` became `veryslow` on
+//! 2026-12-24 the same way.)
 //!
 //! The names are relative to our own Default for each codec: `veryfast` here is
 //! not as fast as x264's `veryfast`, nor `medium` as slow as x264's `medium`.
@@ -38,6 +39,9 @@ use crate::params::ParamOverrides;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Speed {
     /// The fastest rung.
+    Ultrafast,
+    /// Between `ultrafast` and `faster` (or a codec's fastest rung where it has
+    /// no `ultrafast`).
     Veryfast,
     /// Between `veryfast` and `fast`.
     Faster,
@@ -56,7 +60,8 @@ pub enum Speed {
 
 impl Speed {
     /// Every rung, fastest first.
-    pub const LADDER: [Self; 7] = [
+    pub const LADDER: [Self; 8] = [
+        Self::Ultrafast,
         Self::Veryfast,
         Self::Faster,
         Self::Fast,
@@ -66,16 +71,19 @@ impl Speed {
         Self::Veryslow,
     ];
 
-    /// The rung's place on the ladder, 0 fastest (`rate.preset_speed`).
+    /// The rung's place on the ladder as the learned structure choice knows it
+    /// (`rate.preset_speed`): 0 `veryfast` to 6 `veryslow`. `ultrafast` is newer than
+    /// that model's training and shares `veryfast`'s place, so no other rung's input moved.
     #[must_use]
     pub const fn rung(self) -> u8 {
-        self as u8
+        (self as u8).saturating_sub(Self::Veryfast as u8)
     }
 
     /// The rung's name (`--preset NAME`).
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Ultrafast => "ultrafast",
             Self::Veryfast => "veryfast",
             Self::Faster => "faster",
             Self::Fast => "fast",
@@ -133,8 +141,10 @@ const PRESET_FILES: &[PresetFile] = &[
     preset_file!(Vvc, 1, Slow, include_str!("../presets/vvc/slow.toml")),
     preset_file!(Vvc, 1, Faster, include_str!("../presets/vvc/faster.toml")),
     preset_file!(Vvc, 1, Fast, include_str!("../presets/vvc/fast.toml")),
+    preset_file!(Av1, 1, Veryslow, include_str!("../presets/av1/veryslow.toml")),
     preset_file!(Av1, 1, Slower, include_str!("../presets/av1/slower.toml")),
     preset_file!(Av1, 1, Slow, include_str!("../presets/av1/slow.toml")),
+    preset_file!(Av1, 1, Ultrafast, include_str!("../presets/av1/ultrafast.toml")),
     preset_file!(Av1, 1, Veryfast, include_str!("../presets/av1/veryfast.toml")),
     preset_file!(Av1, 1, Faster, include_str!("../presets/av1/faster.toml")),
     preset_file!(Av1, 1, Fast, include_str!("../presets/av1/fast.toml")),
@@ -151,8 +161,10 @@ const PRESET_FILES: &[PresetFile] = &[
     preset_file!(Vp9, 2, Medium, include_str!("../presets/vp9/l2-medium.toml")),
     preset_file!(Vp9, 3, Fast, include_str!("../presets/vp9/l3-fast.toml")),
     preset_file!(Vp9, 3, Medium, include_str!("../presets/vp9/l3-medium.toml")),
+    preset_file!(Av2, 1, Veryslow, include_str!("../presets/av2/veryslow.toml")),
     preset_file!(Av2, 1, Slower, include_str!("../presets/av2/slower.toml")),
     preset_file!(Av2, 1, Slow, include_str!("../presets/av2/slow.toml")),
+    preset_file!(Av2, 1, Veryfast, include_str!("../presets/av2/veryfast.toml")),
     preset_file!(Av2, 1, Faster, include_str!("../presets/av2/faster.toml")),
     preset_file!(Av2, 1, Fast, include_str!("../presets/av2/fast.toml")),
 ];
@@ -453,7 +465,7 @@ mod tests {
         assert!(
             unknown
                 .to_string()
-                .contains("veryfast, faster, fast, medium, slow, slower, veryslow")
+                .contains("ultrafast, veryfast, faster, fast, medium, slow, slower, veryslow")
         );
         assert!(preset_params(Codec::H264, 1, "default").is_err());
         let missing = preset_params(Codec::Vvc, 1, "veryfast").unwrap_err();

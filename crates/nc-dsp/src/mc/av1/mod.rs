@@ -49,6 +49,8 @@ pub(crate) mod warp_avx512;
 pub(crate) mod warp_kernels;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod warp_neon;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub(crate) mod warp_simd128;
 
 /// `FILTER_BITS`: precision of every interpolation and warp filter tap.
 pub(crate) const FILTER_BITS: u32 = 7;

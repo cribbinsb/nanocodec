@@ -224,10 +224,12 @@ def loop_sample(n: int = LOOP_CLIPS, seed: str | None = None, pool: list | None 
     return fixed + [{**e, "half": RANDOM} for e in rest]
 
 
-def dev_set_entries(made: dict[str, int] | None = None) -> list[dict]:
-    """Every usable clip of the active dev set, as clip entries (offline per-block models,
-    fits and labels)."""
-    entries = [clip_entry(c, coded_frames(c, made or {})) for c in load_dev_set() if usable(c)]
+def dev_set_entries(made: dict[str, int] | None = None,
+                    which: str = devsets.ACTIVE) -> list[dict]:
+    """Every usable clip of a dev set (the active one unless told), as clip entries (offline
+    per-block models, fits and labels; the confirmation set only to confirm)."""
+    entries = [clip_entry(c, coded_frames(c, made or {})) for c in load_dev_set(which)
+               if usable(c)]
     check_unsealed(entries)
     return entries
 

@@ -147,6 +147,7 @@ impl SnapshotTrials for HevcBackend {
         self.current = snapshot.current;
         self.early_merge = snapshot.early_merge;
         self.cached_luma = None;
+        self.halves.abandon();
         // The restored neighbours may not be those it was derived from.
         self.l1_amvp = None;
     }
@@ -188,7 +189,7 @@ impl HevcBackend {
         let levels = self.level_store.borrow();
         let cus = self.items[first..].iter().filter_map(|item| match item {
             Item::Cu(cu) => Some(cu),
-            Item::Ctu { .. } | Item::Split { .. } => None,
+            Item::Ctu { .. } | Item::Split { .. } | Item::Unit(_) => None,
         });
         for cu in cus {
             for tu in cu.tus.units(&self.tu_store) {
@@ -218,7 +219,8 @@ impl HevcBackend {
 
     pub(super) fn estimated_item_bits(&self, items: &[Item], contexts: &mut Contexts) -> f32 {
         let mut bits = 0.0;
-        for item in items {
+        let mut items = items.iter();
+        while let Some(item) = items.next() {
             match item {
                 Item::Split { node, split } => {
                     if split_flag_present(&self.grid, node) {
@@ -241,10 +243,10 @@ impl HevcBackend {
                             intra_depth: self.info.intra_transform_depth,
                         },
                         (self.info.merge_candidates, self.estimate_slice()),
-                        cu,
+                        (cu, items.as_slice()),
                     );
                 }
-                Item::Ctu { .. } => {}
+                Item::Ctu { .. } | Item::Unit(_) => {}
             }
         }
         bits

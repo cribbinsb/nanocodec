@@ -38,11 +38,13 @@ impl HevcBackend {
     }
 
     /// `CodecBackend::last_cu_skipped`: the CU last recorded is coded with
-    /// `cu_skip_flag` (HEVC §7.3.8.5).
+    /// `cu_skip_flag` (HEVC §7.3.8.5); not while a CU of two halves waits for
+    /// its second.
     pub(super) fn last_cu_was_skip(&self) -> bool {
-        matches!(
-            self.items.last(),
-            Some(Item::Cu(cu)) if matches!(cu.kind, CuKind::Skip { .. })
-        )
+        !self.halves.is_open()
+            && matches!(
+                self.items.last(),
+                Some(Item::Cu(cu)) if matches!(cu.kind, CuKind::Skip { .. })
+            )
     }
 }

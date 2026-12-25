@@ -77,8 +77,6 @@ pub(crate) trait DctBasis {
     const ODD8: [[i32; 4]; 4];
     const ODD16: [[i32; 8]; 8];
     const ODD32: [[i32; 16]; 16];
-    /// The 64-point level (forward only); `None` without a 64-point DCT.
-    const ODD64: Option<[[i32; 32]; 32]>;
     const ODD2_T: [[i32; 1]; 1] = transposed(Self::ODD2);
     const ODD4_T: [[i32; 2]; 2] = transposed(Self::ODD4);
     const ODD8_T: [[i32; 4]; 4] = transposed(Self::ODD8);
@@ -198,9 +196,7 @@ pub(crate) trait ForwardLanes<B: DctBasis>: Copy {
     const ODD8: [[Self::Weight; 4]; 4];
     const ODD16: [[Self::Weight; 8]; 8];
     const ODD32: [[Self::Weight; 16]; 16];
-    const ODD64: Option<[[Self::Weight; 32]; 32]>;
     const PAIRED_ODD32: Option<[[Self::Weight; 16]; 16]> = None;
-    const PAIRED_ODD64: Option<[[Self::Weight; 32]; 32]> = None;
     fn zero() -> Self;
     fn fold(self, other: Self) -> (Self, Self);
     fn dot<const H: usize>(input: &[Self; H], weights: &[Self::Weight; H]) -> Self::Output;
@@ -222,7 +218,6 @@ impl<B: DctBasis, V: I32Lanes> ForwardLanes<B> for V {
     const ODD8: [[i32; 4]; 4] = B::ODD8;
     const ODD16: [[i32; 8]; 8] = B::ODD16;
     const ODD32: [[i32; 16]; 16] = B::ODD32;
-    const ODD64: Option<[[i32; 32]; 32]> = B::ODD64;
 
     #[inline(always)]
     fn zero() -> Self {
@@ -287,7 +282,7 @@ fn forward_level<B: DctBasis, V: ForwardLanes<B>, const H: usize>(
     }
 }
 
-/// `N`-point forward DCT (`N` 2 to 64), `y = M x`, of which only outputs
+/// `N`-point forward DCT (`N` 2 to 32), `y = M x`, of which only outputs
 /// `y[..outputs]` are computed (the rest are left unchanged): levels from
 /// `N` points down to two, then the DC.
 #[inline(always)]
@@ -297,19 +292,6 @@ pub(crate) fn forward_dct<B: DctBasis, V: ForwardLanes<B>, const N: usize>(
     outputs: usize,
 ) {
     let mut sums = *x;
-    if N >= 64 {
-        let Some(odd64) = &V::ODD64 else {
-            unreachable!("no 64-point DCT in this basis")
-        };
-        forward_level::<B, V, _>(
-            odd64,
-            V::PAIRED_ODD64.as_ref(),
-            &mut sums,
-            N / 64,
-            outputs,
-            y,
-        );
-    }
     if N >= 32 {
         forward_level::<B, V, _>(
             &V::ODD32,

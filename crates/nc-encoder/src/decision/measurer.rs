@@ -10,6 +10,7 @@ use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::psy::ac_energy;
 use crate::refresh::RefreshWindow;
+use crate::shape::ShapeResidual;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance, WindowVariance};
@@ -47,6 +48,14 @@ pub(crate) fn is_square_leaf<B: CodecBackend>(block: &Block) -> bool {
     !B::RECTANGULAR_LEAVES.provided() || block.is_square()
 }
 
+/// Whether leaf `block` of backend `B` codes its own residual, so that it can
+/// be settled as a skip, priced and undone by itself: all but the leaves of a
+/// shape that share one ([`CodecBackend::SHAPE_RESIDUAL`]).
+#[inline]
+pub(crate) fn codes_alone<B: CodecBackend>(block: &Block) -> bool {
+    matches!(B::SHAPE_RESIDUAL, ShapeResidual::PerLeaf) || is_square_leaf::<B>(block)
+}
+
 /// log2 of the shorter side of leaf `block` of backend `B`
 /// ([`leaf_extent`]).
 #[inline]
@@ -61,8 +70,11 @@ pub(crate) fn leaf_log2_min_side<B: CodecBackend>(block: &Block) -> u8 {
 /// Area of leaf `block` of backend `B` in luma samples ([`leaf_extent`]).
 #[inline]
 pub(crate) fn leaf_area<B: CodecBackend>(block: &Block) -> usize {
-    let (width, height) = leaf_extent::<B>(block);
-    width * height
+    if B::RECTANGULAR_LEAVES.provided() {
+        1 << (block.log2_width + block.log2_height)
+    } else {
+        block.size() * block.size()
+    }
 }
 
 /// Residual statistics of one block at many vectors, with the source view

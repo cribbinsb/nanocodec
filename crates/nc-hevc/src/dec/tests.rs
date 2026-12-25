@@ -4,11 +4,14 @@
 use super::*;
 use nc_common::PlaneIndex;
 
+/// CUs of two prediction units.
+mod halved_cus;
+
 mod round_trips {
     use super::*;
     use crate::HevcBackend;
     use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides};
-    fn compare(a: &Picture, b: &Picture) {
+    pub(super) fn compare(a: &Picture, b: &Picture) {
         for p in PlaneIndex::ALL {
             let av = a.plane(p).view();
             let bv = b.plane(p).view();

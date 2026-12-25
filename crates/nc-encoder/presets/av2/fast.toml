@@ -36,12 +36,11 @@ av2.cdef = 1
 # on the 79 disjoint clips, L2 (ladder) -1.30% [-1.67, -0.96], no guard. CPU
 # x86 +0.8%, Jetson cycles +0.2%.
 # Inherited from the engine and codec defaults since 2026-12-03: no pin.
-# The Default's chroma P-frame rounding (48/128) is a Default quality arm;
-# Fast keeps chroma at luma's 32/128.
+# P-frame luma is rounded as on every slower rung, chroma 18/128 above it. (37 until 2026-12-24:
+# 36 against it dJ -0.02 % [-0.23, +0.19], dCPU -0.5 %, 46 dev-A clips.) The Default's lambda,
+# 0.125 per squared step, is a Default quality arm, not screened on Fast.
 av2.inter_chroma_rounding_delta_q7 = 18
-# The Default's luma give-back (P rounding 36/128, lambda 0.125 per squared
-# step) is a Default quality arm, not screened on Fast.
-av2.inter_rounding_q7 = 37
+av2.inter_rounding_q7 = 36
 nonbase.av2.lambda_per_step_squared = 0.1322
 # AV2 Default's fixed-QP profile (2026-11-15) stays off here: pinned, byte-identical.
 rate.fixed_qp_profile = 0

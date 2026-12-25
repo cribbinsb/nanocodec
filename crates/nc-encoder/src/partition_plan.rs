@@ -9,10 +9,14 @@
 //!    Past the codec's largest quantizer (`FramePlan::lambda_scale` > 1) the
 //!    threshold grows with λ, and the parent bias below keeps falling with
 //!    the planned quantizer (see "Rate awareness").
-//! 2. **Depth removal.** Splitting below 32x32 is not even considered when
-//!    the motion-search costs barely improve from 32x32 to 16x16 to 8x8
-//!    (`set_depth_removal_level_controls`, level 7; the relative-improvement
-//!    thresholds 25‰ and 50‰ scaled as SVT scales them).
+//! 2. **Depth removal.** Splitting below 32x32 is not even considered when no finer size saves
+//!    the motion-search SAD its extra leaves cost, at `planner.depth_removal_leaf_bits` a leaf
+//!    and the price of a bit ([`priced_removal_margin`]). Skips: planning, motion decisions and
+//!    coding of 16x16 and 8x8 blocks. SVT's own test (`set_depth_removal_level_controls`:
+//!    the SAD improves by less than 25‰ and 50‰, scaled) was used until 2026-12-25. Measured at
+//!    20 bits a leaf against it (150 frames, CBR, 46 clips): AV2 and AV1 veryfast and HEVC faster
+//!    better, VP9 and VVC level, AV1 faster dJ +0.27 % (docs/handoff/av2.md "What veryfast
+//!    lost", docs/handoff/presets.md "AV1 veryfast by price").
 //! 3. **Cost per block**: the variance of the whole-sample motion-compensated
 //!    prediction from the *reconstructed* reference (best of the block's
 //!    search vector and zero), plus its mean error up to the cost of coding
@@ -164,8 +168,7 @@ const CAPPED_MAX_LOG2: u8 = 5;
 // fraction of λ (SVT `λ >> 10`). `split_rate_factor` (2): SVT counts the
 // split symbol twice (`use_accurate_part_ctx = false`). `bias_*`: the
 // parent-bias formula (‰). `high_8x8_cost_variance`: SVT
-// `HIGH_8x8_DIST_VAR_TH`. `depth_removal_*`: SVT depth-removal thresholds
-// and its `qp_scale_factor`.
+// `HIGH_8x8_DIST_VAR_TH`.
 
 /// Parent-bias additions (‰) for an increasing 8x8 cost spread.
 const BIAS_SPREAD_STEPS: [(f32, f32); 3] = [(500.0, 25.0), (1000.0, 50.0), (2000.0, 75.0)];
@@ -617,7 +620,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         if !can_split {
             return match leaf {
                 Some((cost, stats)) => {
-                    let leaf = (cost, Partition::Leaf(Some(stats)));
+                    let leaf = || (cost, Partition::Leaf(Some(stats)));
                     self.or_shape(&node, limits, Winner::Leaf(cost), leaf)
                 }
                 None => (0.0, Partition::Leaf(None)),
@@ -674,8 +677,10 @@ impl<B: CodecBackend> Planner<'_, B> {
                         false,
                         recorded,
                     );
-                    let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
-                    let best = self.unless_zeroed_out(&node, can_split, best);
+                    let best = || {
+                        let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
+                        self.unless_zeroed_out(&node, can_split, best)
+                    };
                     return self.or_shape(&node, limits, Winner::Leaf(cost), best);
                 }
             }
@@ -699,16 +704,15 @@ impl<B: CodecBackend> Planner<'_, B> {
         });
         match leaf_cost {
             Some(cost) if leaf_wins => {
-                let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
-                let best = self.unless_zeroed_out(&node, can_split, best);
+                let best = || {
+                    let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
+                    self.unless_zeroed_out(&node, can_split, best)
+                };
                 self.or_shape(&node, limits, Winner::Leaf(cost), best)
             }
-            Some(_) => self.or_shape(
-                &node,
-                limits,
-                Winner::Split,
-                (split_cost, Partition::Split(Box::new(children))),
-            ),
+            Some(_) => self.or_shape(&node, limits, Winner::Split, || {
+                (split_cost, Partition::Split(Box::new(children)))
+            }),
             None => (split_cost, Partition::Split(Box::new(children))),
         }
     }
@@ -872,16 +876,35 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// `best`, the square plan of leaf-capable `node` that `winner` chose,
     /// or the cheapest rectangular shape of the node that beats it (module
     /// docs, "Rectangular shapes").
+    #[inline]
     fn or_shape(
+        &self,
+        node: &Block,
+        limits: Limits,
+        winner: Winner,
+        best: impl FnOnce() -> (f32, Partition),
+    ) -> (f32, Partition) {
+        // No shape has leaves of the least side below a larger node.
+        if B::RECTANGULAR_LEAVES.provided()
+            && self.shapes
+            && node.log2_size() > self.least_shape_side()
+        {
+            self.best_shape(node, limits, winner, best())
+        } else {
+            best()
+        }
+    }
+
+    /// [`Self::or_shape`] of a node large enough for shapes. Its own function,
+    /// so that planning without them pays a test per node.
+    #[inline(never)]
+    fn best_shape(
         &self,
         node: &Block,
         limits: Limits,
         winner: Winner,
         best: (f32, Partition),
     ) -> (f32, Partition) {
-        if !B::RECTANGULAR_LEAVES.provided() || !self.shapes {
-            return best;
-        }
         let shapes = self.backend.partition_shapes(node);
         if shapes.is_empty() || node.log2_size() < limits.min_log2 {
             return best;
@@ -928,6 +951,12 @@ impl<B: CodecBackend> Planner<'_, B> {
         }
     }
 
+    /// log2 of the shortest side of a planned shape's leaves
+    /// (`planner.rect_min_log2`).
+    fn least_shape_side(&self) -> u8 {
+        (self.params.rect_min_log2.round() as u8).max(self.backend.min_block_log2())
+    }
+
     /// The shapes of `shapes` worth measuring at `node`: leaves no smaller
     /// than `planner.rect_min_log2` that the motion search separates
     /// (`planner.rect_motion_gate`).
@@ -936,7 +965,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         node: &Block,
         shapes: ShapeSet,
     ) -> impl Iterator<Item = PartitionShape> + use<'_, B> {
-        let min_side = (self.params.rect_min_log2.round() as u8).max(self.backend.min_block_log2());
+        let min_side = self.least_shape_side();
         let gate = self.params.rect_motion_gate;
         let node = *node;
         shapes.iter().filter(move |shape| {
@@ -1129,7 +1158,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         // callgrind 2026-11-25; streams identical).
         let measurer =
             LazyCell::new(|| Measurer::new::<B>(self.dsp, self.source, self.reference, node));
-        let square = is_square_leaf::<B>(node) && node.is_square();
+        let square = is_square_leaf::<B>(node);
         let mut quadrants = quadrants.filter(|_| square);
         // Known statistics, else the block's own measurement, split over
         // its quadrants for them when it can be.
@@ -1147,7 +1176,7 @@ impl<B: CodecBackend> Planner<'_, B> {
             }
             measurer.measure(mv)
         };
-        let (search_mv, search) = if is_square_leaf::<B>(node) {
+        let (search_mv, search) = if square {
             let mv = search_vector::<B>(self.motion, node);
             (mv, measure(mv, 0))
         } else {
@@ -1242,24 +1271,13 @@ impl<B: CodecBackend> Planner<'_, B> {
         };
 
         let floor = self.params.inter_min_log2.round() as u8;
-        // Depth removal pays at coarse quantizers, where small blocks rarely
-        // repay their bits. At fine quantizers it keeps fine texture in
-        // 32x32 blocks: off everywhere, TreesAndGrass 1080p gained 8.9%
-        // luma BD at fixed QP, yet J_real TRAIN lost 0.4% at low rates.
-        let removable = q >= self.params.depth_removal_min_quantizer;
-        let min_log2 = match stats {
-            Some(s)
-                if removable
-                    && remove_below_32(
-                        s.me_dist().map(ResidualSad::luma),
-                        spread,
-                        qp,
-                        self.params,
-                    ) =>
-            {
-                CAPPED_MAX_LOG2.max(floor)
-            }
-            _ => floor,
+        let removes = stats
+            .and_then(|stats| self.removal_margin(sb, &stats, q))
+            .is_some_and(|margin| margin < 1.0);
+        let min_log2 = if removes {
+            CAPPED_MAX_LOG2.max(floor)
+        } else {
+            floor
         };
 
         let mut bias = self.params.bias_base - self.params.bias_q_slope * q;
@@ -1279,25 +1297,72 @@ impl<B: CodecBackend> Planner<'_, B> {
 }
 
 impl<B: CodecBackend> Planner<'_, B> {
-    /// Depth removal's margin for superblock `sb` ([`removal_margin`]),
+    /// Depth removal's margin for superblock `sb` ([`priced_removal_margin`]),
     /// where removal was tested and did not fire: `None` elsewhere (removal
     /// off, below its quantizer, or the frame's smallest block already 32x32).
     pub fn depth_removal_margin(&self, sb: &Block) -> Option<f32> {
-        let (qp, q, _) = self.plan_quantizer();
+        let (_, q, _) = self.plan_quantizer();
+        let stats = self.superblock_stats(sb)?;
+        self.removal_margin(sb, &stats, q)
+            .filter(|&margin| margin >= 1.0)
+    }
+
+    /// [`priced_removal_margin`] of superblock `sb`'s statistics at this frame's λ and relative
+    /// quantizer `q`: `None` where removal is off, has nothing to remove, or `q` is finer than
+    /// `planner.depth_removal_min_quantizer`. (Small blocks rarely repay their bits at coarse
+    /// quantizers; at fine ones removal keeps fine texture in 32x32 blocks.)
+    fn removal_margin(&self, sb: &Block, stats: &SbStats, q: f32) -> Option<f32> {
         let floor = self.params.inter_min_log2.round() as u8;
-        if q < self.params.depth_removal_min_quantizer || floor >= CAPPED_MAX_LOG2 {
+        if self.params.depth_removal_leaf_bits <= 0.0
+            || q < self.params.depth_removal_min_quantizer
+            || floor >= CAPPED_MAX_LOG2
+        {
             return None;
         }
-        let stats = self.superblock_stats(sb)?;
-        removal_margin(
-            stats.me_dist().map(ResidualSad::luma),
-            stats.cost_variance_8x8,
-            qp,
-            self.params,
-        )
-        .filter(|&margin| margin >= 1.0)
+        let leaf_price = self.params.depth_removal_leaf_bits
+            * self.backend.lambda().max(f32::MIN_POSITIVE).sqrt();
+        let inside = (
+            self.width.saturating_sub(sb.x).min(sb.size()),
+            self.height.saturating_sub(sb.y).min(sb.size()),
+        );
+        let me_dist = stats.me_dist().map(ResidualSad::luma);
+        Some(priced_removal_margin(me_dist, leaf_price, inside, floor))
     }
 }
+
+/// The largest SAD that a size below 32x32 (and not below `floor`, log2) saves over 32x32
+/// blocks, against what its extra leaves cost at `leaf_price` each: below 1 no split pays.
+/// Only leaves in the superblock's `inside` (width, height) samples of the picture are
+/// coded, and only they have a SAD, so only they are counted.
+/// The price is in SAD, √λ a bit, as the motion search prices vectors. SVT's test is a ratio of
+/// SADs, which cannot tell a saving below the quantizer's
+/// reach from one worth many bits: scaled up for speed (by 8 at veryfast until 2026-12-24) it kept
+/// 32x32 blocks wherever 16x16 did not nearly halve the SAD, however fine the quantizer.
+fn priced_removal_margin(
+    me_dist: [u32; 4],
+    leaf_price: f32,
+    inside: (usize, usize),
+    floor: u8,
+) -> f32 {
+    let [sad_8, sad_16, sad_32, _] = me_dist;
+    let leaves = |log2: u8| {
+        let size = 1usize << log2;
+        inside.0.div_ceil(size) * inside.1.div_ceil(size)
+    };
+    [(LEAF_16_LOG2, sad_16), (LEAF_16_LOG2 - 1, sad_8)]
+        .into_iter()
+        .filter(|&(log2, _)| log2 >= floor)
+        .map(|(log2, sad)| {
+            // A strip of the picture at most 16 samples each way holds as many 16x16 as
+            // 32x32 blocks: one leaf is the least a split is charged.
+            let extra = (leaves(log2) - leaves(CAPPED_MAX_LOG2)).max(1);
+            sad_32.saturating_sub(sad) as f32 / (extra as f32 * leaf_price)
+        })
+        .fold(0.0, f32::max)
+}
+
+/// log2 of the 16x16 leaf, the first size below 32x32.
+const LEAF_16_LOG2: u8 = 4;
 
 /// SVT's quantiser weighting of thresholds
 /// (`svt_aom_get_qp_based_th_scaling_factors`).
@@ -1307,70 +1372,6 @@ fn qp_weight(qp: f32) -> f32 {
     } else {
         1.05 - (-(qp - 35.0) / 10.0).det_exp()
     }
-}
-
-/// SVT depth removal: drop the sizes below 32x32 when splitting 32x32 into
-/// 16x16, and 16x16 into 8x8, would each improve the summed motion-search
-/// cost of the superblock by less than the scaled thresholds.
-/// `me_dist` is [8x8, 16x16, 32x32, 64x64].
-fn remove_below_32(me_dist: [u32; 4], spread: f32, qp: f32, params: &PlannerParams) -> bool {
-    removal_terms(me_dist, spread, qp, params).is_some_and(|t| {
-        t.improve_32 < params.depth_removal_th_32_16 * t.scale
-            && t.improve_16 < params.depth_removal_th_16_8 * t.scale
-    })
-}
-
-/// How far a superblock that keeps its small blocks is from removal
-/// (`threshold_control.rs`): the larger of its two improvements over
-/// their scaled thresholds (at least 1 where removal did not fire), `None`
-/// where removal is not tested or a threshold is 0.
-fn removal_margin(me_dist: [u32; 4], spread: f32, qp: f32, params: &PlannerParams) -> Option<f32> {
-    let (th_32, th_16) = (params.depth_removal_th_32_16, params.depth_removal_th_16_8);
-    if th_32 <= 0.0 || th_16 <= 0.0 {
-        return None;
-    }
-    removal_terms(me_dist, spread, qp, params)
-        .map(|t| (t.improve_32 / (th_32 * t.scale)).max(t.improve_16 / (th_16 * t.scale)))
-}
-
-/// The two relative improvements (‰) depth removal compares, and its
-/// threshold scale; `None` where the spread band never removes.
-struct RemovalTerms {
-    improve_32: f32,
-    improve_16: f32,
-    scale: f32,
-}
-
-fn removal_terms(
-    me_dist: [u32; 4],
-    spread: f32,
-    qp: f32,
-    params: &PlannerParams,
-) -> Option<RemovalTerms> {
-    let headroom = (SVT_QP_MAX - qp - 10.0).max(1.0);
-    let band = spread / headroom;
-    let band_factor = if band < 25_000.0 {
-        4.0
-    } else if band < 50_000.0 {
-        2.0
-    } else {
-        return None;
-    };
-    let scale =
-        band_factor * ((headroom as u32 >> 4).max(1) as f32) * params.depth_removal_qp_scale;
-    let improvement = |coarse: u32, fine: u32| -> f32 {
-        if fine == 0 {
-            0.0
-        } else {
-            (coarse.saturating_sub(fine)) as f32 * 1000.0 / fine as f32
-        }
-    };
-    let [c8, c16, c32, _] = me_dist;
-    Some(RemovalTerms {
-        improve_32: improvement(c32, c16),
-        improve_16: improvement(c16, c8),
-        scale,
-    })
 }
 
 #[cfg(test)]
@@ -1413,6 +1414,7 @@ mod tests {
             final_stage
         );
 
+        const SHAPE_RESIDUAL: crate::ShapeResidual = crate::ShapeResidual::PerLeaf;
         const RECTANGULAR_LEAVES: crate::Support = crate::Support::Provided;
         fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
             Ok(Self {
@@ -1559,7 +1561,7 @@ mod tests {
         };
         let quadrants = Partition::Split(Box::new(std::array::from_fn(|_| Partition::Leaf(None))));
         let (cost, plan) = with_two_halves(true, None, &params, |planner| {
-            planner.or_shape(&node, limits, Winner::Leaf(1e9), (1e9, quadrants))
+            planner.or_shape(&node, limits, Winner::Leaf(1e9), || (1e9, quadrants))
         });
         assert_eq!(cost, 1e9);
         assert!(matches!(plan, Partition::Split(_)));
@@ -1593,56 +1595,42 @@ mod tests {
     }
 
     #[test]
-    fn depth_removal_needs_small_improvements() {
-        // The engine default removes nothing; the Fast rungs' thresholds
-        // exercise the mechanism.
-        let fast = PlannerParams {
-            depth_removal_th_32_16: 25.0,
-            depth_removal_th_16_8: 50.0,
-            ..PlannerParams::default()
-        };
-        // 32x32 barely worse than 16x16 and 8x8: remove.
-        assert!(remove_below_32(
-            [1000, 1002, 1004, 1100],
-            100.0,
-            30.0,
-            &fast
-        ));
-        // 32x32 much worse than 16x16: keep the smaller sizes.
-        assert!(!remove_below_32([500, 600, 1500, 2000], 100.0, 30.0, &fast));
-        // At the engine default the barely-worse case keeps them too.
-        assert!(!remove_below_32(
-            [1000, 1002, 1004, 1100],
-            100.0,
-            30.0,
-            &PlannerParams::default()
-        ));
+    fn priced_removal_weighs_the_sad_saved_against_the_extra_leaves() {
+        const FLOOR_16: u8 = 4;
+        const FLOOR_8: u8 = 3;
+        const WHOLE: (usize, usize) = (64, 64);
+        // 12 more leaves at 16x16 (16 for 4), 60 more at 8x8 (64 for 4).
+        let me_dist = [4000, 8800, 10_000, 12_000];
+        assert_eq!(priced_removal_margin(me_dist, 100.0, WHOLE, FLOOR_16), 1.0);
+        assert_eq!(priced_removal_margin(me_dist, 50.0, WHOLE, FLOOR_16), 2.0);
+        // 8x8 saves 6000 for 60 leaves: it counts only where the floor allows it.
+        assert_eq!(priced_removal_margin(me_dist, 100.0, WHOLE, FLOOR_8), 1.0);
+        assert_eq!(
+            priced_removal_margin([1000, 9400, 10_000, 12_000], 100.0, WHOLE, FLOOR_8),
+            1.5
+        );
+        // The same ratio of SADs at a tenth of the size no longer pays.
+        assert!(priced_removal_margin([400, 880, 1000, 1200], 100.0, WHOLE, FLOOR_16) < 1.0);
     }
 
     #[test]
-    fn removal_margin_is_at_least_one_exactly_where_removal_keeps_small_blocks() {
-        let fast = PlannerParams {
-            depth_removal_th_32_16: 25.0,
-            depth_removal_th_16_8: 50.0,
-            ..PlannerParams::default()
+    fn priced_removal_charges_only_the_leaves_inside_the_picture() {
+        const FLOOR_16: u8 = 4;
+        const FLOOR_8: u8 = 3;
+        let price = 100.0;
+        let margin = |saved: u32, inside, floor| {
+            priced_removal_margin([0, 10_000 - saved, 10_000, 0], price, inside, floor)
         };
-        for me_dist in [
-            [1000, 1002, 1004, 1100],
-            [500, 600, 1500, 2000],
-            [900, 950, 1100, 1200],
-        ] {
-            let margin = removal_margin(me_dist, 100.0, 30.0, &fast).expect("removal is tested");
-            assert_eq!(margin >= 1.0, !remove_below_32(me_dist, 100.0, 30.0, &fast));
-        }
-        assert!(
-            removal_margin(
-                [1000, 1002, 1004, 1100],
-                100.0,
-                30.0,
-                &PlannerParams::default()
-            )
-            .is_none()
-        );
+        // 480 lines end in half a superblock: 8 leaves for 2, half the whole one's 12 more.
+        assert_eq!(margin(1200, (64, 64), FLOOR_16), 1.0);
+        assert_eq!(margin(600, (64, 32), FLOOR_16), 1.0);
+        // 720 lines end in 16: 4 leaves for 2.
+        assert_eq!(margin(200, (64, 16), FLOOR_16), 1.0);
+        // A corner of 16x16 is one block either way: charged as one leaf more.
+        assert_eq!(margin(100, (16, 16), FLOOR_16), 1.0);
+        // 8x8 over half a superblock: 32 leaves for 2.
+        let all_of_8x8 = priced_removal_margin([0, 10_000, 10_000, 0], price, (64, 32), FLOOR_8);
+        assert_eq!(all_of_8x8, 10_000.0 / (30.0 * price));
     }
 
     #[test]

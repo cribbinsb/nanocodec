@@ -18,10 +18,12 @@ const FRAMES: usize = 21;
 /// A target the clip codes well within.
 const KBPS: &str = "600";
 /// The rungs whose preset files set three layers (`layers.count = 3`).
-const LAYERED_RUNGS: [(&str, &str); 4] = [
+const LAYERED_RUNGS: [(&str, &str); 6] = [
     ("h264", "veryfast"),
+    ("av1", "ultrafast"),
     ("av1", "veryfast"),
     ("av1", "faster"),
+    ("av2", "veryfast"),
     ("av2", "fast"),
 ];
 

@@ -400,4 +400,35 @@ mod tests {
         assert_eq!(strength.chroma_tc(51), strength.tc(CHROMA_BS, 57));
         assert_ne!(strength.chroma_tc(51), strength.tc(CHROMA_BS, 51));
     }
+
+    /// The edge between the halves of a CU (§8.7.2.3, §8.7.2.4): inside one
+    /// transform block, so filtered for their motion alone, coded or not.
+    #[test]
+    fn the_edge_between_halves_is_filtered_where_their_motion_differs() {
+        let mv = Mv { x: 8, y: 8 };
+        let near = Mv { x: 11, y: 8 };
+        let far = Mv { x: 12, y: 8 };
+        for shape in [
+            nc_encoder::PartitionShape::Horizontal,
+            nc_encoder::PartitionShape::Vertical,
+        ] {
+            let [_, second, _] = shape.parts(&nc_encoder::Block::square(0, 0, 4));
+            let between = |motion: Motion| {
+                let mut grid = Grid::new(16, 16);
+                let cu = Cell {
+                    mv,
+                    luma_coded: true,
+                    cu: 1,
+                    tu: 1,
+                    ..Cell::default()
+                };
+                grid.fill(0, 0, 16, cu);
+                grid.set_unit(&second, motion, 2);
+                strength(grid.at(0, 0), grid.at(second.x, second.y))
+            };
+            assert_eq!(between(Motion::uni(near, 0)), 0, "{shape:?}");
+            assert_eq!(between(Motion::uni(far, 0)), 1, "{shape:?}");
+            assert_eq!(between(Motion::uni(mv, 1)), 1, "{shape:?}");
+        }
+    }
 }

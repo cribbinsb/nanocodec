@@ -45,7 +45,8 @@ pub struct Cell {
     pub depth: u8,
     /// The luma transform block covering the cell has coefficients.
     pub luma_coded: bool,
-    /// Identifier of the covering CU (unique within the picture).
+    /// Identifier of the covering prediction unit (unique within the
+    /// picture): the CU's, but for a CU of two halves, each its own.
     pub cu: u32,
     /// Identifier of the covering luma transform block.
     pub tu: u32,
@@ -74,7 +75,8 @@ impl Cell {
 
 /// [`Grid::available`] for the intra reference units of one aligned square
 /// block (HEVC §6.4.1, one slice, no tiles), as luma positions inside the
-/// picture.
+/// picture; or for the neighbours of a prediction unit that is half of a
+/// square CU (§6.4.2).
 ///
 /// An aligned power-of-two square covers one contiguous run of z-scan
 /// addresses, so a neighbouring aligned square of the same size is decoded
@@ -82,11 +84,16 @@ impl Cell {
 /// and above-left neighbours always come before; the below-left and
 /// above-right squares each need one test. Exact: the unit test compares
 /// it with [`Grid::available`] for every aligned block and unit.
+///
+/// Of a half CU the same holds: its left and above neighbours are outside
+/// the CU, so as the CU's, or in the CU's first half, which §6.4.2 counts as
+/// available (`sameCb`) whatever the z-scan order says.
 #[derive(Debug, Clone, Copy)]
 pub struct ReferenceAvailability {
     x: usize,
     y: usize,
-    side: usize,
+    width: usize,
+    height: usize,
     below_left: bool,
     above_right: bool,
 }
@@ -109,9 +116,9 @@ impl ReferenceAvailability {
     #[must_use]
     pub fn at(&self, xn: usize, yn: usize) -> bool {
         if xn < self.x {
-            yn < self.y + self.side || self.below_left
+            yn < self.y + self.height || self.below_left
         } else {
-            xn < self.x + self.side || self.above_right
+            xn < self.x + self.width || self.above_right
         }
     }
 }
@@ -217,6 +224,22 @@ impl Grid {
         nc_common::cell_grid::fill_square(&mut self.cells, grid, at, side, cell);
     }
 
+    /// Set the motion of the prediction unit `part`, `unit`, half of an inter
+    /// CU; the cells' other facts are the CU's.
+    pub fn set_unit(&mut self, part: &Block, motion: Motion, unit: u32) {
+        let (col, row) = (part.x >> LOG2_MIN_CB, part.y >> LOG2_MIN_CB);
+        let (cols, rows) = (part.width() >> LOG2_MIN_CB, part.height() >> LOG2_MIN_CB);
+        for cells in self.cells.chunks_exact_mut(self.cols).skip(row).take(rows) {
+            for cell in &mut cells[col..col + cols] {
+                cell.intra = false;
+                cell.mv = motion.mv;
+                cell.ref_idx = motion.ref_idx;
+                cell.l1 = motion.l1;
+                cell.cu = unit;
+            }
+        }
+    }
+
     /// Save the square's cells for a coding trial.
     pub(crate) fn save_square(&self, block: &Block, saved: &mut Vec<Cell>) {
         let side = block.size() >> LOG2_MIN_CB;
@@ -287,17 +310,22 @@ impl Grid {
     }
 
     /// Availability of the intra reference samples of the aligned
-    /// `side`x`side` luma block at `(x, y)`, with one z-scan test per
+    /// `width`x`height` luma block at `(x, y)`, with one z-scan test per
     /// neighbouring region instead of one per 4x4 unit.
     #[must_use]
-    pub fn reference_availability(&self, x: usize, y: usize, side: usize) -> ReferenceAvailability {
+    pub fn reference_availability(
+        &self,
+        (x, y): (usize, usize),
+        (width, height): (usize, usize),
+    ) -> ReferenceAvailability {
         let probe = |xn: usize, yn: usize| self.available(x, y, xn as isize, yn as isize).is_some();
         ReferenceAvailability {
             x,
             y,
-            side,
-            below_left: x > 0 && probe(x - 1, y + side),
-            above_right: y > 0 && probe(x + side, y - 1),
+            width,
+            height,
+            below_left: x > 0 && probe(x - 1, y + height),
+            above_right: y > 0 && probe(x + width, y - 1),
         }
     }
 
@@ -425,7 +453,7 @@ mod tests {
             let side = 1 << log2;
             for y in (0..height).step_by(side) {
                 for x in (0..width).step_by(side) {
-                    let fast = g.reference_availability(x, y, side);
+                    let fast = g.reference_availability((x, y), (side, side));
                     let left = (x > 0).then(|| (0..2 * side).map(|dy| (x - 1, y + dy)));
                     let above = (y > 0).then(|| (0..2 * side).map(|dx| (x + dx, y - 1)));
                     let corner = (x > 0 && y > 0).then(|| (x - 1, y - 1));

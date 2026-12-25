@@ -85,6 +85,7 @@ mod engine_trial;
 mod frame_end;
 mod frame_schedule;
 mod frame_tools;
+mod half_motion;
 mod held_frames;
 mod inter_leaf;
 mod label_coding;

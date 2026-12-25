@@ -11,10 +11,10 @@
 //!
 //! - Inverse, both passes: the odd inputs are 16-bit coefficients (row
 //!   pass) or row outputs clamped to 16 bits (column pass).
-//! - Forward column pass: residuals have `|r| <= 255`. The level of size `2H`
-//!   folds sums of `N / (2H)` residuals, so its differences are at most
-//!   `255 · N / H <= 255 · 64 = 16320`.
-//! - Forward row pass: its inputs reach `255 · 5760 >> 3` (module docs of
+//! - Forward column pass: residuals have `|r| <= 255`, the 64x64 forward's
+//!   2x2 sums `|r| <= 1020`. The level of size `2H` folds sums of `N / (2H)`
+//!   inputs, so its differences are at most `1020 · 32 / H <= 32640`.
+//! - Forward row pass: its inputs reach `1020 · 2880 >> 3` (module docs of
 //!   `av2_txfm`). Large odd levels check their folded differences before
 //!   packing, with 32-bit products when a difference exceeds `i16`.
 //!
@@ -253,14 +253,10 @@ mod forward_pass {
     use core::mem::MaybeUninit;
 
     use super::super::DC_WEIGHT;
-    use super::super::generic::Av2Basis;
     use super::{
         NO_PAIRS, ODD2, ODD4, ODD8, ODD16, ODD32, add_pair_dot, pack, pair_up, paired_dot,
     };
-    use crate::txfm::h26x::butterfly::DctBasis;
 
-    /// The 64-point level's odd matrix.
-    const ODD64: [[i32; 32]; 32] = Av2Basis::ODD64.unwrap();
     use crate::simd::WordPairLanes;
     use crate::txfm::generic::store_pass;
     use crate::txfm::h26x::generic::written;
@@ -285,7 +281,6 @@ mod forward_pass {
     const FORWARD8: [[i32; 4]; 4] = forward_weights(&ODD8);
     const FORWARD16: [[i32; 8]; 8] = forward_weights(&ODD16);
     const FORWARD32: [[i32; 16]; 16] = forward_weights(&ODD32);
-    const FORWARD64: [[i32; 32]; 32] = forward_weights(&ODD64);
 
     /// Independent accumulators for the longer, already word-bounded dots.
     #[inline(always)]
@@ -338,9 +333,8 @@ mod forward_pass {
                     break;
                 }
                 y[k] = match (FUSED, H) {
-                    // These are the levels reached often enough to benefit
-                    // from independent VNNI chains on Ice Lake.
-                    (true, 32) => independent_dot::<V, H, 4>(&pairs, weights, &dot_add),
+                    // The level reached often enough to benefit from
+                    // independent VNNI chains on Ice Lake.
                     (true, 16) => independent_dot::<V, H, 2>(&pairs, weights, &dot_add),
                     _ => paired_dot::<V, H>(&pairs, weights, H / 2, add_pair_dot::<V>),
                 };
@@ -368,17 +362,6 @@ mod forward_pass {
         outputs: usize,
         dot_add: impl Copy + Fn(V, V::Pairs, i32) -> V,
     ) {
-        if N >= 64 {
-            forward_level::<V, 32, PAIRED, FUSED>(
-                &ODD64,
-                &FORWARD64,
-                sums,
-                N / 64,
-                outputs,
-                y,
-                dot_add,
-            );
-        }
         if N >= 32 {
             forward_level::<V, 16, PAIRED, FUSED>(
                 &ODD32,

@@ -4,7 +4,7 @@
 //!
 //! A parameter file is a TOML subset: one `name = value` per line, `#`
 //! comments, blank lines. Presets are the codec-independent speed ladder
-//! (`veryfast`, `faster`, `fast`, `medium` = the codec's Default), built in
+//! (`ultrafast`, `veryfast`, `faster`, `fast`, `medium` = the codec's Default), built in
 //! by `nc_encoder::preset_params` (`presets.rs`); with `--scalability` they
 //! take the codec's layered file where it has one. Tuned presets are written
 //! by `eval/nceval/tune.py`.
@@ -335,10 +335,8 @@ mod tests {
         ] {
             expected.remove(inherited);
         }
-        // Fast keeps the rank margin, CDEF search rows and key-frame CfL it
-        // was screened with when the Default adopted Slow's (2026-11-16).
-        expected.set("decision.exact_rank_margin", 1.1);
-        expected.set("av1.cdef_search_row_step", 4.0);
+        // Fast keeps the key-frame CfL it was screened with when the Default adopted
+        // Slow's (2026-11-16).
         expected.set("av1.keyframe_cfl", 0.0);
         // Fast takes the trellis's cheap substitute (2026-11-21,
         // docs/handoff/cheap-rdoq.md).
@@ -348,26 +346,16 @@ mod tests {
         // (2026-11-22); it takes the Default's finer periodic keys since keys are
         // capped at 1.0 buffers (fast-end, 2026-11-22).
         expected.set("quant.trellis_key", 0.0);
-        // Fast takes faster's worst-cell zero gate (2026-11-29 replay).
-        expected.set("analysis.zero_gate_cell", 32.0);
         // Fast keeps the old fixed-QP cadence period when medium, slow and
         // slower adopted period 8 (2026-11-22; not screened).
         expected.set("rate.cadence_period", 4.0);
         expected.set("rate.cadence_startup_period", 8.0);
-        // Fast takes the Default's 2026-11-29 replays but key CDEF at 2 sets.
-        expected.set("av1.cdef_key_sets", 2.0);
         // Fast keeps the plain 16x16 inter floor when the Default adopted the
         // 8x8 floor with its motion-gain gate (2026-11-30).
         expected.set("planner.inter_min_log2", 4.0);
         expected.set("planner.fine_floor_bias", 0.0);
         expected.set("planner.fine_floor_motion_gain", 0.0);
         expected.set("planner.fine_floor_camera", 0.0);
-        // Fast keeps regular interpolation when the Default adopted
-        // switchable filters (2026-12-01); the Default's gate value stays.
-        expected.set("av1.interp_switchable", 0.0);
-        // Fast keeps the single-centre motion search when the Default adopted
-        // the per-quadrant search (2026-12-02).
-        expected.set("analysis.quadrant_min_sad_per_pixel", 0.0);
         // Fast runs the pre-transform skip on non-base frames only (2026-12-03).
         expected.set("nonbase.av1.pre_tx_skip", 1.0);
         // Fast's own front slope for the learned structure choice
@@ -390,6 +378,22 @@ mod tests {
         ] {
             expected.set(name, value);
         }
+        // Since the 2026-12-24 ladder Fast takes the Default's sub-pel search, motion gates,
+        // transform RD, CDEF search and interpolation filters: no overrides.
+        for inherited in [
+            "av1.transform_rd_gain_scale",
+            "av1.transform_rd_skip",
+            "av1.transform_rd_skip_chroma",
+            "av1.transform_rd_uv_max_noise_sigma",
+            "decision.codec_fullpel_probe_min_lambdas",
+            "decision.codec_subpel_seed_lambdas",
+            "decision.subpel_walk",
+            "decision.subpel_walk_max_noise_sigma",
+        ] {
+            expected.remove(inherited);
+        }
+        // The Default's per-quadrant motion search, stated (the other codecs' fast rungs differ).
+        expected.set("analysis.quadrant_min_sad_per_pixel", 3.5);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

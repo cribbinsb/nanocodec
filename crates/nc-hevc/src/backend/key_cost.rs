@@ -45,7 +45,7 @@ impl HevcBackend {
         };
         let mut bits = part_bits + self.intra_mode_bits(ModeCode::Mpm(0));
         let mut distortion = 0u64;
-        for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
+        for (x, y, log2) in transform_units(block, self.info.max_transform_log2).iter() {
             let (d, b) = self.dc_luma_cost(source, (x, y, 1 << log2));
             distortion += d;
             bits += b;

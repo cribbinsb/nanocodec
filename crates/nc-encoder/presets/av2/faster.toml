@@ -13,13 +13,14 @@ av2.deblock_chroma = 0
 av2.cdef_check_row_period = 16
 quant.trellis = 0
 av2.cdef = 1
-av2.inter_chroma_rounding_delta_q7 = 0
+# Chroma's dead zone as at AV2 Fast (0 until 2026-12-24: +1.0 % at no CPU saved).
+av2.inter_chroma_rounding_delta_q7 = 18
 av2.inter_rounding_q7 = 32
 nonbase.av2.lambda_per_step_squared = 0.135
 rate.fixed_qp_profile = 0
 nonbase.av2.parity_hiding = 0
-light.planner.depth_removal_th_32_16 = 25
-light.planner.depth_removal_th_16_8 = 50
+# Light frames' depth removal by price, as Veryfast's (docs/handoff/av2.md "What veryfast lost").
+light.planner.depth_removal_leaf_bits = 20  # Measured: AV2 faster dev-A, against the ratios dJ +0.07 %, dCPU -1.4 %, 2026-12-24 (idea priced-depth-removal)
 
 # Temporal layers (shared engine): fixed L1T3 with AV1 Veryfast's camera
 # gates (jitter 8, camera motion 64, compensable 1), plus AV1 Faster's
@@ -111,28 +112,23 @@ rate.cadence_period = 4
 rate.cadence_startup_period = 8
 
 # Adaptive tool thresholds (threshold_control.rs, docs/analysis/adaptive-thresholds-2026-12-01.md):
-# depth removal, the motion search's zero-vector exits and the walk's quarter stage adapt per
-# clip and frame role, as at AV1 faster. Adoption screen 2026-12-01 (draw 2026-12-01, 60 clips,
-# k 0.166): dJ -0.33 %, dCPU -0.10 / +0.09 %, score -0.35 [-0.55, -0.16] / -0.32 [-0.54, -0.11]
-# (c8i / c8g): IMPROVES. At fast the same bundle scored +0.07 / +0.17 (stage 1), so it stays off
-# there (on from the fast end of the ladder to faster).
+# only depth removal and the walk's quarter stage adapt per clip and frame role, as at AV1
+# veryfast. The motion search's exits (adapt.motion, .probe, .rank, .subpel) adapted here until
+# 2026-12-24: fixed exits code better (figures: docs/handoff/av2.md "The ladder from veryfast to
+# veryslow"), and at fast turning them on cost as much (+1.5 %).
 adapt.depth = 1
-adapt.motion = 1
 adapt.quarter = 1
 
 # AV1 parity (docs/analysis/av2-av1-parity-2026-12-01.md): AV1 faster's motion search: the
-# cheap-vector refinement with its seed gate on key and base frames (not on light frames), the
-# adaptive sub-sample, exact-rank and probe gates with AV1 faster's probe floor, the parabola
-# quarter step and the zero-vector gates' worst 16x16 cell; the cadence's odd-position penalty 2
+# cheap-vector refinement with its seed gate on key and base frames (not on light frames), its
+# sub-sample, exact-rank and probe gates (adaptive until 2026-12-24) with the probe floor, the
+# parabola quarter step and the zero-vector gates' worst 16x16 cell; the cadence's odd-position penalty 2
 # and in-frame rate steering (the Default's). The Default's cadence depth and 8x8 inter floor are
 # not AV1 faster's: pinned off. Free windows (150 f CBR, 20 dev clips x 4 rates, J BD vs head):
 # J -1.35 [-1.17], callgrind instructions x1.015 (3 clips).
 # Adoption screen (draw 2026-12-01, 60 clips, both chips): IMPROVES, mean -1.06 [upper -0.76];
 # dJ -1.00 %, dCPU -0.39 / -0.53 % (c8i / c8g).
 # (decision.refine_cheap_vector: inherited since 2026-12-03, no pin.)
-adapt.subpel = 1
-adapt.rank = 1
-adapt.probe = 1
 decision.codec_fullpel_probe_min_lambdas = 0.0094
 decision.subpel_quarter_predict = 2
 analysis.zero_gate_cell = 32

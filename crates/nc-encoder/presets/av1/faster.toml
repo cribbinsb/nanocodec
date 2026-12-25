@@ -1,13 +1,14 @@
 # AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better
 # (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md).
-# av1-fast plus the levers with the least quality lost per CPU saved
+# The AV1 Fast of its day (fast was re-pointed on 2026-12-24) plus the levers with the least
+# quality lost per CPU saved
 # (single-lever J_real at k 0 against Jetson time, then cumulative
 # bundles). The profile is flat (no stage over ~20%), so the speed comes
 # from many small cuts; past about -10% time each further 1% costs 1.5-2%
 # in bits.
 # Jetson, CBR 600 kbps rung, chart clips: see the handoff for fps and BD.
 #
-# Everything in av1-fast, listed so the streams do not move with it.
+# Everything in that Fast, listed so the streams do not move with today's.
 av1.inter_tx_split = 0
 light.av1.pre_tx_skip_model = 0
 light.av1.pre_tx_skip_rd = 100
@@ -99,10 +100,10 @@ av1.inter_rounding_q7 = 32
 # is 0 in the av1-fast block above.
 # Biased residual skip on blocks below 0.25 lambda per sample (default 0.0625).
 light.av1.skip_bias_energy = 0.25
-# The engine's depth removal before 2026-11-15, pinned so this preset's
-# streams do not move with the engine default.
-light.planner.depth_removal_th_32_16 = 25
-light.planner.depth_removal_th_16_8 = 50
+# Non-base frames: 16x16 blocks only where they save the search SAD their bits cost, the price of
+# every fast rung. SVT's SAD ratios, here until 2026-12-25, were dJ 0.27 % better on dev-A and 0.18 % on
+# dev-B at level CPU: given up for one rule in every codec.
+light.planner.depth_removal_leaf_bits = 20  # Measured: AV1 faster, the price against the ratios: dJ +0.27 % dev-A, +0.18 % dev-B, instructions -0.2 %, 2026-12-25 (idea one-depth-removal-rule)
 
 # f-c3n (2026-11-16, zen5 goal record): Faster with its cheap-but-costly
 # groups back at Fast's values (sub-pel seed lambda, exact-rank margin,

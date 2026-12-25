@@ -508,7 +508,9 @@ struct RankedLuma {
 struct BlockCoding {
     levels: [Vec<i32>; 3],
     /// Per plane, each transform's [`LevelStats`], kept in step with
-    /// `levels` so that rate estimates and the write skip their passes.
+    /// `levels` so that rate estimates and the write skip their passes. The
+    /// levels of a transform whose end of block is 0 are whatever the buffer
+    /// held: its reader takes them as zero without looking.
     stats: [Vec<LevelStats>; 3],
     luma_types: Vec<TxType>,
     pixels: [Vec<u8>; 3],
@@ -563,6 +565,19 @@ impl BlockCoding {
     fn tx_levels(&self, layout: Layout, plane: usize, index: usize) -> &[i32] {
         let len = layout.tx(plane).coded_len();
         &self.levels[plane][index * len..(index + 1) * len]
+    }
+
+    /// How many luma levels of this coding, in `layout`, are not zero.
+    fn luma_nonzero(&self, layout: Layout) -> usize {
+        let count = |index| {
+            let levels = self.tx_levels(layout, LUMA, index).iter();
+            levels.map(|&level| u32::from(level != 0)).sum::<u32>() as usize
+        };
+        let transforms = self.stats[LUMA].iter().enumerate();
+        transforms
+            .filter(|(_, stats)| stats.eob() > 0)
+            .map(|(index, _)| count(index))
+            .sum()
     }
 
     /// Count this coding's transform blocks in the open node trials'

@@ -49,8 +49,8 @@ DEV_SETS = ("devtwin_a", "vc1k_devrep_a", "aomctc_devrep_a")
 DEFAULT_OUT = DATA / "scratch" / "rc-spec" / "run"
 STRUCTURES = {"flat": ["--temporal-layers", "1"], "l1t2": ["--temporal-layers", "2"],
               "l1t3": ["--temporal-layers", "3"], "adaptive": []}
-FASTEST = {"h264": "veryfast", "hevc": "faster", "av1": "veryfast", "vp9": "veryfast",
-           "av2": "faster", "vvc": "faster"}
+FASTEST = {"h264": "veryfast", "hevc": "faster", "av1": "ultrafast", "vp9": "veryfast",
+           "av2": "veryfast", "vvc": "faster"}
 KEY_INTERVAL = 150
 #: The declared clips: content classes and hard cases (cuts and flashes, static, pans,
 #: low light, film rate, high motion, long clips with periodic keys).

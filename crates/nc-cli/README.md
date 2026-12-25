@@ -48,8 +48,8 @@ grain-free. `decode --film-grain 0` shows AV1 frames grain-free too (as
 way.
 
 Add `--preset NAME` for another rung of the codec's speed ladder (for AV1:
-`veryfast`, `faster`, `fast`, `slow`, `slower`; `nanocodec params --codec av1`
-lists them); `medium`, used without `--preset`, is the Default. The old names
+`ultrafast`, `veryfast`, `faster`, `fast`, `slow`, `slower`, `veryslow`;
+`nanocodec params --codec av1` lists them); `medium`, used without `--preset`, is the Default. The old names
 (`av1-fast` and the like) are refused; the main README's "Presets" section maps
 them.
 

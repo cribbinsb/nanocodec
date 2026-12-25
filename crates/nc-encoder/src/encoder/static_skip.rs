@@ -69,8 +69,8 @@ use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, SkipPlanes};
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock, Survival};
 use crate::decision::{
-    PRE_ANALYSIS_BLOCK_LOG2, analysis_cells, chroma_maxima, is_static, leaf_extent, luma_verdict,
-    refined_static,
+    PRE_ANALYSIS_BLOCK_LOG2, analysis_cells, chroma_maxima, codes_alone, is_static, leaf_extent,
+    luma_verdict, refined_static,
 };
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::noise_skip::camera_is_still;
@@ -385,6 +385,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// it is accepted at. `refresh`: the intra-refresh window its vector
     /// must respect. A block a diagnostic caller forces
     /// (`forced_skip.rs`) is not tested: it is the skip at its candidate.
+    /// A leaf that shares its node's residual is never settled alone.
     pub(super) fn try_static_skip(
         &mut self,
         node: &Block,
@@ -393,6 +394,9 @@ impl<B: CodecBackend> Encoder<B> {
         recon: &mut Picture,
         (scene, refresh): (&mut SceneStatic, Option<&RefreshWindow>),
     ) -> Option<Mv> {
+        if !codes_alone::<B>(node) {
+            return None;
+        }
         let forced = self.forced_skips.wants(node);
         let skip = match self.settled.settled(node) {
             _ if forced => self.forced_skip(node, reference, recon)?,

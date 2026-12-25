@@ -48,7 +48,8 @@ def test_build_jobs_swap_only_the_binary_and_interleave_builds(tmp_path):
     binary = tmp_path / "nanocodec"
     binary.write_bytes(b"x")
     template = {"id": "t", "family": "nanocodec-av1@fast~2026-11-28", "input": "clip",
-                "rung": 300, "argv": ["{BIN}/nanocodec-042fd9eb1", "encode", "--x"],
+                "rung": 300, "codec": "av1", "planned_for": "042fd9eb1",
+                "argv": ["{BIN}/nanocodec-042fd9eb1", "encode", "--x"],
                 "base_family": "nanocodec-av1@fast", "single_key": False, "expected_s": 1.0}
     builds = {c * 40: {"commit": c * 40, "binary": binary} for c in "ab"}
     jobs = fastfront.build_jobs([template, {**template, "rung": 500}], builds, "run")
@@ -64,7 +65,8 @@ def test_a_settings_build_keeps_its_binary_and_adds_its_parameters(tmp_path):
     binary = tmp_path / "nanocodec"
     binary.write_bytes(b"x")
     template = {"id": "t", "family": "nanocodec-av1@fast~2026-11-28", "input": "clip",
-                "rung": 300, "argv": ["{BIN}/nanocodec-042fd9eb1", "encode"],
+                "rung": 300, "codec": "av1", "planned_for": "042fd9eb1",
+                "argv": ["{BIN}/nanocodec-042fd9eb1", "encode"],
                 "base_family": "nanocodec-av1@fast", "single_key": False, "expected_s": 1.0}
     key = "a" * 40 + fastfront.SETTINGS_SEP + "b" * 40
     builds = {key: {"commit": "a" * 40, "binary": binary,

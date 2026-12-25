@@ -38,7 +38,7 @@ param_group! {
         probe_target: 0.1, [0.0, 1.0],
             "share of probes just above their gate whose vector must win the ranking for the gate to stay where it is: higher probes fewer blocks (faster)",
         depth: 0.0, [0.0, 1.0],
-            "1 adapts the planner's depth removal (`planner.depth_removal_qp_scale`, where removal is on) per clip and frame role",
+            "1 adapts the planner's depth removal (`planner.depth_removal_leaf_bits`, where removal is on) per clip and frame role",
         depth_target: 0.15, [0.0, 1.0],
             "share of superblocks just above depth removal's thresholds that must still be planned below 32x32 for removal to stay where it is: higher removes small blocks more (faster)",
         motion: 0.0, [0.0, 1.0],

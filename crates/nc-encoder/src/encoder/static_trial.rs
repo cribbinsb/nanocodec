@@ -7,7 +7,7 @@
 use super::search_seeds::{square_search_sad, square_search_vector};
 use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, SkipPlanes};
-use crate::decision::PRE_ANALYSIS_BLOCK_LOG2;
+use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, codes_alone};
 use crate::labels::{NO_SKIP_VECTOR, SkipVectorEvidence, StaticTrialLabel};
 use crate::mv::Mv;
 use crate::partition::Block;
@@ -53,7 +53,8 @@ impl<B: CodecBackend> Encoder<B> {
         frame: &FrameInputs<'_>,
         (source, reference, recon): (&Source<'_>, &Picture, &mut Picture),
     ) -> Option<OpenStaticTrial> {
-        if !static_test::covers(node) {
+        // Halves over one residual have no skip of their own to try.
+        if !static_test::covers(node) || !codes_alone::<B>(node) {
             return None;
         }
         let dsp = self.dsp;

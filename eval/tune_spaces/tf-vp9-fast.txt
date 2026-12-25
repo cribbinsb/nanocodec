@@ -17,8 +17,6 @@ light.decision.codec_subpel_seed_lambdas 0 0.1
 light.decision.subpel_quarter_needs_half_move 0 1 int
 light.decision.intra_gate_variance 6.857 64 log
 light.planner.lambda_scale
-light.planner.depth_removal_th_32_16 0 60
-light.planner.depth_removal_th_16_8 0 80
 light.planner.depth_removal_min_quantizer 0 0.86
 nonbase.vp9.partial_forward 0 1 int
 nonbase.vp9.shave_gap 0 8 int

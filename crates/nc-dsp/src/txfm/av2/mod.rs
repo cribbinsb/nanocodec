@@ -33,9 +33,12 @@
 //!   as `i16`. A 64x64 transform codes only its top-left 32x32
 //!   coefficients; AVM inverts them with the *32-point* DCT and repeats every
 //!   residual sample in a 2x2 square.
-//! - **Forward** (encoder choice, AVM's): columns (shift `.0`), then rows
-//!   (shift `.1`), no clamping. The 64x64 forward is a true 64-point DCT whose
-//!   high-frequency half is never computed, so it returns 32x32 coefficients.
+//! - **Forward** (encoder choice): columns (shift `.0`), then rows (shift
+//!   `.1`), no clamping, as AVM's. The 64x64 forward is the 32-point DCT of
+//!   the residual's 2x2 sums, not AVM's true 64-point DCT: the inverse above
+//!   repeats each of its 32x32 outputs in a 2x2 square, so its transpose
+//!   (sum the square, then 32 points) is the least-squares projection onto
+//!   what it can reconstruct, and costs under half the work.
 //!
 //! Coefficients are row-major at the coded side: `coeffs[v * coded + u]`,
 //! vertical frequency `v`, horizontal frequency `u`.
@@ -46,8 +49,9 @@
 //! overflows within these contracts, which match AVM's (where its C `int`
 //! arithmetic is exact):
 //! - forward: residuals of 8-bit samples, `|r| <= 255`. The worst case is the
-//!   64x64 row pass: `255 · 5760 >> 3` per column output, times `5760` (the
-//!   largest absolute row sum of the 64-point matrix) `< 1.06 · 2^30`;
+//!   64x64 row pass: `4 · 255 · 2880 >> 3` per column output, times `2880`
+//!   (`32 · 90`, a loose bound on the 32-point matrix's absolute row sums, the
+//!   largest of which is 2048) `< 1.06 · 2^30`;
 //! - inverse: 16-bit inputs, times at most `32 · 90` per output (`< 2^27`);
 //!   only the clamped values between the passes are narrowed.
 

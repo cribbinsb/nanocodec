@@ -14,6 +14,8 @@
 //! they stand and never re-sample unchanged CDFs. [`BitCounter`] adds such
 //! costs up for one candidate.
 
+use nc_common::detmath::DetMath;
+
 /// Probability scale: CDFs are 15-bit fixed point (AV1 §4.10.7; AVM keeps
 /// the same scale).
 pub const PROB_TOP: u32 = 1 << 15;
@@ -39,6 +41,46 @@ const MANTISSA_COST: [f32; 1 << MANTISSA_BITS] = mantissa_cost_table();
 pub const fn probability_bits(p: u32) -> f32 {
     let (shift, index) = bucket(p);
     shift as f32 + MANTISSA_COST[index]
+}
+
+/// Probabilities multiplied together between two logarithms in
+/// [`product_bits`]: 64 factors of at most 2^15 stay below 2^960, inside an
+/// `f64`'s range.
+const PRODUCT_RUN: usize = 64;
+/// Independent products of a run, so that no multiplication waits for the
+/// one before it.
+const PRODUCT_LANES: usize = 4;
+
+/// The exact cost of a log of coded symbols, `-Σ log2(p / 32768)`: `price`
+/// gives each symbol's 15-bit probability (1..=32768) and the bypass bits it
+/// stands for besides (its probability is then 32768). Reads no table and
+/// takes one logarithm per 64 symbols: the probabilities are multiplied. A
+/// table with an entry per probability is 128 KiB, and its misses cost
+/// more than the coding of the symbols it prices (AV1 medium, Zen 3).
+#[must_use]
+pub fn product_bits<T: Copy>(log: &[T], price: impl Fn(T) -> (u32, u32)) -> f64 {
+    let mut bypass = 0_u64;
+    let mut bits = 0.;
+    for run in log.chunks(PRODUCT_RUN) {
+        let mut lanes = [1.0_f64; PRODUCT_LANES];
+        let mut multiply = |lane: &mut f64, symbol: T| {
+            let (probability, bypass_bits) = price(symbol);
+            *lane *= f64::from(probability);
+            bypass += u64::from(bypass_bits);
+        };
+        let (fours, rest) = run.as_chunks::<PRODUCT_LANES>();
+        for four in fours {
+            for (lane, &symbol) in lanes.iter_mut().zip(four) {
+                multiply(lane, symbol);
+            }
+        }
+        for (lane, &symbol) in lanes.iter_mut().zip(rest) {
+            multiply(lane, symbol);
+        }
+        let product = (lanes[0] * lanes[1]) * (lanes[2] * lanes[3]);
+        bits += f64::from(PROB_TOP.ilog2()) * run.len() as f64 - product.det_log2();
+    }
+    bits + bypass as f64
 }
 
 /// The whole bits and mantissa table index of a 15-bit probability (clamped
@@ -250,7 +292,6 @@ const fn log2_unit(mut x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::detmath::DetMath;
 
     #[test]
     fn cost_table_equals_the_float_formula_for_every_probability() {
@@ -300,5 +341,21 @@ mod tests {
         counter.add_bypass(3);
         counter.add_q9(COST_UNITS_PER_BIT / 2);
         assert!((counter.bits() - 3.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn product_bits_is_the_sum_of_the_logarithms() {
+        // Every length around the runs and lanes, down to the least probability.
+        for len in (0..200).chain([1000]) {
+            let log: Vec<u32> = (0..len as u32).map(|i| 1 + i * 7919 % PROB_TOP).collect();
+            for log in [log, vec![1; len], vec![PROB_TOP; len]] {
+                let exact: f64 = log.iter().map(|&p| 15. - f64::from(p).det_log2()).sum();
+                let bits = product_bits(&log, |p| (p, 2));
+                assert!(
+                    (bits - exact - 2. * len as f64).abs() < 1e-6,
+                    "{len}: {bits} {exact}"
+                );
+            }
+        }
     }
 }

@@ -14,9 +14,9 @@ use nc_common::{BitDepth, Sample};
 use crate::Dsp;
 #[cfg(target_arch = "x86_64")]
 use crate::mc::av1::warp_avx2::{Target, try_warp8x8};
-#[cfg(not(target_arch = "x86_64"))]
-use crate::mc::av1::warp_kernels::WarpOut;
 use crate::mc::av1::warp_kernels::{WINDOW_STRIDE, WarpPhases};
+#[cfg(not(target_arch = "x86_64"))]
+use crate::mc::av1::{warp::store_byte_row, warp_kernels::WarpOut};
 
 use super::mc::{Precision, round_shift, store_compound, store_pixels};
 use super::mc_tables::WARP_FILTER;
@@ -49,31 +49,14 @@ fn taps(position: i32) -> &'static [i8; TAPS] {
     &WARP_FILTER[index as usize]
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[allow(unsafe_code)]
 pub(crate) unsafe fn taps_unchecked(position: i32) -> &'static [i8; TAPS] {
     // SAFETY: the caller checked all phases against the AV2 table.
     unsafe { WARP_FILTER.get_unchecked(((position + PHASE_ROUND) >> PHASE_SHIFT) as usize) }
-}
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[allow(unsafe_code)]
-pub(crate) unsafe fn taps_i16_unchecked(position: i32) -> &'static [i16; TAPS] {
-    static FILTERS: [[i16; TAPS]; WARP_FILTER.len()] = {
-        let mut wide = [[0; TAPS]; WARP_FILTER.len()];
-        let mut phase = 0;
-        while phase < WARP_FILTER.len() {
-            let mut tap = 0;
-            while tap < TAPS {
-                wide[phase][tap] = WARP_FILTER[phase][tap] as i16;
-                tap += 1;
-            }
-            phase += 1;
-        }
-        wide
-    };
-    // SAFETY: the caller checked all phases against the AV2 table.
-    unsafe { FILTERS.get_unchecked(((position + PHASE_ROUND) >> PHASE_SHIFT) as usize) }
 }
 
 /// The shear parameters `[alpha, beta, gamma, delta]` (dav2d
@@ -284,14 +267,10 @@ fn warp8_with_dsp(
             .is_some_and(|span| span <= window.len())
         && phases.in_table(PHASE_ROUND, PHASE_SHIFT, WARP_FILTER.len())
     {
-        // SAFETY: SIMD128 is active and the window has the required span.
+        // SAFETY: SIMD128 is active, the window has the required span and
+        // every phase is in the table.
         unsafe {
-            crate::mc::av1::warp_kernels::warp8x8_av2_simd128(
-                (window, stride),
-                &phases,
-                round,
-                out,
-            );
+            crate::mc::av1::warp_simd128::warp8x8_av2((window, stride), &phases, round, out);
         }
         return true;
     }
@@ -331,7 +310,7 @@ pub fn warp_affine_8x8_with_dsp(
                 .chunks_mut(stride)
                 .zip(out.as_chunks::<SIDE>().0)
             {
-                store_pixels(&mut line[..SIDE], values.iter().copied(), BitDepth::EIGHT);
+                store_byte_row(line, values);
             }
             return;
         }

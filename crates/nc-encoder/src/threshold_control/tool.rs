@@ -17,7 +17,7 @@ pub(crate) enum Tool {
     Rank,
     /// The integer-neighbour probes (`decision.codec_fullpel_probe_min_lambdas`).
     Probe,
-    /// The planner's depth removal (`planner.depth_removal_qp_scale`).
+    /// The planner's depth removal (`planner.depth_removal_leaf_bits`).
     Depth,
     /// The motion search's zero-vector exits (`analysis.static_sad_per_pixel`,
     /// `one_position_sad_per_pixel`, `skip_hme_sad_per_pixel`, together).

@@ -21,11 +21,7 @@ super::typed_lanes::typed_fns!(av2_typed_fns, #[target_feature(enable = "neon")]
 
 /// Select the eight-column forward passes for the large shapes.
 pub(crate) fn install(table: &mut Av2TxfmFns) {
-    table.forward[2..].copy_from_slice(&[
-        forward_wide::<16, 16>,
-        forward_wide::<32, 32>,
-        forward_wide::<64, 32>,
-    ]);
+    table.forward[2..].copy_from_slice(&[forward_wide16, forward_wide32, forward_wide64]);
 }
 
 /// AV2's coefficients are all in [-90, 90].
@@ -62,7 +58,9 @@ const fn paired_weights<const H: usize>(matrix: [[i16; H]; H]) -> [[i16; H]; H] 
 }
 
 // At every first-pass level, each fold combines disjoint subsets of a
-// column. Its magnitude is at most 64 * 255 = 16320.
+// column. Its magnitude is at most 32 * 1020 = 32640 (64x64: 32 sums of
+// 2x2 residuals, 4 * 255 each), 0.4 % below the 16-bit limit; the smaller
+// sizes reach at most 32 * 255.
 impl ForwardLanes<Av2Basis> for I16x8 {
     type Output = [I32x4; 2];
     type Weight = i16;
@@ -71,9 +69,7 @@ impl ForwardLanes<Av2Basis> for I16x8 {
     const ODD8: [[i16; 4]; 4] = narrow(Av2Basis::ODD8);
     const ODD16: [[i16; 8]; 8] = narrow(Av2Basis::ODD16);
     const ODD32: [[i16; 16]; 16] = narrow(Av2Basis::ODD32);
-    const ODD64: Option<[[i16; 32]; 32]> = Some(narrow(Av2Basis::ODD64.unwrap()));
     const PAIRED_ODD32: Option<[[i16; 16]; 16]> = Some(paired_weights(Self::ODD32));
-    const PAIRED_ODD64: Option<[[i16; 32]; 32]> = Some(paired_weights(Self::ODD64.unwrap()));
 
     #[inline]
     fn zero() -> Self {
@@ -103,16 +99,37 @@ impl ForwardLanes<Av2Basis> for I16x8 {
 }
 
 #[target_feature(enable = "neon")]
-unsafe fn forward_wide<const N: usize, const C: usize>(
+unsafe fn forward_wide16(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: the forward entry's contract.
+    unsafe { forward_wide::<16>(residual, stride, Av2TxSize::Tx16.forward_shifts(), out) }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn forward_wide32(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: the forward entry's contract.
+    unsafe { forward_wide::<32>(residual, stride, Av2TxSize::Tx32.forward_shifts(), out) }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn forward_wide64(residual: &[i16], stride: usize, out: &mut [i32]) {
+    let folded = g::fold_residual64(residual, stride);
+    // SAFETY: `folded` is a whole 32x32 block at stride 32.
+    unsafe { forward_wide::<32>(&folded, 32, Av2TxSize::Tx64.forward_shifts(), out) }
+}
+
+/// The forward DCT of side `N`, eight columns at a time. A column's sums
+/// stay in 16 bits: at most `32 · 1020 = 32640` (the folded 64x64 input).
+#[target_feature(enable = "neon")]
+unsafe fn forward_wide<const N: usize>(
     residual: &[i16],
     stride: usize,
+    (first, second): (u32, u32),
     out: &mut [i32],
 ) {
     const { assert!(N.is_multiple_of(I16x8::LANES)) };
-    let (first, second) = Av2TxSize::from_side(N).unwrap().forward_shifts();
     let mut x = [I16x8::splat(0); N];
     let mut y = [[I32x4::splat(0); 2]; N];
-    let mut g = [[MaybeUninit::<i32>::uninit(); C]; N];
+    let mut g = [[MaybeUninit::<i32>::uninit(); N]; N];
     let g = g.as_flattened_mut();
 
     for x0 in (0..N).step_by(I16x8::LANES) {
@@ -123,19 +140,19 @@ unsafe fn forward_wide<const N: usize, const C: usize>(
             let row = unsafe { residual.get_unchecked(start..start + I16x8::LANES) };
             *lane = I16x8::load(row);
         }
-        forward_dct::<Av2Basis, I16x8, N>(&x, &mut y, C);
+        forward_dct::<Av2Basis, I16x8, N>(&x, &mut y, N);
         #[expect(
             clippy::needless_range_loop,
             reason = "the two column halves index every row"
         )]
         for half in 0..2 {
-            let values: [I32x4; C] = core::array::from_fn(|i| y[i][half].round_shift(first));
-            store_pass::<I32x4>(&values, x0 + half * I32x4::LANES, C, g);
+            let values: [I32x4; N] = core::array::from_fn(|i| y[i][half].round_shift(first));
+            store_pass::<I32x4>(&values, x0 + half * I32x4::LANES, N, g);
         }
     }
     // SAFETY: the exact 8-column tiles wrote every intermediate coefficient.
-    let g = unsafe { written(g, N * C) };
+    let g = unsafe { written(g, N * N) };
     let mut x = [I32x4::splat(0); N];
     let mut y = [I32x4::splat(0); N];
-    g::forward_rows::<I32x4, N, C>(g, &mut x, &mut y, second, out);
+    g::forward_rows::<I32x4, N, N>(g, &mut x, &mut y, second, out);
 }

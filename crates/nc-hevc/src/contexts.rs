@@ -64,6 +64,9 @@ pub struct Contexts {
     pub pred_mode_flag: Context,
     /// `part_mode` bin 0.
     pub part_mode: Context,
+    /// `part_mode` bin 1 of an inter CU of two units: `PART_2NxN` or
+    /// `PART_Nx2N`.
+    pub part_mode_direction: Context,
     /// `prev_intra_luma_pred_flag`.
     pub prev_intra_luma_pred_flag: Context,
     /// `intra_chroma_pred_mode` bin 0.
@@ -129,6 +132,10 @@ impl Contexts {
             cu_skip_flag: init(table::initial_values(table::SKIP, inter), slice_qp),
             pred_mode_flag: inter_one(table::PRED_MODE),
             part_mode: one(table::PART_MODE),
+            part_mode_direction: Context::new(
+                table::initial_values(table::PART_MODE, inter)[1],
+                slice_qp,
+            ),
             prev_intra_luma_pred_flag: one(table::PREV_INTRA_LUMA),
             intra_chroma_pred_mode: one(table::CHROMA_PRED),
             merge_flag: inter_one(table::MERGE_FLAG),

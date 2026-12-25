@@ -47,8 +47,6 @@ hevc.key_intra_coarse = 1
 # hevc-hevc-faster-eq2-2026-11-13, trial #2; was 0.9 and 2): disjoint L3 J
 # -1.08% [-1.53, -0.64], no guard. Evidence in the commit.
 decision.exact_rank_margin = 1.5
-# Depth removal twice as eager (+1.2 / -1.0%).
-planner.depth_removal_qp_scale = 4
 # Inter residuals skipped before the transform below 2x the zero bound, as
 # the Default and Fast (2026-11-19 ladder spacing, below; was 3).
 # Inherited from the engine and codec defaults since 2026-12-03: no pin.
@@ -86,8 +84,10 @@ planner.split_rate_factor = 2
 # Default's four merge candidates and no depth removal (2026-11-14, fixed-qp
 # program) stay off here: pinned, byte-identical.
 hevc.merge_candidates = 2
-planner.depth_removal_th_32_16 = 25
-planner.depth_removal_th_16_8 = 50
+# Depth removal by price, the value of AV2 veryfast and faster (light frames), HEVC faster, VP9
+# veryfast and faster, VVC faster and fast; AV1's fast rungs keep the SAD ratios for now
+# (docs/handoff/av2.md "What veryfast lost").
+planner.depth_removal_leaf_bits = 20  # Measured: HEVC faster dev-A, against the ratios dJ -1.13 %, dCPU +1.4 %, 2026-12-24 (idea priced-depth-removal)
 # The Default's cheap levers (2026-11-19 ladder spacing, h264-fast.md method):
 # its rate set (quiet second before a key, key-period ceiling, key still
 # boost 4), its structure (unified reference plan, inherited cadence depth),

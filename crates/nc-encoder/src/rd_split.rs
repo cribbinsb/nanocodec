@@ -108,12 +108,12 @@
 use super::search_seeds::search_vector;
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::CodecBackend;
-use crate::decision::{is_static, n_variance};
+use crate::decision::{RankedCosts, codes_alone, is_static, n_variance};
 use crate::labels;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::Partition;
-use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
+use crate::shape::PartitionShape;
 use crate::stop_inputs::StopEvidence;
 use candidates::{
     Candidate, Candidates, Gates, MAX_CANDIDATES, Planned, ShapeReach, TAIL_SATD_MIN_SPENT, pruned,
@@ -122,6 +122,7 @@ use gates::{ContextGate, FirstTrialStop};
 use label_dump::candidate_tree;
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::BlockSize;
+use shape_gate::{CodedLeaf, ShapeGate, ShapeTrials};
 
 // `rd_split` is loaded by `#[path]` from encoder.rs, so its children are found by path too.
 #[path = "rd_split/candidates.rs"]
@@ -130,10 +131,9 @@ pub(super) mod candidates;
 pub(super) mod gates;
 #[path = "rd_split/label_dump.rs"]
 mod label_dump;
+#[path = "rd_split/shape_gate.rs"]
+mod shape_gate;
 pub(super) use gates::{stop_reads_inputs, stop_reads_margins};
-
-/// The area (an 8x8 block) `planner.key_rd_shape_min_cost` is counted per.
-const SHAPE_COST_UNIT_AREA: usize = 64;
 
 /// The search's settings (`planner.rd_split*`).
 #[derive(Debug, Clone, Copy)]
@@ -169,6 +169,8 @@ struct RdSplit {
     /// `planner.inter_min_log2` (key frames: `planner.intra_min_log2`): no
     /// split below it.
     min_log2: u8,
+    /// The shape gate (`planner.shape_*`), `None` while off and on key frames.
+    shape_gate: Option<ShapeGate>,
     /// Optional fraction of the estimated SATD tail that contributes to
     /// the prune test after a completed prefix.
     tail_satd: f32,
@@ -265,6 +267,7 @@ impl RdSplit {
                 merge: params.rd_split_merge_context.round() as i8,
             }),
             min_log2: params.inter_min_log2.round() as u8,
+            shape_gate: ShapeGate::of(params),
             tail_satd: params.rd_split_tail_satd,
             tree: TreeReport::None,
             static_nodes: StaticNodes::KeepPlan,
@@ -304,6 +307,7 @@ impl RdSplit {
             record_depths: false,
             context: None,
             min_log2: params.intra_min_log2.round() as u8,
+            shape_gate: None,
             tail_satd: 0.0,
             tree: TreeReport::None,
             static_nodes: StaticNodes::KeepPlan,
@@ -461,6 +465,7 @@ impl<B: CodecBackend> Encoder<B> {
                 pictures.reborrow(),
                 frame,
                 (rd, f32::INFINITY),
+                &ShapeTrials::default(),
             );
             debug_assert!(coded, "the only candidate is unbounded");
             self.record_leaves(&node, choice, rd);
@@ -481,6 +486,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.backend.begin_node_trial(&node, pictures.recon);
         }
         let label = self.open_node_label(&node, planned, candidates.as_slice()[0], (rd, frame));
+        self.record_half_motion(label, &node, frame, (pictures.source, pictures.reference));
         let mark = self.engine_mark();
         let mut kept = self.take_kept();
         let mut best: Option<(f32, Candidate)> = None;
@@ -494,18 +500,13 @@ impl<B: CodecBackend> Encoder<B> {
         // Whether the preset stopped here (the skip exit): the dump codes
         // the rest, the preset's choice is made.
         let mut stopped = false;
-        // The leaf's coded cost, for the shapes' cost gate, and the cost
-        // below which a leaf tries no shape.
-        let mut leaf_cost = None;
-        let cheap_leaf_cost =
-            rd.shape_min_cost * self.backend.lambda() * (node.area() / SHAPE_COST_UNIT_AREA) as f32;
+        let mut shapes = ShapeTrials::default();
         for i in 0..count {
             let (candidate, preset) = at(i);
             let bound = best.as_ref().map_or(f32::INFINITY, |b| b.0);
             let admitted = preset
                 && !pruned(candidate, rd, bound, binary)
-                && !(matches!(candidate, Candidate::Shape(_))
-                    && leaf_cost.is_some_and(|cost| cost < cheap_leaf_cost));
+                && self.shape_admitted(candidate, &node, &mut shapes, rd, frame, &pictures);
             let eligible = admitted && !stopped;
             if admitted {
                 self.record_admitted(label, candidate);
@@ -515,6 +516,11 @@ impl<B: CodecBackend> Encoder<B> {
             }
             // The dump codes every candidate in full.
             if i > 0 {
+                if best_is_coded {
+                    // Saved only now that another candidate is coded over it.
+                    self.backend.keep_node_candidate(pictures.recon);
+                    self.keep_engine(&mark, &mut kept);
+                }
                 self.backend.undo_node_trial(pictures.recon);
                 self.undo_engine(&mark);
             }
@@ -529,6 +535,7 @@ impl<B: CodecBackend> Encoder<B> {
             // effects back after them.
             let side = (!eligible).then(|| self.dump_side_state(&node));
             let bound_for = |eligible: bool| if eligible { bound } else { f32::INFINITY };
+            self.decision_scratch.ranked = RankedCosts::default();
             let (coded, children) = self.code_candidate(
                 node,
                 candidate,
@@ -536,7 +543,10 @@ impl<B: CodecBackend> Encoder<B> {
                 pictures.reborrow(),
                 frame,
                 (rd, bound_for(eligible)),
+                &shapes,
             );
+            // A shape's ranking bound holds for its own leaves alone.
+            self.decision_scratch.ranked.bound = f32::INFINITY;
             if let Some(side) = side {
                 self.restore_dump_side_state(&node, &side);
             }
@@ -559,6 +569,7 @@ impl<B: CodecBackend> Encoder<B> {
                 (cost, started),
                 (eligible, parts, summary),
             );
+            self.record_ranked(label, candidate);
             if i == 0 {
                 self.record_first_candidate(label, &mark);
             }
@@ -571,7 +582,10 @@ impl<B: CodecBackend> Encoder<B> {
                 binary[usize::from(!shape.is_horizontal())] = cost;
             }
             if candidate == Candidate::Leaf {
-                leaf_cost = Some(cost);
+                shapes.leaf = Some(CodedLeaf {
+                    cost,
+                    ranked: self.decision_scratch.ranked.spent,
+                });
             }
             if cost >= bound {
                 continue;
@@ -598,10 +612,6 @@ impl<B: CodecBackend> Encoder<B> {
                 if !full {
                     break;
                 }
-            }
-            if i + 1 < count {
-                self.backend.keep_node_candidate(pictures.recon);
-                self.keep_engine(&mark, &mut kept);
             }
         }
         let (cost, candidate) = best.expect("the first candidate is unbounded");
@@ -631,6 +641,7 @@ impl<B: CodecBackend> Encoder<B> {
         pictures: FramePictures<'_>,
         frame: Option<&FrameInputs<'_>>,
         (rd, bound): (RdSplit, f32),
+        shapes: &ShapeTrials,
     ) -> (bool, Option<Box<[Partition; 4]>>) {
         match candidate {
             Candidate::Leaf => {
@@ -644,7 +655,7 @@ impl<B: CodecBackend> Encoder<B> {
                 }
             }
             Candidate::Shape(shape) => (
-                self.code_shape(node, shape, planned, pictures, frame, (rd.tail_satd, bound)),
+                self.code_shape(node, shape, planned, pictures, frame, (rd, bound, shapes)),
                 None,
             ),
         }
@@ -899,7 +910,7 @@ impl<B: CodecBackend> Encoder<B> {
         planned: Planned<'_>,
         pictures: FramePictures<'_>,
         frame: Option<&FrameInputs<'_>>,
-        (tail_satd, bound): (f32, f32),
+        (rd, bound, trials): (RdSplit, f32, &ShapeTrials),
     ) -> bool {
         let FramePictures {
             source,
@@ -907,11 +918,17 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon,
         } = pictures;
-        let unplanned = [None; MAX_SHAPE_PARTS];
+        let measured;
         let stats = match planned {
             Planned::Plan(Partition::Shaped(s, stats)) if *s == shape => stats.as_ref(),
-            _ => &unplanned,
+            _ => {
+                measured = trials.part_stats::<B>(&self.dsp, &node, shape, (source, reference));
+                &measured
+            }
         };
+        if bound.is_finite() {
+            self.decision_scratch.ranked.bound = trials.ranked_bound(rd);
+        }
         self.shape_syntax(node, shape);
         let mut spent = 0.0;
         let parts = shape.parts(&node);
@@ -923,7 +940,7 @@ impl<B: CodecBackend> Encoder<B> {
                 i,
                 frame,
                 (source, reference),
-                (tail_satd, spent, bound),
+                (rd.tail_satd, spent, bound),
             ) {
                 return false;
             }
@@ -933,7 +950,8 @@ impl<B: CodecBackend> Encoder<B> {
                 secondary,
                 recon: &mut *recon,
             };
-            let price = bound.is_finite() && i + 1 < part_count;
+            // Parts that share the node's residual have no cost of their own.
+            let price = bound.is_finite() && i + 1 < part_count && codes_alone::<B>(&part);
             if price {
                 self.backend.begin_node_pricing(&part, pictures.recon);
             }
@@ -941,6 +959,9 @@ impl<B: CodecBackend> Encoder<B> {
             if price {
                 spent += self.node_trial_cost_of(&part, source, recon);
                 self.backend.end_node_trial();
+            }
+            if self.decision_scratch.ranked.lose() {
+                return false;
             }
         }
         true

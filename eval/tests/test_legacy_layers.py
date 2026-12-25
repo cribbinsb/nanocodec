@@ -50,11 +50,12 @@ def test_curvecheck_runs_a_stored_day_as_it_was_planned(planned_for, tmp_path):
     commit = head_commit() if planned_for == "HEAD" else planned_for
     stored = {"id": "nanocodec-h264@medium~2026-12-02|clip|cbr400", "argv": own_row("nanocodec"),
               "family": "nanocodec-h264@medium~2026-12-02", "input": "clip", "kbps": 400,
+              "codec": "h264",
               "rung": 400, "history_commit": commit}
     templates = {("nanocodec-h264@medium", curvecheck.KEYED, "clip", 400): (tmp_path, stored)}
     jobs = curvecheck.point_jobs("run", tmp_path, templates,
                                  {("nanocodec-h264@medium", curvecheck.KEYED, "clip"): 400},
-                                 {"cand": "0" * 64})
+                                 {"cand": "0" * 64}, {"cand": None})
     (job,) = jobs
     legacy = planned_for != "HEAD"
     assert ("--temporal-layers" in job["argv"]) != legacy

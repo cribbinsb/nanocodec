@@ -138,7 +138,7 @@ impl<B: CodecBackend> Encoder<B> {
             refresh,
         );
         if let Some((following, _)) = secondary.filter(|&(_, ratio)| ratio < 0.0) {
-            return self.with_merged_pair(
+            let merged = self.with_merged_pair(
                 node,
                 source,
                 (reference, following),
@@ -146,15 +146,19 @@ impl<B: CodecBackend> Encoder<B> {
                 analysis.0,
                 refresh,
             );
+            self.decision_scratch.ranked.spent += merged.0.cost;
+            return merged;
         }
-        self.with_primary_pair(
+        let paired = self.with_primary_pair(
             node,
             source,
             (reference, secondary.map(|(picture, _)| picture)),
             best,
             analysis,
             refresh,
-        )
+        );
+        self.decision_scratch.ranked.spent += paired.0.cost;
+        paired
     }
 
     /// `best`, or the cheapest merged average of the preceding `reference` and

@@ -67,7 +67,7 @@ COUNT_WORKERS = 12
 OUTLIER_SD = 3.0
 BOOTSTRAP = 4000
 #: The rungs from fastest to slowest (a codec ships a contiguous run of them).
-LADDER = ("veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
+LADDER = ("ultrafast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
 JUSTIFY = "chunk_eval.py: one sampled whole-chunk evaluation arm (all codecs, all rungs)"
 
 

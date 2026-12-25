@@ -68,7 +68,7 @@ CBR_BITS_PER_PIXEL = 0.06
 RUNGS = {"h264": ("faster", "fast", "medium", "slow"),
          "hevc": ("faster", "fast", "medium", "veryslow"),
          "vvc": ("faster", "fast", "medium", "veryslow"),
-         "av1": ("veryfast", "faster", "fast", "medium", "slower"),
+         "av1": ("veryfast", "faster", "fast", "medium", "veryslow"),
          "vp9": ("faster", "fast", "medium", "slower"),
          "av2": ("faster", "fast", "medium", "slower")}
 #: The faster rungs code two rates (one fixed QP, CBR), medium and the slowest all three.

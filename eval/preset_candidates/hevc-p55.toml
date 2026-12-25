@@ -4,7 +4,6 @@ decision.intra_gate_variance = 21.8623
 decision.subpel_move_bias = 1.02987
 planner.bias_base = 1132.25
 planner.bias_q_slope = 226.085
-planner.depth_removal_th_32_16 = 3.77087
 planner.distortion_cap_per_lambda = 0.523951
 planner.high_8x8_cost_variance = 6328.49
 planner.lambda_scale = 2.54239

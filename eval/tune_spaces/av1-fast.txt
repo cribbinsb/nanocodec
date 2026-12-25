@@ -5,7 +5,6 @@ decision.codec_subpel_seed_lambdas
 decision.exact_rank_margin
 planner.lambda_scale
 planner.split_rate_factor
-planner.depth_removal_qp_scale
 av1.pre_tx_skip_energy
 av1.pre_tx_skip_rd
 av1.pre_tx_skip_score

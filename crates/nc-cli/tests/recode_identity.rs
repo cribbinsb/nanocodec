@@ -21,7 +21,14 @@
 //! inside the block, which still holds the discarded coding (2026-12-11:
 //! HEVC Slower and HEVC/VP9 with the stage on changed at a re-code; this
 //! case caught VP9's, HEVC's showed on a 720p clip only; VVC has the same
-//! screen, reached with `vvc.tx64` off).
+//! screen, reached with `vvc.tx64` off). Each also holds across a scene cut
+//! and with the RD partition search on (`planner.rd_split`), where intra
+//! leaves are priced as whole CUs against inter (`decision.cu_price_*`): a
+//! replay codes such a leaf inside a trial too, or HEVC's intra search is
+//! another (2026-12-24: HEVC medium and slow changed at a replayed re-code;
+//! VVC with `vvc.trial_full_intra`). An early merge
+//! (`hevc.early_merge_lambdas`, HEVC faster) is found by the mode decision,
+//! so a replay, which decides nothing, must be handed it.
 #![allow(
     clippy::disallowed_methods,
     reason = "synthetic test inputs and checks: never an encoder decision"
@@ -149,6 +156,39 @@ const PLAIN: Setup = Setup {
     block_log2: None,
     params: &[],
 };
+/// Intra leaves competing across a scene cut.
+const CUT: Setup = Setup {
+    scene: Scene::Cut,
+    block_log2: None,
+    params: &[],
+};
+/// HEVC's early merge on (its faster preset), at a limit that takes blocks
+/// of the moving scene whose residual would be coded in every [`Mode`].
+const HEVC_EARLY_MERGE: Setup = Setup {
+    scene: Scene::Moving,
+    block_log2: None,
+    params: &[("hevc.early_merge_lambdas", 1.)],
+};
+/// The RD partition search on, with 64x64 blocks across a scene cut.
+const RD_SPLIT: Setup = Setup {
+    scene: Scene::Cut,
+    block_log2: Some(6),
+    params: &[("planner.rd_split", 1.)],
+};
+/// [`RD_SPLIT`] in VVC with the key pictures' intra search inside pricing
+/// trials, as HEVC's default has it (off in every VVC preset), and the
+/// coarse one outside them however much of the picture is intra: else the
+/// scene cut's pictures are intra-dense, search in full everywhere, and a
+/// replay outside a trial shows nothing.
+const VVC_FULL_INTRA_TRIALS: Setup = Setup {
+    params: &[
+        ("planner.rd_split", 1.),
+        ("decision.cu_price_intra_lambdas", 1.),
+        ("vvc.trial_full_intra", 1.),
+        ("vvc.coarse_intra_dense_share", 1.),
+    ],
+    ..RD_SPLIT
+};
 /// The final decision stage on, with 64x64 blocks across a scene cut.
 const FINAL_STAGE: Setup = Setup {
     scene: Scene::Cut,
@@ -226,7 +266,7 @@ fn same(a: &Picture, b: &Picture) -> bool {
 }
 
 fn check<B: CodecBackend>(codec: Codec) {
-    check_setups::<B>(codec, &[PLAIN, EARLY], &IDENTITY_MODES);
+    check_setups::<B>(codec, &[PLAIN, EARLY, CUT], &IDENTITY_MODES);
 }
 
 /// Every [`Mode`] of each of `setups`, coded once and under each of
@@ -288,16 +328,50 @@ fn recoding_changes_nothing_in_av2() {
 }
 
 #[test]
+fn recoding_with_early_merges_changes_nothing_in_hevc() {
+    check_setups::<nc_hevc::HevcBackend>(Codec::Hevc, &[HEVC_EARLY_MERGE], &IDENTITY_MODES);
+}
+
+#[test]
 fn recoding_under_the_final_stage_changes_nothing_in_hevc() {
-    check_setups::<nc_hevc::HevcBackend>(Codec::Hevc, &[FINAL_STAGE], &["debug.recode_identity"]);
+    check_setups::<nc_hevc::HevcBackend>(Codec::Hevc, &[FINAL_STAGE], &IDENTITY_MODES);
 }
 
 #[test]
 fn recoding_under_the_final_stage_changes_nothing_in_vp9() {
-    check_setups::<nc_vp9::Vp9Backend>(Codec::Vp9, &[FINAL_STAGE], &["debug.recode_identity"]);
+    check_setups::<nc_vp9::Vp9Backend>(Codec::Vp9, &[FINAL_STAGE], &IDENTITY_MODES);
 }
 
 #[test]
 fn recoding_under_the_final_stage_changes_nothing_in_vvc() {
-    check_setups::<nc_vvc::VvcBackend>(Codec::Vvc, &[VVC_FINAL_STAGE], &["debug.recode_identity"]);
+    check_setups::<nc_vvc::VvcBackend>(Codec::Vvc, &[VVC_FINAL_STAGE], &IDENTITY_MODES);
+}
+
+#[test]
+fn recoding_under_the_partition_search_changes_nothing_in_hevc() {
+    check_setups::<nc_hevc::HevcBackend>(Codec::Hevc, &[RD_SPLIT], &IDENTITY_MODES);
+}
+
+#[test]
+fn recoding_under_the_partition_search_changes_nothing_in_vvc() {
+    check_setups::<nc_vvc::VvcBackend>(
+        Codec::Vvc,
+        &[RD_SPLIT, VVC_FULL_INTRA_TRIALS],
+        &IDENTITY_MODES,
+    );
+}
+
+#[test]
+fn recoding_under_the_partition_search_changes_nothing_in_av1() {
+    check_setups::<nc_av1::Av1Backend>(Codec::Av1, &[RD_SPLIT], &IDENTITY_MODES);
+}
+
+#[test]
+fn recoding_under_the_partition_search_changes_nothing_in_vp9() {
+    check_setups::<nc_vp9::Vp9Backend>(Codec::Vp9, &[RD_SPLIT], &IDENTITY_MODES);
+}
+
+#[test]
+fn recoding_under_the_partition_search_changes_nothing_in_av2() {
+    check_setups::<nc_av2::Av2Backend>(Codec::Av2, &[RD_SPLIT], &IDENTITY_MODES);
 }

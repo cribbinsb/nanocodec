@@ -1116,3 +1116,21 @@ Matched 60-frame Jetson encodes use 0.49% and 0.53% fewer
 cycles on Crowd Faster and Veryfast, and 0.20% fewer on
 Lowlight Faster. The Lowlight Veryfast cycle interval
 includes zero. Every compared stream is byte-identical.
+
+### Warp on SIMD128 and the packed output rows (2026-12-24)
+
+`mc/av1/warp_simd128.rs` replaces the generic SIMD128 warp (a 32-bit dot product per output, through
+memory) with a byte kernel of the family's shape, for AV1 and AV2. It differs from NEON's in two
+places for V8's sake: horizontal sums are biased unsigned words, since the shuffles that centred
+samples need cost five instructions of constant each; the filters are transposed in both passes.
+8-bit output rows are packed by the tier on NEON and SIMD128 (`warp::store_byte_row`), where the
+clip loop had stayed scalar. Decode instructions per frame under node (millions, 40 frames):
+
+| stream | before | after |
+|---|---|---|
+| ours, slow with local warp, 540p 300 kbit/s | 50.9 | 40.1 (without warp 29.2) |
+| ours, 540p 1000 kbit/s | 65.1 | 53.8 (43.3) |
+| ours, 720p 300 kbit/s | 78.1 | 67.6 (56.1) |
+| ours, 720p 1000 kbit/s | 93.7 | 84.4 (74.5) |
+| libaom good speed 5, 540p | 85.0 | 57.2 |
+| libaom good speed 5, 720p | 159.5 | 124.4 |

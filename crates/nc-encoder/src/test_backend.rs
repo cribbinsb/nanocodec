@@ -14,6 +14,7 @@ macro_rules! inert_hooks {
         const CODED_COPIES: $crate::Support = $crate::Support::Unsupported("test backend");
     };
     (square) => {
+        const SHAPE_RESIDUAL: $crate::ShapeResidual = $crate::ShapeResidual::PerLeaf;
         const RECTANGULAR_LEAVES: $crate::Support = $crate::Support::Unsupported("test backend");
     };
     (filters) => {

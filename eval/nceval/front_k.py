@@ -303,16 +303,23 @@ def fixed_k_before(rung: str) -> float:
 
 
 def show(table: dict) -> str:
+    """The table, each codec's rungs from the slowest. A rung no report has measured has no J or
+    speed: it is listed after the measured ones. A row whose slope is not its own measurement
+    says so, with the basis of its place on the front (its `provisional` text)."""
     lines = [describe(table),
              f"{'codec':6} {'rung':9} {'J':>7} {'fps':>6} {'front k':>8} {'fixed k':>8} "
              f"{'->slower':>8} {'->faster':>8}  chord"]
-    fmt = lambda v: f"{v:8.4f}" if v is not None else f"{'-':>8}"
+
+    def fmt(value: float | None, width: int = 8, spec: str = ".4f") -> str:
+        return f"{'-' if value is None else format(value, spec):>{width}}"
     for codec, rungs in table["rungs"].items():
-        for rung, e in sorted(rungs.items(), key=lambda r: r[1]["fps"]):
-            lines.append(f"{codec:6} {rung:9} {e['j']:+7.2f} {e['fps']:6.1f} {e['k']:8.4f} "
+        for rung, e in sorted(rungs.items(), key=lambda r: r[1]["fps"] or math.inf):
+            lines.append(f"{codec:6} {rung:9} {fmt(e['j'], 7, '+.2f')} {fmt(e['fps'], 6, '.1f')} "
+                         f"{e['k']:8.4f} "
                          f"{fixed_k_before(rung):8.2f} {fmt(e['toward_slower'])} "
                          f"{fmt(e['toward_faster'])}  {' -> '.join(e['chord'])}"
-                         + ("" if e["on_front"] else "  (off the front)"))
+                         + ("" if e["on_front"] else "  (off the front)")
+                         + (f"  (provisional: {e['provisional']})" if "provisional" in e else ""))
     return "\n".join(lines)
 
 

@@ -11,7 +11,7 @@
 //! that the static half returns to the quality of an undisturbed stream
 //! (and that without the term it does not). H.264 runs flat and with the
 //! Default's adaptive layers and the H.264 Fast / H.264 Faster / H.264 Veryfast presets (and AV1
-//! Faster / Veryfast, AV2 Fast / Faster): in a
+//! Faster / Veryfast / Ultrafast, AV2 Fast / Faster / Veryfast): in a
 //! layered stream the static half recovers at the next base-layer frame,
 //! where the reuse term refines (`nc-encoder` `on_reuse_chain`). Every
 //! shipped preset of every codec runs too: a preset's speed shortcut can
@@ -76,6 +76,10 @@ const DEGRADED_DB: f64 = 3.;
 /// the term's gain is measured instead (H.264 46.1 vs 35.9, AV1 44.8 vs
 /// 36.7, AV1 L3 S1 45.1 vs 42.8 dB).
 const MIN_REUSE_GAIN_DB: f64 = 2.;
+/// [`MIN_REUSE_GAIN_DB`] for AV1 Veryfast under the learned size model, since it takes the
+/// engine's first key (2026-12-24): with the term it recovers as before (41.9 dB, 41.7), and
+/// without it better (40.1 dB, 39.0), past its quality before the key (39.6).
+const AV1_VERYFAST_REUSE_GAIN_DB: f64 = 1.5;
 
 /// Frame `index`: a fixed texture on the left, a texture moving 3 samples
 /// per frame on the right (it takes the bits, as a waterfall does).
@@ -491,7 +495,9 @@ fn av1_static_content_recovers_from_a_starved_key() {
     for preset in [
         ParamOverrides::default(),
         shipped(Codec::Av1, 1, "fast"),
-        // The slower rung: the shared bundle, then AV1's levers (nc_encoder::presets).
+        // The veryslow rung: the shared bundle, then AV1's levers (nc_encoder::presets).
+        shipped(Codec::Av1, 1, "veryslow"),
+        // The slower rung: the same levers without the bundle, its partition search gated.
         shipped(Codec::Av1, 1, "slower"),
         // The slow rung: the Default plus the gated RD partition search.
         shipped(Codec::Av1, 1, "slow"),
@@ -776,8 +782,7 @@ fn vp9_three_layer_svc_recovers_every_upper_layer() {
 /// layers is [`av1_layered_streams_recover_at_the_next_base_frame`].
 #[test]
 fn av1_adaptive_presets_recover_coded_flat() {
-    // Faster layers where its gate opens; Veryfast layers every stream.
-    for name in ["faster", "veryfast"] {
+    for name in ["faster", "veryfast", "ultrafast"] {
         check::<nc_av1::Av1Backend>(Codec::Av1, &shipped(Codec::Av1, 1, name), &LAYERED_RECOVERY);
     }
 }
@@ -836,7 +841,9 @@ fn vvc_presets_recover() {
 fn av2_presets_recover() {
     for preset in [
         ParamOverrides::default(),
-        // The slower rung: the shared bundle, then AV2's levers (nc_encoder::presets).
+        // The veryslow rung: the shared bundle, then AV2's levers (nc_encoder::presets).
+        shipped(Codec::Av2, 1, "veryslow"),
+        // The slower rung: slow plus trellis-coded quantisation.
         shipped(Codec::Av2, 1, "slower"),
         // The slow rung: the Default plus the gated RD partition search.
         shipped(Codec::Av2, 1, "slow"),
@@ -852,7 +859,7 @@ fn av2_presets_recover() {
 fn av2_adaptive_presets_recover_coded_flat() {
     // Fast layers where AV1 Faster's gates open; Faster every stream whose
     // camera does not shake and whose scene is not mostly static.
-    for name in ["fast", "faster"] {
+    for name in ["fast", "faster", "veryfast"] {
         check_preset::<nc_av2::Av2Backend>(
             Codec::Av2,
             &shipped(Codec::Av2, 1, name),
@@ -878,7 +885,11 @@ const PRE_KEY_DB: f64 = 1.;
 /// The reuse term's gain is judged at the recovery frame only, before the
 /// level's descent refines the stream without it too (AV1 Faster: 47.56
 /// against 43.07 dB at frame 20, 47.56 against 47.97 at frame 36).
-fn check_pre_key_layered<B: CodecBackend>(codec: Codec, preset: &ParamOverrides) {
+fn check_pre_key_layered<B: CodecBackend>(
+    codec: Codec,
+    preset: &ParamOverrides,
+    min_reuse_gain_db: f64,
+) {
     let steady = encode::<B>(codec, preset, (false, true), FRAMES);
     let starved = encode::<B>(codec, preset, (true, true), FRAMES);
     let stuck = encode::<B>(codec, preset, (true, false), FRAMES);
@@ -890,7 +901,7 @@ fn check_pre_key_layered<B: CodecBackend>(codec: Codec, preset: &ParamOverrides)
     );
     let recovered = STARVED_KEY + LAYERED_RECOVERY_FRAMES;
     assert!(
-        starved[recovered] > stuck[recovered] + MIN_REUSE_GAIN_DB,
+        starved[recovered] > stuck[recovered] + min_reuse_gain_db,
         "{codec:?} reuse gain, frame {recovered}: {:.2} vs {:.2} dB without the term",
         starved[recovered],
         stuck[recovered]
@@ -913,17 +924,22 @@ fn check_pre_key_layered<B: CodecBackend>(codec: Codec, preset: &ParamOverrides)
 /// open coverage items of the model's default switch.
 #[test]
 fn av1_layered_streams_recover_under_the_learned_size_model() {
-    for name in ["faster", "veryfast"] {
-        check_pre_key_layered::<nc_av1::Av1Backend>(Codec::Av1, &shipped(Codec::Av1, 1, name));
+    for (name, min_reuse_gain_db) in [
+        ("faster", MIN_REUSE_GAIN_DB),
+        ("veryfast", AV1_VERYFAST_REUSE_GAIN_DB),
+        ("ultrafast", MIN_REUSE_GAIN_DB),
+    ] {
+        let preset = shipped(Codec::Av1, 1, name);
+        check_pre_key_layered::<nc_av1::Av1Backend>(Codec::Av1, &preset, min_reuse_gain_db);
     }
 }
 
-/// AV1's layered rungs (faster, veryfast) under fixed temporal layers
+/// AV1's layered rungs (faster, veryfast, ultrafast) under fixed temporal layers
 /// (L1T2, L1T3): the starved key's static half recovers at the next
 /// base-layer picture ([`fixed_layer_misses`]).
 #[test]
 fn av1_layered_streams_recover_at_the_next_base_frame() {
-    let misses: Vec<String> = ["faster", "veryfast"]
+    let misses: Vec<String> = ["faster", "veryfast", "ultrafast"]
         .into_iter()
         .flat_map(|name| {
             fixed_layer_misses::<nc_av1::Av1Backend>(
@@ -936,12 +952,12 @@ fn av1_layered_streams_recover_at_the_next_base_frame() {
     assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 
-/// AV2's layered rungs (fast, faster) under fixed temporal layers (L1T2,
+/// AV2's layered rungs (fast, faster, veryfast) under fixed temporal layers (L1T2,
 /// L1T3): the starved key's static half recovers at the next base-layer
 /// picture ([`fixed_layer_misses`]).
 #[test]
 fn av2_layered_streams_recover_at_the_next_base_frame() {
-    let misses: Vec<String> = ["fast", "faster"]
+    let misses: Vec<String> = ["fast", "faster", "veryfast"]
         .into_iter()
         .flat_map(|name| {
             fixed_layer_misses::<nc_av2::Av2Backend>(

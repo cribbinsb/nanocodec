@@ -32,6 +32,17 @@ use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::psy_rd::{PsyRd, SourceEnergies};
 
+/// How a leaf's kept coding was made: a re-code that replays the leaf's
+/// decision codes it the same way ([`replay_leaf`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeptCoding {
+    /// By the codec's coder as it stands.
+    Plain,
+    /// Inside a pricing trial, where a codec may search more
+    /// (`hevc.trial_full_intra`, `vvc.trial_full_intra`).
+    Priced,
+}
+
 /// The alternative to price against `decision`, if its hint passes the
 /// gate: an intra leaf close to inter, at the codec's skip vector.
 fn alternative<B: CodecBackend>(
@@ -58,7 +69,7 @@ fn alternative<B: CodecBackend>(
 }
 
 /// Code leaf `block` as `decision`, or as its priced alternative where that
-/// codes cheaper; returns what was coded. `reference` is the picture
+/// codes cheaper; returns what was coded, and how. `reference` is the picture
 /// `decision` predicts from, `primary` the primary reference (the
 /// alternatives' inter reference).
 pub(crate) fn code_leaf<B: CodecBackend>(
@@ -69,7 +80,7 @@ pub(crate) fn code_leaf<B: CodecBackend>(
     (params, mut psy): (&DecisionParams, Option<(PsyRd, &Dsp, &mut SourceEnergies)>),
     (source, reference, primary): (&Source<'_>, Option<&Picture>, &Picture),
     recon: &mut Picture,
-) -> BlockDecision {
+) -> (BlockDecision, KeptCoding) {
     // The coded cost with the texture-energy term (`psy_rd.rs`) while on.
     let mut trial_cost = |backend: &mut B, recon: &Picture| {
         let cost = backend.cu_trial_cost(block, source, recon);
@@ -81,7 +92,7 @@ pub(crate) fn code_leaf<B: CodecBackend>(
         .filter(|_| backend.begin_cu_trial(block, recon));
     let Some(alternative) = alternative else {
         backend.encode_block(block, &decision, source, reference, recon);
-        return decision;
+        return (decision, KeptCoding::Plain);
     };
     backend.encode_block(block, &alternative, source, Some(primary), recon);
     let alternative_cost = trial_cost(backend, recon);
@@ -95,5 +106,23 @@ pub(crate) fn code_leaf<B: CodecBackend>(
         alternative
     };
     backend.end_cu_trial();
-    coded
+    (coded, KeptCoding::Priced)
+}
+
+/// Code leaf `block` as `decision` again, as `coding` its last coding was
+/// made: a priced one inside a trial of its own, or the codec's intra search
+/// would be another and the stream with it.
+pub(crate) fn replay_leaf<B: CodecBackend>(
+    backend: &mut B,
+    block: &Block,
+    decision: &BlockDecision,
+    coding: KeptCoding,
+    (source, reference): (&Source<'_>, Option<&Picture>),
+    recon: &mut Picture,
+) {
+    let trial = coding == KeptCoding::Priced && backend.begin_cu_trial(block, recon);
+    backend.encode_block(block, decision, source, reference, recon);
+    if trial {
+        backend.end_cu_trial();
+    }
 }
