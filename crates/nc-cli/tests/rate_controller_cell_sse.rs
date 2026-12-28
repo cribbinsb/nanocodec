@@ -11,8 +11,7 @@ use nc_encoder::{
     FrameRate, Grid8, ParamOverrides, RateConfig, RateControl, RateControlConfig, Retry,
     StreamSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// A picture of whole 16x16 blocks: no padding, so the cells cover the
@@ -56,7 +55,7 @@ type Seen = Vec<(Option<f64>, Option<Vec<(bool, u32)>>)>;
 struct Probe {
     cells: Cells,
     grid: Option<Grid8>,
-    seen: Rc<RefCell<Seen>>,
+    seen: Arc<Mutex<Seen>>,
 }
 
 impl RateControl for Probe {
@@ -100,7 +99,8 @@ impl RateControl for Probe {
             }
             let measured = !matches!(self.cells, Cells::None);
             self.seen
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .push((stats.luma_mse, measured.then_some(cells)));
         }
         None
@@ -123,11 +123,11 @@ fn code<B: CodecBackend>(codec: Codec, cells: Cells) -> (Seen, Vec<u8>) {
         params: ParamOverrides::default(),
     })
     .unwrap();
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let probe = Probe {
         cells,
         grid: None,
-        seen: Rc::clone(&seen),
+        seen: Arc::clone(&seen),
     };
     encoder
         .set_rate_controller(Box::new(probe), RateControlConfig::new(500_000))
@@ -136,7 +136,7 @@ fn code<B: CodecBackend>(codec: Codec, cells: Cells) -> (Seen, Vec<u8>) {
     for index in 0..FRAMES {
         stream.extend_from_slice(&encoder.encode(&frame(index)).data);
     }
-    let seen = seen.borrow().clone();
+    let seen = seen.lock().unwrap().clone();
     (seen, stream)
 }
 

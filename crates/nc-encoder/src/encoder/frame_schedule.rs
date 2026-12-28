@@ -6,7 +6,7 @@ use super::Encoder;
 use super::{FrameDecision, FrameSchedule, FrameStart};
 use crate::backend::{CodecBackend, FrameType};
 use crate::layer::LayerPosition;
-use crate::ltr::LtrAction;
+use crate::ltr::{LongTermReference, LtrAction};
 use crate::qp_cadence::{CadenceRole, MotionHint};
 use crate::rate_control::api::{CodingPlace, Complexity, Restart};
 use crate::structure::{FrameReferences, MotionSignal, TemporalStructure};
@@ -25,12 +25,20 @@ impl<B: CodecBackend> Encoder<B> {
         let key_horizon = self.key_horizon(scheduled == FrameType::Key && !on_schedule);
         // A recovery frame restarts the layer pattern, as a key frame does.
         let recovery = ltr_action == LtrAction::Recover;
+        let anchor = recovery && self.codes_anchors();
         // A plugged controller chooses the stretch's structure before it is
         // planned (`plugged_structure.rs`).
         let restart = match (scheduled, recovery) {
             (FrameType::Key, _) => Restart::Key,
             (_, true) => Restart::LongTermRecovery,
             _ => Restart::Continue,
+        };
+        // An anchor starts the QP cadence again, as the key it stands for does: it is
+        // a base picture, whatever their two intervals.
+        let restarted_places = if anchor {
+            self.restart_cadence(index)
+        } else {
+            0
         };
         if !start.turn.planned {
             self.plan_plugged_structure(index, restart, key_horizon);
@@ -40,7 +48,7 @@ impl<B: CodecBackend> Encoder<B> {
             let waits = start.turn.place != CodingPlace::InOrder;
             self.align_cadence(self.structure.pattern_started(), index - u64::from(waits))
         } else {
-            0
+            restarted_places
         };
         let planned = self.with_ltr(
             ltr_action,
@@ -149,6 +157,7 @@ impl<B: CodecBackend> Encoder<B> {
             frame_type,
             key,
             recovery,
+            anchor: recovery && self.codes_anchors(),
             references,
             depth,
             referenced,
@@ -299,6 +308,13 @@ impl<B: CodecBackend> Encoder<B> {
             },
             _ => (scheduled, LtrAction::None),
         }
+    }
+
+    /// Whether recovery frames are anchors (`ltr.anchor_interval`).
+    fn codes_anchors(&self) -> bool {
+        self.ltr
+            .as_ref()
+            .is_some_and(LongTermReference::codes_anchors)
     }
 
     /// `references` changed by the LTR policy's `action` for frame `index`.

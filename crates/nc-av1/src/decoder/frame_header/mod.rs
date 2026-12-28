@@ -216,6 +216,56 @@ pub(crate) fn parse(
     h.header(layer)
 }
 
+/// What a frame header says on its own, without the reference slots: up to
+/// `refresh_frame_flags`, and the size where that names none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Outline {
+    pub frame_type: FrameType,
+    pub show_frame: bool,
+    pub refresh_frame_flags: u8,
+    /// Output width and height; `None` when a reference may give them.
+    pub size: Option<(usize, usize)>,
+}
+
+/// The [`Outline`] of the frame header at `r`; `None` for one that shows an
+/// existing frame, of which only the slot knows more.
+///
+/// # Errors
+/// Truncated or malformed syntax.
+pub(crate) fn outline(
+    r: &mut BitReader<'_>,
+    seq: &Sequence,
+    layer: LayerIds,
+) -> Result<Option<Outline>, DecodeError> {
+    let slots = &[None; NUM_REF_FRAMES];
+    let mut parser = Parser { r, seq, slots };
+    if parser.shows_existing()? {
+        return Ok(None);
+    }
+    let mut h = empty_header();
+    let opening = parser.opening(&mut h, layer)?;
+    let size = if h.frame_type.is_intra() {
+        let size = parser.frame_size(opening.size_override)?;
+        Some((size.upscaled_width, size.height))
+    } else {
+        (!opening.size_override).then_some((seq.max_frame_width, seq.max_frame_height))
+    };
+    Ok(Some(Outline {
+        frame_type: h.frame_type,
+        show_frame: h.show_frame,
+        refresh_frame_flags: h.refresh_frame_flags,
+        size,
+    }))
+}
+
+/// What the start of a frame header says beside the fields it sets.
+struct Opening {
+    /// `frame_size_override_flag`.
+    size_override: bool,
+    /// `ref_order_hint[]`, when coded.
+    ref_order_hints: Option<[u32; NUM_REF_FRAMES]>,
+}
+
 struct Parser<'r, 'a> {
     r: &'r mut BitReader<'a>,
     seq: &'r Sequence,
@@ -242,15 +292,50 @@ impl<'r> Parser<'r, '_> {
         Ok(())
     }
 
+    /// `show_existing_frame`.
+    fn shows_existing(&mut self) -> Result<bool, DecodeError> {
+        Ok(!self.seq.reduced_still_picture_header && self.r.read_bit()?)
+    }
+
     fn header(&mut self, layer: LayerIds) -> Result<FrameHeader, DecodeError> {
         let seq = self.seq;
+        if self.shows_existing()? {
+            return self.show_existing();
+        }
         let mut h = empty_header();
+        let opening = self.opening(&mut h, layer)?;
+        // A slot whose hint disagrees with the coded one is invalid; the
+        // coded one is still what later order-hint arithmetic uses. A shown
+        // key frame resets every slot's (§5.9.2).
+        let reset_slots = h.frame_type == FrameType::Key && h.show_frame;
+        let slot_hints = opening.ref_order_hints.unwrap_or_else(|| {
+            std::array::from_fn(|i| {
+                self.slots[i]
+                    .filter(|_| !reset_slots)
+                    .map_or(0, |s| s.order_hint)
+            })
+        });
+        if h.frame_type.is_intra() {
+            h.size = self.frame_size(opening.size_override)?;
+            h.allow_intrabc = h.allow_screen_content_tools
+                && h.size.upscaled_width == h.size.width
+                && self.r.read_bit()?;
+        } else {
+            self.inter_references(&mut h, &slot_hints, opening.size_override)?;
+        }
+        h.disable_frame_end_update_cdf =
+            seq.reduced_still_picture_header || h.disable_cdf_update || self.r.read_bit()?;
+        self.coding_parameters(&mut h, &slot_hints)?;
+        Ok(h)
+    }
+
+    /// The fields from `frame_type` to `ref_order_hint[]` (§5.9.2), which
+    /// need no reference slot.
+    fn opening(&mut self, h: &mut FrameHeader, layer: LayerIds) -> Result<Opening, DecodeError> {
+        let seq = self.seq;
         if seq.reduced_still_picture_header {
             h.show_frame = true;
         } else {
-            if self.r.read_bit()? {
-                return self.show_existing();
-            }
             h.frame_type = FrameType::from_bits(self.r.read_bits(2)?);
             h.show_frame = self.r.read_bit()?;
             if h.show_frame {
@@ -265,32 +350,23 @@ impl<'r> Parser<'r, '_> {
                 || (h.frame_type == FrameType::Key && h.show_frame)
                 || self.r.read_bit()?;
         }
-        // A shown key frame resets every slot's order hint (§5.9.2).
-        let reset_slots = h.frame_type == FrameType::Key && h.show_frame;
-        let mut slot_hints: [u32; NUM_REF_FRAMES] = std::array::from_fn(|i| {
-            self.slots[i]
-                .filter(|_| !reset_slots)
-                .map_or(0, |s| s.order_hint)
-        });
         h.disable_cdf_update = self.r.read_bit()?;
         h.allow_screen_content_tools = if seq.force_screen_content_tools == SELECT_PER_FRAME {
             self.r.read_bit()?
         } else {
             seq.force_screen_content_tools != 0
         };
-        h.force_integer_mv = if h.allow_screen_content_tools {
-            if seq.force_integer_mv == SELECT_PER_FRAME {
+        let integer_mv = h.allow_screen_content_tools
+            && if seq.force_integer_mv == SELECT_PER_FRAME {
                 self.r.read_bit()?
             } else {
                 seq.force_integer_mv != 0
-            }
-        } else {
-            false
-        } || h.frame_type.is_intra();
+            };
+        h.force_integer_mv = integer_mv || h.frame_type.is_intra();
         if seq.frame_ids.is_some() {
             h.current_frame_id = self.r.read_bits(self.frame_id_bits())?;
         }
-        let frame_size_override = h.frame_type == FrameType::Switch
+        let size_override = h.frame_type == FrameType::Switch
             || (!seq.reduced_still_picture_header && self.r.read_bit()?);
         h.order_hint = self.r.read_bits(seq.order_hint_bits)?;
         h.primary_ref_frame = if h.frame_type.is_intra() || h.error_resilient_mode {
@@ -300,33 +376,25 @@ impl<'r> Parser<'r, '_> {
         };
         self.buffer_removal_times(layer)?;
         let all_frames = u8::MAX;
-        h.refresh_frame_flags = if h.frame_type == FrameType::Switch || reset_slots {
+        let shown_key = h.frame_type == FrameType::Key && h.show_frame;
+        h.refresh_frame_flags = if h.frame_type == FrameType::Switch || shown_key {
             all_frames
         } else {
             self.r.read_bits(8)? as u8
         };
-        if (!h.frame_type.is_intra() || h.refresh_frame_flags != all_frames)
+        let hints_coded = (!h.frame_type.is_intra() || h.refresh_frame_flags != all_frames)
             && h.error_resilient_mode
-            && seq.enable_order_hint
-        {
-            // ref_order_hint[]: a slot whose hint disagrees is invalid; its
-            // hint is still what later order-hint arithmetic uses.
-            for hint in &mut slot_hints {
+            && seq.enable_order_hint;
+        let mut ref_order_hints = None;
+        if hints_coded {
+            for hint in ref_order_hints.insert([0; NUM_REF_FRAMES]) {
                 *hint = self.r.read_bits(seq.order_hint_bits)?;
             }
         }
-        if h.frame_type.is_intra() {
-            h.size = self.frame_size(frame_size_override)?;
-            h.allow_intrabc = h.allow_screen_content_tools
-                && h.size.upscaled_width == h.size.width
-                && self.r.read_bit()?;
-        } else {
-            self.inter_references(&mut h, &slot_hints, frame_size_override)?;
-        }
-        h.disable_frame_end_update_cdf =
-            seq.reduced_still_picture_header || h.disable_cdf_update || self.r.read_bit()?;
-        self.coding_parameters(&mut h, &slot_hints)?;
-        Ok(h)
+        Ok(Opening {
+            size_override,
+            ref_order_hints,
+        })
     }
 
     /// The frame header from `tile_info()` on (§5.9.2), with what

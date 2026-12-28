@@ -358,12 +358,9 @@ mod tests {
                             crate::decoder_blocks::reference_lists(neighbours, &history, size);
                         let ours: Vec<_> = found.merge().iter().map(|m| m.lists).collect();
                         assert_eq!(ours, merge);
-                        for list in 0..2 {
+                        for (list, predictors) in found.amvp.iter().enumerate() {
                             for amvr in Amvr::ALL {
-                                assert_eq!(
-                                    found.amvp[list][amvr as usize],
-                                    amvp(list, amvr.shift())
-                                );
+                                assert_eq!(predictors[amvr as usize], amvp(list, amvr.shift()));
                             }
                         }
                         let units = crate::transform_tree::coded_units(

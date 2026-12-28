@@ -10,8 +10,7 @@ use nc_encoder::{
     Feedback, FrameParams, FrameRate, Measurements, ParamOverrides, QP_PER_OCTAVE, RateConfig,
     RateControl, RateControlConfig, Retry, StreamSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const WIDTH: usize = 128;
@@ -59,7 +58,7 @@ struct Seen {
 /// (or, with `right_half`, by [`RIGHT_HALF_FINER`] on the right half of the
 /// picture).
 struct Probe {
-    seen: Rc<RefCell<Seen>>,
+    seen: Arc<Mutex<Seen>>,
     map: Vec<f64>,
     right_half: bool,
 }
@@ -71,7 +70,7 @@ impl RateControl for Probe {
 
     fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
         let blocks = frame.blocks.expect("an analysed picture has its cells");
-        let mut seen = self.seen.borrow_mut();
+        let mut seen = self.seen.lock().unwrap();
         let cells = blocks.grid.len();
         seen.grids.push(cells);
         self.map.clear();
@@ -110,7 +109,7 @@ impl RateControl for Probe {
             _,
         ) = event
         {
-            self.seen.borrow_mut().kept.push((step, effective_step));
+            self.seen.lock().unwrap().kept.push((step, effective_step));
         }
         None
     }
@@ -135,9 +134,9 @@ fn probe<B: CodecBackend>(codec: Codec) {
         params: ParamOverrides::default(),
     };
     let mut encoder = Encoder::<B>::new(config).unwrap();
-    let seen = Rc::new(RefCell::new(Seen::default()));
+    let seen = Arc::new(Mutex::new(Seen::default()));
     let probe = Probe {
-        seen: Rc::clone(&seen),
+        seen: Arc::clone(&seen),
         map: Vec::new(),
         right_half: false,
     };
@@ -151,7 +150,7 @@ fn probe<B: CodecBackend>(codec: Codec) {
             "{codec:?} {index}"
         );
     }
-    let seen = seen.borrow();
+    let seen = seen.lock().unwrap();
     let cells = WIDTH.div_ceil(8) * HEIGHT.div_ceil(8);
     assert!(
         seen.grids.iter().all(|&g| g == cells),
@@ -189,8 +188,8 @@ struct AlternateRequest {
     map: Vec<f64>,
     computed: usize,
     asked: bool,
-    trials: Rc<RefCell<usize>>,
-    kept: Rc<RefCell<Vec<KeptView>>>,
+    trials: Arc<Mutex<usize>>,
+    kept: Arc<Mutex<Vec<KeptView>>>,
 }
 
 impl RateControl for AlternateRequest {
@@ -228,7 +227,7 @@ impl RateControl for AlternateRequest {
     fn feedback(&mut self, event: Feedback<'_>) -> Option<Retry> {
         match event {
             Feedback::Trial(attempt) => {
-                let mut trials = self.trials.borrow_mut();
+                let mut trials = self.trials.lock().unwrap();
                 *trials += 1;
                 // One retry, coarser; its coding is kept whatever its size.
                 (*trials == 1).then_some(Retry {
@@ -242,7 +241,7 @@ impl RateControl for AlternateRequest {
                     .expect("asked for the refreshed cells");
                 let leaves = stats.prediction.map(|leaves| leaves.len());
                 assert_eq!(leaves.is_some(), self.asked, "leaves only where asked");
-                self.kept.borrow_mut().push((cells.to_vec(), leaves));
+                self.kept.lock().unwrap().push((cells.to_vec(), leaves));
                 None
             }
         }
@@ -278,14 +277,14 @@ fn alternate_request<B: CodecBackend>(codec: Codec, asks: bool) -> (Vec<KeptView
         params: ParamOverrides::default(),
     };
     let mut encoder = Encoder::<B>::new(config).unwrap();
-    let (trials, kept) = (Rc::new(RefCell::new(0)), Rc::new(RefCell::new(Vec::new())));
+    let (trials, kept) = (Arc::new(Mutex::new(0)), Arc::new(Mutex::new(Vec::new())));
     let control = AlternateRequest {
         asks,
         map: Vec::new(),
         computed: 0,
         asked: false,
-        trials: Rc::clone(&trials),
-        kept: Rc::clone(&kept),
+        trials: Arc::clone(&trials),
+        kept: Arc::clone(&kept),
     };
     encoder
         .set_rate_controller(Box::new(control), RateControlConfig::new(500_000))
@@ -293,8 +292,8 @@ fn alternate_request<B: CodecBackend>(codec: Codec, asks: bool) -> (Vec<KeptView
     for index in 0..FRAMES {
         encoder.encode(&frame(index));
     }
-    let kept = std::mem::take(&mut *kept.borrow_mut());
-    let trials = *trials.borrow();
+    let kept = std::mem::take(&mut *kept.lock().unwrap());
+    let trials = *trials.lock().unwrap();
     (kept, trials)
 }
 
@@ -355,7 +354,7 @@ fn a_leaf_request_keeps_the_refresh_mask_on_vp9() {
 /// refreshed cells (left half, right half).
 struct KeyRefresh {
     map: Vec<f64>,
-    refreshed: Rc<RefCell<Vec<(usize, usize)>>>,
+    refreshed: Arc<Mutex<Vec<(usize, usize)>>>,
 }
 
 impl RateControl for KeyRefresh {
@@ -394,7 +393,8 @@ impl RateControl for KeyRefresh {
             let left = (0..cells.len()).filter(|&c| cells[c] && c % cols < cols / 2);
             let right = (0..cells.len()).filter(|&c| cells[c] && c % cols >= cols / 2);
             self.refreshed
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .push((left.count(), right.count()));
         }
         None
@@ -430,16 +430,16 @@ fn key_refresh<B: CodecBackend>(codec: Codec) {
         params: ParamOverrides::default(),
     };
     let mut encoder = Encoder::<B>::new(config).unwrap();
-    let refreshed = Rc::new(RefCell::new(Vec::new()));
+    let refreshed = Arc::new(Mutex::new(Vec::new()));
     let control = KeyRefresh {
         map: Vec::new(),
-        refreshed: Rc::clone(&refreshed),
+        refreshed: Arc::clone(&refreshed),
     };
     encoder
         .set_rate_controller(Box::new(control), RateControlConfig::new(500_000))
         .unwrap();
     encoder.encode(&frame(0));
-    let (left, right) = refreshed.borrow()[0];
+    let (left, right) = refreshed.lock().unwrap()[0];
     let half = WIDTH.div_ceil(8) / 2 * HEIGHT.div_ceil(8);
     assert_eq!((left, right), (half, 0), "{codec:?}");
 }
@@ -487,9 +487,9 @@ fn with_key_offsets<B: CodecBackend>(
         params: ParamOverrides::default(),
     };
     let mut encoder = Encoder::<B>::new(config).unwrap();
-    let seen = Rc::new(RefCell::new(Seen::default()));
+    let seen = Arc::new(Mutex::new(Seen::default()));
     let probe = Probe {
-        seen: Rc::clone(&seen),
+        seen: Arc::clone(&seen),
         map: Vec::new(),
         right_half,
     };
@@ -508,7 +508,7 @@ fn with_key_offsets<B: CodecBackend>(
         }
         stream.extend_from_slice(&encoder.encode(&frame(index)).data);
     }
-    let kept = std::mem::take(&mut seen.borrow_mut().kept);
+    let kept = std::mem::take(&mut seen.lock().unwrap().kept);
     (stream, kept)
 }
 
@@ -613,7 +613,7 @@ fn a_key_offset_map_the_stream_cannot_code_is_refused() {
 /// the content makes them and against the analysis' own per-cell answers.
 struct FactsProbe {
     /// Pictures whose facts were checked.
-    checked: Rc<RefCell<usize>>,
+    checked: Arc<Mutex<usize>>,
     /// The codec's block-quantizer square, log2, and offset count.
     grid: (u8, usize),
     /// Whether the codec measures reference inheritance by default
@@ -689,7 +689,7 @@ impl RateControl for FactsProbe {
                 assert!(motion.get(right).sad > 0);
             }
         }
-        *self.checked.borrow_mut() += 1;
+        *self.checked.lock().unwrap() += 1;
         Decision::code(STEP)
     }
 
@@ -718,9 +718,9 @@ fn picture_facts<B: CodecBackend>(codec: Codec, grid: (u8, usize), inherits: boo
         params: ParamOverrides::default(),
     };
     let mut encoder = Encoder::<B>::new(config).unwrap();
-    let checked = Rc::new(RefCell::new(0));
+    let checked = Arc::new(Mutex::new(0));
     let probe = FactsProbe {
-        checked: Rc::clone(&checked),
+        checked: Arc::clone(&checked),
         grid,
         inherits,
     };
@@ -730,7 +730,7 @@ fn picture_facts<B: CodecBackend>(codec: Codec, grid: (u8, usize), inherits: boo
     for index in 0..FACT_FRAMES {
         encoder.encode(&frame(index));
     }
-    assert_eq!(*checked.borrow(), FACT_FRAMES, "{codec:?}");
+    assert_eq!(*checked.lock().unwrap(), FACT_FRAMES, "{codec:?}");
 }
 
 #[test]

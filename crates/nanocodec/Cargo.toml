@@ -13,8 +13,10 @@ categories.workspace = true
 
 [dependencies]
 nc-common.workspace = true
+nc-decoder.workspace = true
 nc-encoder.workspace = true
 nc-rtp.workspace = true
+nc-mux = { workspace = true, optional = true }
 nc-h264 = { workspace = true, optional = true }
 nc-hevc = { workspace = true, optional = true }
 nc-vvc = { workspace = true, optional = true }
@@ -24,13 +26,15 @@ nc-av2 = { workspace = true, optional = true }
 
 [features]
 # One feature per codec: its encoder backend and its decoder.
-default = ["h264", "hevc", "vvc", "av1", "vp9", "av2"]
-h264 = ["dep:nc-h264"]
-hevc = ["dep:nc-hevc"]
-vvc = ["dep:nc-vvc"]
-av1 = ["dep:nc-av1"]
-vp9 = ["dep:nc-vp9"]
-av2 = ["dep:nc-av2"]
+default = ["h264", "hevc", "vvc", "av1", "vp9", "av2", "mux"]
+h264 = ["dep:nc-h264", "nc-decoder/h264"]
+hevc = ["dep:nc-hevc", "nc-decoder/hevc"]
+vvc = ["dep:nc-vvc", "nc-decoder/vvc"]
+av1 = ["dep:nc-av1", "nc-decoder/av1"]
+vp9 = ["dep:nc-vp9", "nc-decoder/vp9"]
+av2 = ["dep:nc-av2", "nc-decoder/av2"]
+# MP4, Matroska and WebM writing.
+mux = ["dep:nc-mux"]
 
 [package.metadata.docs.rs]
 all-features = true

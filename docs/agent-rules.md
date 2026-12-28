@@ -35,6 +35,7 @@ crates/
                   the `CodecBackend` trait
   nc-h264/ nc-hevc/ nc-av1/ nc-vp9/ nc-av2/   one backend each: syntax, entropy, transforms,
                   loop filters, and that codec's subset decoder
+  nc-mux/         MP4 (whole, fragmented), Matroska and WebM writing; configuration records
   nc-capi/        C ABI (staticlib/cdylib + generated header) for embedding
   nc-cli/         command-line encoder/decoder
   nc-checkasm/    SIMD-vs-reference tests and kernel benchmarks

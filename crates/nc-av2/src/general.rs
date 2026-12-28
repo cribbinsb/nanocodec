@@ -25,6 +25,7 @@
 pub mod bits;
 pub mod block;
 pub mod cdfs;
+mod content;
 pub mod decoder;
 pub mod film_grain;
 pub mod filters;
@@ -32,6 +33,7 @@ pub mod frame_header;
 pub mod instance;
 pub mod multi_frame_header;
 pub mod output;
+pub mod packet;
 pub mod references;
 pub mod sample;
 pub mod sequence;

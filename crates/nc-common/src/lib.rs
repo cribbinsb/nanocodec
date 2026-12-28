@@ -21,6 +21,10 @@
 //!   from the caller's frame (or a [`Picture`]), fetched area by area: only
 //!   an edge area (edge-extended) and NV12 chroma are copied, into a small
 //!   buffer.
+//! - [`DecodeLimits`] / [`Allowance`]: what a decoder may take from a stream
+//!   it does not trust, and how it keeps to it.
+//! - [`PacketInfo`] / [`PacketFacts`]: what a packet's headers say about it
+//!   without decoding it.
 //! - [`yuv`]: raw I420 file reading and writing (16-bit little-endian
 //!   output for deep pictures).
 //! - [`BitWriter`] / [`leb128`]: MSB-first header bit writing for all codecs.
@@ -38,6 +42,8 @@
 //! - [`fnv1a`]: the FNV-1a fingerprint tests compare samples by.
 //! - [`propagate_carry`]: the carry step of the 64-bit-window range
 //!   encoders (AV1, AV2, VP9).
+//! - [`Codec`] / [`FrameRate`]: a stream's format and nominal rate.
+//! - [`StreamFacts`]: what its parameter sets say about a stream's pictures
 //! - [`ColourInfo`]: colour signalling (CICP code points, range).
 //! - [`SplitMix64`]: the seeded random source of test data and syntax
 //!   stress.
@@ -52,6 +58,7 @@ mod bitwriter;
 pub mod cabac;
 pub mod cabac_encoder;
 pub mod cell_grid;
+mod codec;
 pub mod colour;
 pub mod decode;
 pub mod detmath;
@@ -59,9 +66,11 @@ mod display_order;
 pub mod eob;
 mod error;
 mod fnv;
+mod limits;
 pub mod nal;
 pub mod outcome;
 mod output;
+mod packet;
 mod picture;
 mod plane;
 mod range_carry;
@@ -71,17 +80,21 @@ mod rng;
 mod sample;
 mod shown;
 mod source;
+mod stream_facts;
 #[cfg(feature = "analysis")]
 pub mod stream_stats;
 mod view;
 pub mod yuv;
 
 pub use bitwriter::{BitWriter, leb128};
+pub use codec::{Codec, FrameRate};
 pub use colour::{ColourDescription, ColourInfo};
 pub use display_order::{DisplayLabels, DisplayQueue, DisplayTurn};
 pub use error::{Error, Result};
 pub use fnv::{FNV1A_OFFSET, fnv1a, fnv1a_step};
-pub use output::{DecodedPicture, OutputPicture, ShownFrame};
+pub use limits::{Allowance, Charge, DecodeLimits, FrameNeeds, MemoryAccount};
+pub use output::{DecodedPicture, OutputPicture, PacketTag, ShownFrame};
+pub use packet::{Droppable, FrameFacts, FrameTally, PacketFacts, PacketInfo, Start};
 pub use picture::{ChromaFormat, Picture, PlaneIndex};
 pub use plane::{Plane, ROW_ALIGNMENT};
 pub use range_carry::propagate_carry;
@@ -94,4 +107,5 @@ pub use source::{
     DeinterleaveFn, EDGE_BLOCK, FrameSource, InPlace, SOURCE_BAND, Source, SourceBuffers,
     SourceCopies, SourceFetch, SourcePadding, SourcePart, SourceParts, SourcePlane, plane_rows,
 };
+pub use stream_facts::{ChromaSampling, DisplaySignal, EXTENDED_SAR, PixelShape, StreamFacts};
 pub use view::{PlaneView, PlaneViewMut, copy_row};

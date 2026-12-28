@@ -5,6 +5,7 @@
 //! Cargo.toml): a binary per file spent most of the test build linking.
 //! `tools/ci/check_test_modules.py` fails if a `tests/*.rs` file is not a
 //! module here, since Cargo would otherwise skip it silently.
+mod anchors;
 mod av2_foreign;
 mod backend_contract;
 mod compute_weight;
@@ -15,6 +16,7 @@ mod delayed_calls;
 mod delayed_choice;
 mod delayed_cli;
 mod delayed_features;
+mod delayed_keys;
 mod delayed_layers;
 mod delayed_layers_rtp;
 mod delayed_receiver;
@@ -30,6 +32,7 @@ mod input_format_cli;
 mod input_not_read_after_call;
 mod intra_refresh_cli;
 mod kept_leaf;
+mod key_interval;
 mod key_qp_offset_cli;
 mod keyframe_cli;
 mod keys_on_time;
@@ -38,6 +41,7 @@ mod layered_camera_motion;
 mod moving_camera_cli;
 mod option_effect_cli;
 mod preset_overlays;
+mod quality_led;
 mod rate_control_cli;
 mod rate_controller_block_syntax;
 mod rate_controller_blocks;

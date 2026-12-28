@@ -68,8 +68,9 @@ pub(super) struct NewReference<T: Sample = u8> {
     /// Identity of its frame (the same for both fields of a pair).
     pub frame_id: u32,
     pub structure: Structure,
-    /// Its frame buffer (holding the first field too for a second field).
-    pub picture: Arc<Picture<T>>,
+    /// Its frame buffer (holding the first field too for a second field);
+    /// `None` for a picture that was left out.
+    pub picture: Option<Arc<Picture<T>>>,
     /// Order counts (top, bottom; a field sets its own).
     pub poc: [i64; 2],
     /// The picture's macroblock states.
@@ -254,6 +255,9 @@ pub(super) struct Dpb<T: Sample = u8> {
     max_frames: usize,
     /// `MaxFrameNum` of the active SPS.
     max_frame_num: u32,
+    /// Whether the sequence began at a recovery point: marking may then name
+    /// pictures from before it, which are not here.
+    open_start: bool,
 }
 
 impl<T: Sample> Default for Dpb<T> {
@@ -264,6 +268,7 @@ impl<T: Sample> Default for Dpb<T> {
             prev_ref_frame_num: 0,
             max_frames: 0,
             max_frame_num: 0,
+            open_start: false,
         }
     }
 }
@@ -284,12 +289,30 @@ impl<T: Sample> Dpb<T> {
         }
     }
 
+    /// The buffers of the frames held.
+    pub fn pictures(&self) -> impl Iterator<Item = &Arc<Picture<T>>> {
+        self.frames
+            .iter()
+            .filter_map(|frame| frame.picture.as_ref())
+    }
+
     /// Start a coded video sequence at an IDR picture (§8.2.5.1: every
     /// reference picture becomes unused).
     pub fn start_idr(&mut self, max_frames: usize, max_frame_num: u32) {
         self.release_all();
         self.max_frames = max_frames.max(1);
         self.max_frame_num = max_frame_num;
+        self.open_start = false;
+    }
+
+    /// Begin at a picture with `frame_num` that is no IDR picture (a recovery
+    /// point, §D.2.8). What was marked before it is unknown, so any long-term
+    /// index the stream could have allowed is accepted.
+    pub fn start_open(&mut self, (max_frames, max_frame_num): (usize, u32), frame_num: u32) {
+        self.start_idr(max_frames, max_frame_num);
+        self.prev_ref_frame_num = (frame_num + max_frame_num - 1) % max_frame_num;
+        self.max_long_term_frame_idx = Some(self.max_frames as u32 - 1);
+        self.open_start = true;
     }
 
     fn release_all(&mut self) {
@@ -754,7 +777,7 @@ impl<T: Sample> Dpb<T> {
         {
             let p = parity.index();
             store.marks[p] = mark;
-            store.picture = Some(current.picture);
+            store.picture = current.picture;
             store.poc[p] = current.poc[p];
             store.decoded[p] = true;
             match &mut store.motion {
@@ -792,7 +815,7 @@ impl<T: Sample> Dpb<T> {
         };
         self.frames.push(FrameStore {
             id: current.frame_id,
-            picture: Some(current.picture),
+            picture: current.picture,
             motion,
             frame_num,
             poc: current.poc,
@@ -803,12 +826,15 @@ impl<T: Sample> Dpb<T> {
     }
 
     /// The entry `picNumX` = `CurrPicNum − (difference_of_pic_nums_minus1 +
-    /// 1)` names (eq. 8-39).
-    fn short_term_target(&self, cur: &ListPicture, difference: u32) -> Result<Entry> {
+    /// 1)` names (eq. 8-39); `None` for one from before an open start.
+    fn short_term_target(&self, cur: &ListPicture, difference: u32) -> Result<Option<Entry>> {
         let (current, _) = self.current_pic_num(cur);
         let pic_num = current - i64::from(difference) - 1;
-        self.find(Target::ShortTerm(pic_num), cur)
-            .ok_or(DecodeError::Malformed("MMCO names no short-term picture"))
+        let entry = self.find(Target::ShortTerm(pic_num), cur);
+        if entry.is_none() && !self.open_start {
+            return Err(DecodeError::Malformed("MMCO names no short-term picture"));
+        }
+        Ok(entry)
     }
 
     /// Set the marking of `entry` (both fields of a frame).
@@ -831,8 +857,9 @@ impl<T: Sample> Dpb<T> {
     ) -> Result<Option<u32>> {
         match operation {
             Mmco::ReleaseShortTerm(difference) => {
-                let entry = self.short_term_target(cur, difference)?;
-                self.set_mark(entry, Mark::Unused);
+                if let Some(entry) = self.short_term_target(cur, difference)? {
+                    self.set_mark(entry, Mark::Unused);
+                }
             }
             Mmco::ReleaseLongTerm(long_term_pic_num) => {
                 if let Some(entry) = self.find(Target::LongTerm(long_term_pic_num), cur) {
@@ -844,7 +871,10 @@ impl<T: Sample> Dpb<T> {
                 long_term_frame_idx,
             } => {
                 self.check_long_term_idx(long_term_frame_idx)?;
-                let entry = self.short_term_target(cur, difference_of_pic_nums_minus1)?;
+                let Some(entry) = self.short_term_target(cur, difference_of_pic_nums_minus1)?
+                else {
+                    return Ok(None);
+                };
                 // The index leaves every other frame (a field keeps it only
                 // when it pairs with the picture being marked).
                 for (i, frame) in self.frames.iter_mut().enumerate() {
@@ -973,7 +1003,7 @@ mod tests {
         NewReference {
             frame_id: id,
             structure,
-            picture: Arc::new(Picture::new(16, 16, 0).unwrap()),
+            picture: Some(Arc::new(Picture::new(16, 16, 0).unwrap())),
             poc: [poc; 2],
             motion: Arc::new(Vec::new()),
             mbaff: false,

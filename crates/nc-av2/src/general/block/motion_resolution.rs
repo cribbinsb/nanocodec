@@ -312,8 +312,8 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
     ) -> Result<()> {
         let refs = RefPair(inter.references);
         if inter.mode == InterMode::GlobalGlobal {
-            for n in 0..2 {
-                resolved.mv[n] = self.global_motion_vector(refs.get(n), size);
+            for (n, mv) in resolved.mv.iter_mut().enumerate() {
+                *mv = self.global_motion_vector(refs.get(n), size);
             }
             return Ok(());
         }

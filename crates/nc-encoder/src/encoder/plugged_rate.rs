@@ -519,6 +519,7 @@ impl<B: CodecBackend> Encoder<B> {
             strict_buffer,
             // The controller's own choices read it (`requested`).
             compute_weight: _,
+            quality_quantizer: _,
         } = *config;
         let bits_of = |ms: u32| target_bps * u64::from(ms) / MS_PER_SECOND;
         let buffer_bits = bits_of(buffer_ms);

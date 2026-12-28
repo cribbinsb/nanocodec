@@ -53,6 +53,8 @@ pub(crate) fn parse_matrix(name: &str) -> Option<DisplayMatrix> {
         "bt709" => Some(DisplayMatrix::Bt709Limited),
         "bt601-full" => Some(DisplayMatrix::Bt601Full),
         "bt709-full" => Some(DisplayMatrix::Bt709Full),
+        "bt2020" => Some(DisplayMatrix::Bt2020Limited),
+        "bt2020-full" => Some(DisplayMatrix::Bt2020Full),
         _ => None,
     }
 }
@@ -299,9 +301,10 @@ impl SourceFrame {
         if placement.fills(size) {
             return;
         }
-        let black = match self.matrix {
-            DisplayMatrix::Bt601Full | DisplayMatrix::Bt709Full => 0,
-            DisplayMatrix::Bt601Limited | DisplayMatrix::Bt709Limited => LIMITED_BLACK,
+        let black = if self.matrix.is_full_range() {
+            0
+        } else {
+            LIMITED_BLACK
         };
         for (plane, value) in [
             (PlaneIndex::Y, black),
@@ -320,6 +323,8 @@ pub(crate) fn matrix_name(matrix: DisplayMatrix) -> &'static str {
         DisplayMatrix::Bt709Limited => "bt709",
         DisplayMatrix::Bt601Full => "bt601-full",
         DisplayMatrix::Bt709Full => "bt709-full",
+        DisplayMatrix::Bt2020Limited => "bt2020",
+        DisplayMatrix::Bt2020Full => "bt2020-full",
     }
 }
 
@@ -543,7 +548,7 @@ mod tests {
     #[test]
     fn rejects_bad_formats_colours_and_layouts() {
         assert_eq!(Layout::parse("RGBA"), None);
-        assert_eq!(parse_matrix("bt2020"), None);
+        assert_eq!(parse_matrix("bt2100"), None);
         for matrix in DisplayMatrix::ALL {
             assert_eq!(parse_matrix(matrix_name(matrix)), Some(matrix));
         }

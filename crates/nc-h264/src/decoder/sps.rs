@@ -8,7 +8,10 @@
 //! `slice::check_mbaff`). Anything else is rejected as unsupported rather
 //! than misdecoded.
 
-use nc_common::{BitDepth, BitDepths, ChromaFormat, ColourDescription, ColourInfo};
+use nc_common::{
+    BitDepth, BitDepths, ChromaFormat, ChromaSampling, ColourDescription, ColourInfo,
+    DisplaySignal, EXTENDED_SAR, PixelShape, StreamFacts,
+};
 
 use super::chroma::{self, ChromaArray};
 use super::reader::Reader;
@@ -38,8 +41,6 @@ const MAX_LOG2_MINUS4: u32 = 12;
 const MAX_POC_CYCLE: u32 = 255;
 /// `cpb_cnt_minus1` is 0..=31 (§E.2.2).
 const MAX_CPB_COUNT_MINUS1: u32 = 31;
-/// `aspect_ratio_idc` of an explicit `sar_width` / `sar_height` (Table E-1).
-const EXTENDED_SAR: u32 = 255;
 /// Profiles whose SPS carries `chroma_format_idc` and the bit depths (§7.3.2.1.1).
 const HIGH_PROFILES: [u32; 13] = [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
 /// `chroma_format_idc` values (Table 6-1).
@@ -124,7 +125,7 @@ pub(super) struct Sps {
     /// corner 4x4 blocks (§8.4.1.2.1).
     pub direct_8x8_inference: bool,
     pub crop: Crop,
-    pub colour: ColourInfo,
+    pub signal: DisplaySignal,
     /// `max_num_reorder_frames` of the VUI bitstream restriction.
     pub max_num_reorder_frames: Option<u32>,
     /// `max_dec_frame_buffering` of the VUI bitstream restriction.
@@ -161,6 +162,19 @@ impl Sps {
     /// else 1 (all components in each macroblock).
     pub fn coded_planes(&self) -> usize {
         if self.separate_planes { 3 } else { 1 }
+    }
+
+    /// What it says about its pictures.
+    pub fn facts(&self) -> StreamFacts {
+        StreamFacts {
+            size: Some(self.visible_size()),
+            bits: Some(self.depths.luma.bits() as u8),
+            chroma: Some(ChromaSampling::from(
+                (!self.monochrome).then_some(self.format),
+            )),
+            ..StreamFacts::default()
+        }
+        .with_signal(self.signal)
     }
 
     /// The visible (cropped) size.
@@ -342,7 +356,7 @@ pub(super) fn parse(data: &[u8]) -> Result<Sps> {
         mbaff,
         direct_8x8_inference,
         crop,
-        colour: ColourInfo::default(),
+        signal: DisplaySignal::default(),
         max_num_reorder_frames: None,
         max_dec_frame_buffering: None,
     };
@@ -423,26 +437,33 @@ fn parse_crop(
     Ok(crop)
 }
 
-/// `vui_parameters()` (§E.1.1): colour signalling and the bitstream
+/// `vui_parameters()` (§E.1.1): pixel shape, colour signalling and the bitstream
 /// restriction are kept, the rest is parsed and dropped.
 fn parse_vui(r: &mut Reader<'_>, sps: &mut Sps) -> Result<()> {
-    if r.flag()? && r.bits(8)? == EXTENDED_SAR {
-        r.bits(16)?; // sar_width
-        r.bits(16)?; // sar_height
+    if r.flag()? {
+        sps.signal.pixel_shape = match r.bits(8)? {
+            // sar_width, sar_height
+            EXTENDED_SAR => PixelShape::explicit(r.bits(16)?, r.bits(16)?),
+            idc => PixelShape::of_idc(idc),
+        };
     }
     if r.flag()? {
         r.flag()?; // overscan_appropriate_flag
     }
     if r.flag()? {
         r.bits(3)?; // video_format
-        sps.colour.full_range = r.flag()?;
+        let mut colour = ColourInfo {
+            full_range: r.flag()?,
+            description: None,
+        };
         if r.flag()? {
-            sps.colour.description = Some(ColourDescription {
+            colour.description = Some(ColourDescription {
                 primaries: r.bits(8)? as u8,
                 transfer: r.bits(8)? as u8,
                 matrix: r.bits(8)? as u8,
             });
         }
+        sps.signal.colour = Some(colour);
     }
     if r.flag()? {
         r.ue()?; // chroma_sample_loc_type_top_field

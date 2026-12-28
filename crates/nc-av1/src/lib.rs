@@ -69,6 +69,7 @@ mod tx_size;
 mod tx_type;
 mod warp_samples;
 
+pub use backend::decoder::packet::PacketParser;
 pub use backend::decoder::{
     Av1StreamExtractor, Decoder, ExtractedTemporalUnit, MAX_OPERATING_POINT,
     filter_temporal_unit_layers, lowest_spatial_operating_point, temporal_unit_layer,

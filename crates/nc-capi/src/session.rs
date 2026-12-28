@@ -414,11 +414,40 @@ impl Session {
         buffer_ms: u32,
     ) -> Result<(), SessionError> {
         let target = u64::from(target_kbps) * BPS_PER_KBPS;
-        let mut config = self.rate.unwrap_or_else(|| RateControlConfig::new(target));
+        // A held quality's settings (its strict buffer among them) end with it.
+        let mut config = self
+            .rate
+            .filter(|rate| rate.quality_quantizer.is_none())
+            .unwrap_or_else(|| RateControlConfig::new(target));
         config.target_bps = target;
         config.peak_bps = (peak_kbps > 0).then(|| u64::from(peak_kbps) * BPS_PER_KBPS);
         if buffer_ms > 0 {
             config.buffer_ms = buffer_ms;
+        }
+        dispatch!(&mut self.encoder, e => e.set_rate_control(config))?;
+        self.rate = Some(config);
+        Ok(())
+    }
+
+    /// Hold the quality of `quantizer`, at most `max_kbps` over any `window_ms`
+    /// (`RateControlConfig::for_quality`), from the next frame on: a new quality or
+    /// ceiling, or a switch from either other mode. A session meant for
+    /// it starts at a fixed quantizer, whose profile it codes with.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::RateControl`] for a quantizer, ceiling or window out of range.
+    pub fn set_quality(
+        &mut self,
+        quantizer: u32,
+        max_kbps: u32,
+        window_ms: u32,
+    ) -> Result<(), SessionError> {
+        let ceiling = u64::from(max_kbps) * BPS_PER_KBPS;
+        let mut config = RateControlConfig::for_quality(quantizer, ceiling, window_ms);
+        if let Some(rate) = self.rate {
+            config.min_quantizer = rate.min_quantizer;
+            config.max_quantizer = rate.max_quantizer;
         }
         dispatch!(&mut self.encoder, e => e.set_rate_control(config))?;
         self.rate = Some(config);
@@ -498,6 +527,17 @@ impl Session {
         Ok(())
     }
 
+    /// Scheduled keys are `frames` apart from now on, counted from the last key
+    /// (`Encoder::set_key_interval`).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Config`] for 0, or while intra refresh is on.
+    pub fn set_key_interval(&mut self, frames: u32) -> Result<(), SessionError> {
+        dispatch!(&mut self.encoder, e => e.set_key_interval(frames))?;
+        Ok(())
+    }
+
     /// Code frames from the next one on at `width` x `height`: a key frame
     /// with new parameter sets (`Encoder::set_resolution`); frames passed
     /// to [`Session::encode`] must then have the new size.
@@ -541,6 +581,7 @@ fn no_packet() -> SentUnit {
             references: nc_encoder::ReferencedFrames::NONE,
             rate_misprediction: None,
             context_saved: false,
+            anchor: false,
         },
         layers: Vec::new(),
         codes: Vec::new(),
@@ -680,6 +721,33 @@ mod tests {
             assert_eq!(next.shows.frame_type, nc_encoder::FrameType::Inter);
             let old = RawFrame::packed_nv12(&frame, w, h).unwrap();
             assert!(session.encode(&old, None).is_err(), "old-size frame");
+        }
+    }
+
+    /// A new interval counts from the last key and codes none by itself.
+    #[test]
+    fn a_key_interval_change_moves_the_next_key() {
+        let (w, h) = (64, 48);
+        let frame = vec![50u8; w * h * 3 / 2];
+        let raw = RawFrame::packed_nv12(&frame, w, h).unwrap();
+        for codec in [Codec::H264, Codec::Hevc, Codec::Av1, Codec::Vp9] {
+            let mut session = Session::new(&SessionConfig::new(codec, w, h)).unwrap();
+            assert!(session.set_key_interval(0).is_err());
+            let mut keys = Vec::new();
+            for index in 0..14 {
+                if index == 3 {
+                    session.set_key_interval(5).unwrap();
+                }
+                let packet = session.encode(&raw, None).unwrap();
+                if packet.shows.frame_type == nc_encoder::FrameType::Key {
+                    keys.push(index);
+                }
+            }
+            assert_eq!(keys, [0, 5, 10], "{codec:?}");
+            // VP9 has no intra refresh.
+            let refreshes = session.set_intra_refresh(5).is_ok();
+            assert_eq!(refreshes, codec != Codec::Vp9);
+            assert_eq!(session.set_key_interval(9).is_err(), refreshes);
         }
     }
 

@@ -13,8 +13,11 @@ stranger's bytes reach, so a finding is a finding in shipped code:
 | 2 | command-line decoder: the CLI's own framing (`crates/nc-cli/src/framing.rs`, compiled in) and its per-codec streaming calls (H.264 `decode_nal` + output queue, HEVC/VVC `push_nal` + output + flush, AV1/VP9/AV2 IVF) | a whole Annex-B or IVF file |
 | 3 | as 2 with `--all-layers 1` (AV1 `decode_all_layers`, VP9 superframes) | a whole IVF file |
 
-Bits 2..6 are the AV1 operating point (VP9: `> 0` decodes the base layer
-only); bit 7 skips AV1 film grain. One decoder instance takes every packet of
+Bits 2..5 are the AV1 operating point (VP9: `> 0` decodes the base layer
+only); bit 6 gives the decoder small limits (`SMALL_LIMITS`: picture size,
+memory and kept frames); bit 7 skips AV1 film grain and, on path 0, wants no
+picture of every other packet. The packet paths first read every packet's
+headers alone (`PacketParser`). One decoder instance takes every packet of
 an input, so references, probability contexts, reordering and layer state
 carry over. `fuzz_targets/common/mod.rs` holds the shared layout code and
 `common/drive.rs` the per-decoder drivers, which `replay/` also runs.

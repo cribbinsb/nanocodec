@@ -71,8 +71,9 @@ impl LevelEngine {
         let periodic = period > 0 && self.period != u32::MAX;
         self.still
             .set_loan_spans_period(periodic && self.repay_frames() >= self.period);
+        let into = self.elapsed - self.key_schedule.ledger_start;
         self.still
-            .plan_period(self.elapsed, self.ledger_seconds(), self.frame_fps, to_key);
+            .plan_period(into, self.ledger_seconds(), self.frame_fps, to_key);
         self.key_schedule.frames_to_key = to_key;
         self.share = *share;
     }
@@ -207,7 +208,8 @@ impl LevelEngine {
         };
         let floor = self.quality_floor();
         let slewed = level;
-        let (level, share_capped) = self.share_bounded_level(key, level, floor, share);
+        let finest_level = floor.max(self.quality_level(key));
+        let (level, share_capped) = self.share_bounded_level(key, level, finest_level, share);
         if level != slewed {
             binding = Binding::Floor;
         }
@@ -218,7 +220,7 @@ impl LevelEngine {
             let step = self.steps[level as usize] * step_ratio(offset);
             nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
         };
-        self.quality_capped = q < floor || goal < floor || share_capped;
+        self.quality_capped = q < floor || goal < finest_level || share_capped;
         let mut frame_min_q = floor;
         if let Some(min_q) = share.min_inter_quantizer.filter(|_| !key) {
             frame_min_q = frame_min_q.max(min_q.clamp(self.settings.min, self.settings.max));
@@ -334,6 +336,8 @@ impl LevelEngine {
         let finer = self.quantizer_for(at * step_ratio(-REFINE_STEP_QP));
         q.min(finer.min(self.quantizer_for(at).saturating_sub(1)))
             .max(self.settings.min)
+            // A quality-led stream has no spare budget: nothing is refined past its level.
+            .max(self.quality_level(false).min(q))
     }
 
     /// The previous inter level carried to a picture whose cycle's spend

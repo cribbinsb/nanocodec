@@ -1,34 +1,35 @@
 //! `vui_parameters()` (H.265 §E.2.1) with its `hrd_parameters()` (§E.2.2)
 //! and `sub_layer_hrd_parameters()` (§E.2.3). Decoding keeps only the
-//! colour description; the rest is read so that the SPS extensions after
+//! colour description and the shape of a pixel; the rest is read so that the SPS extensions after
 //! the VUI (`sps_range_extension()`, §7.3.2.2.2) can be reached.
 
-use nc_common::ColourInfo;
 use nc_common::colour::read_video_signal_type;
 use nc_common::decode::{BitReader, DecodeError};
+use nc_common::{DisplaySignal, EXTENDED_SAR, PixelShape};
 
-/// `aspect_ratio_idc` that carries an explicit sample aspect ratio.
-const EXTENDED_SAR: u32 = 255;
 /// `cpb_cnt_minus1` limit (§E.3.2).
 const MAX_CPB_COUNT_MINUS1: u32 = 31;
 
-/// `vui_parameters()` of an SPS with `max_sub_layers` sub-layers: its
-/// colour description.
+/// `vui_parameters()` of an SPS with `max_sub_layers` sub-layers: what
+/// it says about display.
 pub(super) fn parse(
     r: &mut BitReader<'_>,
     max_sub_layers: usize,
-) -> Result<ColourInfo, DecodeError> {
-    if r.read_bit()? && r.read_bits(8)? == EXTENDED_SAR {
-        r.skip_bits(32)?; // sar_width, sar_height
+) -> Result<DisplaySignal, DecodeError> {
+    let mut signal = DisplaySignal::default();
+    if r.read_bit()? {
+        signal.pixel_shape = match r.read_bits(8)? {
+            // sar_width, sar_height
+            EXTENDED_SAR => PixelShape::explicit(r.read_bits(16)?, r.read_bits(16)?),
+            idc => PixelShape::of_idc(idc),
+        };
     }
     if r.read_bit()? {
         r.read_bit()?; // overscan_appropriate_flag
     }
-    let colour = if r.read_bit()? {
-        read_video_signal_type(r)?
-    } else {
-        ColourInfo::default()
-    };
+    if r.read_bit()? {
+        signal.colour = Some(read_video_signal_type(r)?);
+    }
     if r.read_bit()? {
         // chroma_sample_loc_type_top_field, _bottom_field
         r.read_ue()?;
@@ -63,7 +64,7 @@ pub(super) fn parse(
             r.read_ue()?;
         }
     }
-    Ok(colour)
+    Ok(signal)
 }
 
 /// `hrd_parameters(commonInfPresentFlag, maxNumSubLayersMinus1)` (§E.2.2),

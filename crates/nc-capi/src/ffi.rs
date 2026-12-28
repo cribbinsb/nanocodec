@@ -215,6 +215,8 @@ pub const NC_FROZEN_MISSING_REFERENCE: u32 = 1;
 pub const NC_FROZEN_MISSING_KEY: u32 = 2;
 /// `nc_decode_outcome`: frozen, the packet is malformed or truncated.
 pub const NC_FROZEN_CORRUPT: u32 = 3;
+/// Frozen: beyond the limits of `nc_decoder_set_limits`.
+pub const NC_FROZEN_LIMIT: u32 = 4;
 
 /// `nc_decode_result`: one packet's outcome.
 #[repr(C)]
@@ -237,6 +239,7 @@ impl From<FrameOutcome> for NcDecodeResult {
                     FreezeReason::MissingReference => NC_FROZEN_MISSING_REFERENCE,
                     FreezeReason::MissingKey => NC_FROZEN_MISSING_KEY,
                     FreezeReason::Corrupt => NC_FROZEN_CORRUPT,
+                    FreezeReason::LimitExceeded => NC_FROZEN_LIMIT,
                 },
                 report_index: report.unwrap_or_default(),
             },
@@ -288,9 +291,9 @@ impl NcPicture {
 /// `nc_decoder`: opaque to C.
 #[derive(Debug)]
 pub struct NcDecoder {
-    receiver: Receiver,
+    pub(crate) receiver: Receiver,
     /// A call panicked: the state may be half updated ([`latched`]).
-    failed: bool,
+    pub(crate) failed: bool,
 }
 
 /// `nc_encoder`: opaque to C.
@@ -353,7 +356,7 @@ pub(crate) fn guarded(body: impl FnOnce() -> NcStatus) -> NcStatus {
 /// Run `body` on an object unless an earlier call on it panicked, and
 /// remember a panic in this one: its state may be half updated, so every
 /// later call returns [`NcStatus::Internal`] until the caller destroys it.
-fn latched<T>(
+pub(crate) fn latched<T>(
     object: &mut T,
     failed: impl Fn(&mut T) -> &mut bool,
     body: impl FnOnce(&mut T) -> NcStatus,
@@ -570,6 +573,59 @@ pub unsafe extern "C" fn nc_decoder_decode(
     reference_count: usize,
     result: *mut NcDecodeResult,
 ) -> NcStatus {
+    // SAFETY: the caller's guarantees are those of `decode`.
+    unsafe {
+        decode(
+            decoder,
+            (data, size),
+            (index, true),
+            (references, reference_count),
+            result,
+        )
+    }
+}
+
+/// [`nc_decoder_decode`] for a packet needed only for later ones: its picture is
+/// never ready, and only the work that later pictures depend on is done.
+///
+/// # Safety
+///
+/// As [`nc_decoder_decode`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_decoder_decode_unshown(
+    decoder: *mut NcDecoder,
+    data: *const u8,
+    size: usize,
+    index: u64,
+    references: *const u64,
+    reference_count: usize,
+    result: *mut NcDecodeResult,
+) -> NcStatus {
+    // SAFETY: the caller's guarantees are those of `decode`.
+    unsafe {
+        decode(
+            decoder,
+            (data, size),
+            (index, false),
+            (references, reference_count),
+            result,
+        )
+    }
+}
+
+/// Decode a packet with its index and whether its picture is shown.
+///
+/// # Safety
+///
+/// `decoder` and `result` must be null or valid; `data` and `references` must
+/// cover their counts.
+unsafe fn decode(
+    decoder: *mut NcDecoder,
+    (data, size): (*const u8, usize),
+    picture: (u64, bool),
+    (references, reference_count): (*const u64, usize),
+    result: *mut NcDecodeResult,
+) -> NcStatus {
     guarded(|| {
         // SAFETY: the caller guarantees both are null or valid.
         let (Some(decoder), Some(result)) =
@@ -587,7 +643,7 @@ pub unsafe extern "C" fn nc_decoder_decode(
             decoder,
             |d| &mut d.failed,
             |d| {
-                *result = d.receiver.decode(packet, index, references).into();
+                *result = d.receiver.decode(packet, picture, references).into();
                 NcStatus::Ok
             },
         )
@@ -719,6 +775,24 @@ pub(crate) unsafe fn slice<'a, T>(data: *const T, count: usize) -> Option<&'a [T
     // SAFETY: non-null, at most `isize::MAX` bytes (checked above) and
     // covering `count` elements (caller guarantee).
     Some(unsafe { std::slice::from_raw_parts(data, count) })
+}
+
+/// As [`slice`], to write.
+///
+/// # Safety
+///
+/// A non-null `data` must cover `count` bytes that nothing else reads or writes
+/// while the slice lives.
+pub(crate) unsafe fn slice_mut<'a>(data: *mut u8, count: usize) -> Option<&'a mut [u8]> {
+    if count == 0 {
+        return Some(&mut []);
+    }
+    if data.is_null() || !fits_allocation::<u8>(count) {
+        return None;
+    }
+    // SAFETY: non-null, at most `isize::MAX` bytes (checked above) and
+    // covering `count` bytes for this slice alone (caller guarantee).
+    Some(unsafe { std::slice::from_raw_parts_mut(data, count) })
 }
 
 /// Whether `count` elements of `T` fit in one allocation (`isize::MAX` bytes).
@@ -974,7 +1048,7 @@ pub unsafe extern "C" fn nc_encoder_flush(
     }
 }
 
-/// Code the next frame as a key frame.
+/// Code the first frame given after this call as a key frame.
 ///
 /// # Safety
 ///
@@ -1100,6 +1174,25 @@ pub unsafe extern "C" fn nc_encoder_set_rate(
     })
 }
 
+/// Hold the quality of `quantizer` from the next frame on, at most `max_kbps`
+/// over any `window_ms`; `nc_encoder_set_rate` returns to a target rate.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_set_quality(
+    encoder: *mut NcEncoder,
+    quantizer: u32,
+    max_kbps: u32,
+    window_ms: u32,
+) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    with_session(unsafe { encoder.as_mut() }, |session| {
+        status_of(session.set_quality(quantizer, max_kbps, window_ms))
+    })
+}
+
 /// The quality-for-compute exchange rate of the encoder's per-section
 /// choices: per cent of quality one per cent of instructions is worth.
 /// Higher asks for cheaper sections (a CPU-bound caller); 0 or less returns
@@ -1204,6 +1297,24 @@ pub unsafe extern "C" fn nc_encoder_set_intra_refresh(
     })
 }
 
+/// Scheduled key frames are `frames` (at least 1) apart from now on, counted from
+/// the last key frame: a new interval already passed makes the next frame the
+/// key, otherwise the call causes none. Refused while intra refresh is on.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_set_key_interval(
+    encoder: *mut NcEncoder,
+    frames: u32,
+) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    with_session(unsafe { encoder.as_mut() }, |session| {
+        status_of(session.set_key_interval(frames))
+    })
+}
+
 /// Untimed frames from the next one on are `den / num` seconds apart (a
 /// camera changing its rate without timestamps; timestamped frames follow
 /// their own times).
@@ -1303,7 +1414,7 @@ fn optional_strength(strength: f32) -> Result<Option<f32>, InvalidStrength> {
 /// # Safety
 ///
 /// `data` must be null or cover `(height - 1) * stride + width` bytes.
-unsafe fn plane<'a>(
+pub(crate) unsafe fn plane<'a>(
     data: *const u8,
     stride: usize,
     width: usize,
@@ -1312,12 +1423,17 @@ unsafe fn plane<'a>(
     if data.is_null() || stride < width {
         return None;
     }
-    let len = stride
-        .checked_mul(height.checked_sub(1)?)?
-        .checked_add(width)?;
-    // SAFETY: non-null and covering `len` bytes (caller guarantee).
-    let bytes = unsafe { slice(data, len) }?;
+    // SAFETY: non-null and covering the plane's bytes (caller guarantee).
+    let bytes = unsafe { slice(data, plane_bytes(stride, width, height)?) }?;
     PlaneView::new(bytes, stride, width, height)
+}
+
+/// Bytes from the first to the last sample of a plane; `None` for one without
+/// rows or longer than memory.
+pub(crate) fn plane_bytes(stride: usize, width: usize, height: usize) -> Option<usize> {
+    stride
+        .checked_mul(height.checked_sub(1)?)?
+        .checked_add(width)
 }
 
 /// The borrowed frame `frame` describes, for a `width` x `height` encoder.

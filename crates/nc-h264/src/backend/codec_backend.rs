@@ -809,6 +809,9 @@ impl CodecBackend for H264Backend {
         self.cabac.is_some() && self.random.is_none()
     }
 
+    /// The fixed-QP key offset is the same at every interval.
+    fn set_key_interval(&mut self, _frames: u32) {}
+
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.rate_control_enabled = enabled;
     }

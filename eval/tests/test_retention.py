@@ -192,10 +192,10 @@ def test_the_shipped_manifest_loads_and_keeps_the_release_stores(monkeypatch):
     monkeypatch.delenv(retention.MANIFEST_ENV, raising=False)
     root = Path("/nanocodec-test-root")
     kept = {e.path for e in retention.manifest().entries}
-    for needed in ("work/realuse/f150-ip300", "worktrees/gh-pages", "charts/builds",
-                   "clips/layergate_fit", "run", "anchors/*", "conformance/*"):
+    for needed in ("worktrees/gh-pages", "charts/builds", "clips/layergate_fit", "run",
+                   "anchors/*", "conformance/*"):
         assert needed in kept, needed
-    assert retention.guard(root / "work/realuse/f150-ip300", root=root) is not None
+    assert retention.guard(root / "charts/builds", root=root) is not None
 
 
 CAPPED = """

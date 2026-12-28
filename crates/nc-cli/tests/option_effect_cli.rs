@@ -58,6 +58,9 @@ enum Base {
     /// level's movement is off: on this mostly still clip it alone holds
     /// every codec's movement to one step, the limit under test.
     Changing,
+    /// The held quality of the same quantizer (`--quality`), under a ceiling
+    /// these clips reach.
+    Quality,
 }
 
 /// The input a case codes.
@@ -229,9 +232,17 @@ const CASES: &[Case] = &[
     effect(&["--frame-drop"], Base::Starved),
     effect(&["--strict-buffer"], Base::Tight),
     effect(&["--rate-change", "4:30"], Base::Bitrate),
+    // A held quality and its ceiling: one rate mode, with its own options.
+    refused(&["--quality", "30"], Base::Qp),
+    refused(&["--quality", "30"], Base::Bitrate),
+    refused(&["--max-bitrate", "100"], Base::Bitrate),
+    effect(&["--max-bitrate-seconds", "1"], Base::Quality),
+    effect(&["--max-qp", "{low_qp}"], Base::Quality),
+    refused(&["--rate-change", "4:30"], Base::Quality),
     refused(&["--min-qp", "{high_qp}"], Base::Qp),
     // Key frames and resilience.
     effect(&["--intra-period", "4"], Base::Qp),
+    effect(&["--key-interval-change", "3:4"], Base::Qp),
     effect(&["--keyframe", "5"], Base::Qp),
     effect(&["--intra-refresh", "4"], Base::Qp),
     // Against `--temporal-layers 2` alone: the sweep fixes the layers
@@ -283,6 +294,11 @@ const CASES: &[Case] = &[
         ],
         Base::Qp,
         "a side output (the two options go together)",
+    ),
+    unchanged(
+        &["--anchor-log", "{dir}/{codec}.anchors.csv"],
+        Base::Qp,
+        "a side output",
     ),
     unchanged(
         &["--layer-md5", "{dir}/{codec}.md5.csv"],
@@ -515,6 +531,7 @@ fn encode(
             "--param",
             "rate.still_level_damping=0",
         ]),
+        Base::Quality => command.args(["--quality", &qp.to_string(), "--max-bitrate", "10"]),
     };
     let expanded: Vec<String> = extra.iter().map(|a| expand(a, dir, codec)).collect();
     let output = command.args(&expanded).output().unwrap();

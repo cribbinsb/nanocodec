@@ -6,10 +6,11 @@
 //! (BSD-3-Clause, see `THIRD_PARTY.md`).
 
 use nc_common::decode::{BitReader, DecodeError, Result};
-use nc_common::{BitDepth, ChromaFormat};
+use nc_common::{BitDepth, ChromaFormat, ColourInfo};
 
 use super::block::{ALTREF_FRAME, GOLDEN_FRAME, LAST_FRAME, REFS_PER_FRAME, RefFrame};
 use crate::bool_coder::BoolReader;
+use crate::header::ColourSpace;
 use crate::probs::FrameContext;
 use crate::segmentation::{MAX_SEGMENTS, PREDICTION_PROBS, TREE_PROBS};
 use crate::subexp::read_update;
@@ -17,8 +18,6 @@ use crate::transform::TxSize;
 
 const FRAME_MARKER: u32 = 2;
 const SYNC_CODE: u32 = 0x49_83_42;
-/// `VPX_CS_SRGB`: 4:4:4 only, not allowed in profiles 0 and 2.
-const COLOR_SPACE_SRGB: u32 = 7;
 /// The profiles (VP9 §7.2): 0 is 8-bit 4:2:0, 1 8-bit 4:2:2, 4:4:0 or
 /// 4:4:4, 2 and 3 the same at 10 or 12 bits.
 const PROFILE_0: u32 = 0;
@@ -42,7 +41,7 @@ const MAX_Q: i32 = 255;
 /// `vp90-2-13-largescaling` is 19200 wide, beyond level 6.2's longer side
 /// (16832). The 16-bit size fields alone admit 65536x65536 pictures, whose
 /// buffers and decoding time a stranger's stream must not command.
-const MAX_PICTURE_SIZE: usize = 35_651_584;
+pub(super) const MAX_PICTURE_SIZE: usize = 35_651_584;
 /// Loop-filter reference deltas (intra, LAST, GOLDEN, ALTREF) and mode
 /// deltas (ZEROMV, other inter modes).
 const REF_DELTAS: usize = 4;
@@ -372,6 +371,8 @@ fn read_sync_code(bits: &mut BitReader<'_>) -> Result<()> {
 pub(super) struct ColorConfig {
     pub depth: BitDepth,
     pub format: ChromaFormat,
+    /// The colour it signals, if it has that syntax.
+    pub info: Option<ColourInfo>,
 }
 
 impl ColorConfig {
@@ -379,6 +380,7 @@ impl ColorConfig {
     pub(super) const PROFILE_0: Self = Self {
         depth: BitDepth::EIGHT,
         format: ChromaFormat::Yuv420,
+        info: None,
     };
 }
 
@@ -420,13 +422,13 @@ fn read_color_config(bits: &mut BitReader<'_>, profile: u32) -> Result<ColorConf
         BitDepth::EIGHT
     };
     let subsampled_profile = profile == PROFILE_0 || profile == PROFILE_2;
-    let color_space = bits.read_bits(3)?;
-    let format = if color_space == COLOR_SPACE_SRGB {
+    let mut colour = ColourSpace::coded(bits.read_bits(3)?, false);
+    let format = if colour.is_rgb() {
         expect(!subsampled_profile, "VP9 sRGB in profile 0 or 2")?;
         expect(!bits.read_bit()?, "VP9 reserved bit")?;
         ChromaFormat::Yuv444
     } else {
-        bits.read_bit()?; // color_range: output metadata only
+        colour.full_range = bits.read_bit()?;
         if subsampled_profile {
             ChromaFormat::Yuv420
         } else {
@@ -437,37 +439,94 @@ fn read_color_config(bits: &mut BitReader<'_>, profile: u32) -> Result<ColorConf
             ChromaFormat::from_subsampling(x, y).expect("one-bit subsampling")
         }
     };
-    Ok(ColorConfig { depth, format })
+    Ok(ColorConfig {
+        depth,
+        format,
+        info: Some(colour.info()),
+    })
 }
 
-/// The bit depth a frame signals: that of a key frame or an intra-only
-/// frame, `None` for an inter frame (which keeps the stream's) and a
-/// `show_existing_frame` header, or for data that is not a frame header.
-pub(super) fn signalled_depth(data: &[u8]) -> Option<BitDepth> {
-    let mut bits = BitReader::new(data);
-    let profile = read_profile(&mut bits).ok()?;
-    if bits.read_bit().ok()? {
-        return None;
+/// What an uncompressed header says on its own, without the reference slots.
+#[allow(clippy::struct_excessive_bools, reason = "the header's flags")]
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Outline {
+    /// `show_existing_frame`: every other field but `show_frame` is empty.
+    pub show_existing: bool,
+    pub key: bool,
+    pub show_frame: bool,
+    pub refresh: u8,
+    pub refresh_context: bool,
+    /// The colour a key or intra-only frame signals.
+    pub color: Option<ColorConfig>,
+    /// Width and height; `None` when a reference gives them.
+    pub size: Option<(usize, usize)>,
+}
+
+/// The [`Outline`] of the frame at the start of `data`.
+///
+/// # Errors
+/// Truncated or malformed syntax up to `refresh_frame_context`.
+pub(super) fn outline(data: &[u8]) -> Result<Outline> {
+    let bits = &mut BitReader::new(data);
+    let profile = read_profile(bits)?;
+    let mut outline = Outline {
+        show_existing: bits.read_bit()?,
+        key: false,
+        show_frame: true,
+        refresh: 0,
+        refresh_context: false,
+        color: None,
+        size: None,
+    };
+    if outline.show_existing {
+        return Ok(outline);
     }
-    let key = !bits.read_bit().ok()?;
-    let show_frame = bits.read_bit().ok()?;
-    let error_resilient = bits.read_bit().ok()?;
-    if key {
-        read_sync_code(&mut bits).ok()?;
+    outline.key = !bits.read_bit()?;
+    outline.show_frame = bits.read_bit()?;
+    let error_resilient = bits.read_bit()?;
+    if outline.key {
+        read_sync_code(bits)?;
+        outline.color = Some(read_color_config(bits, profile)?);
+        outline.refresh = u8::MAX;
+        outline.size = Some(read_frame_size(bits)?);
     } else {
-        let intra_only = !show_frame && bits.read_bit().ok()?;
-        if !intra_only {
-            return None;
-        }
+        let intra_only = !outline.show_frame && bits.read_bit()?;
         if !error_resilient {
-            bits.read_bits(2).ok()?;
+            bits.read_bits(2)?; // reset_frame_context
         }
-        read_sync_code(&mut bits).ok()?;
-        if profile == PROFILE_0 {
-            return Some(BitDepth::EIGHT);
+        if intra_only {
+            read_sync_code(bits)?;
+            outline.color = Some(if profile == PROFILE_0 {
+                ColorConfig::PROFILE_0
+            } else {
+                read_color_config(bits, profile)?
+            });
+            outline.refresh = bits.read_bits(8)? as u8;
+            outline.size = Some(read_frame_size(bits)?);
+        } else {
+            outline.refresh = bits.read_bits(8)? as u8;
+            for _ in 0..REFS_PER_FRAME {
+                bits.read_bits(SLOT_BITS + 1)?; // the slot and its sign bias
+            }
+            // found_ref: the first reference that has the frame's size.
+            let mut found = false;
+            for _ in 0..REFS_PER_FRAME {
+                found = found || bits.read_bit()?;
+            }
+            if !found {
+                outline.size = Some(read_frame_size(bits)?);
+            }
         }
     }
-    read_color_config(&mut bits, profile).ok().map(|c| c.depth)
+    skip_render_size(bits)?;
+    if !outline.key && outline.color.is_none() {
+        bits.read_bit()?; // allow_high_precision_mv
+        if !bits.read_bit()? {
+            bits.read_bits(2)?; // raw_interpolation_filter
+        }
+    }
+    outline.refresh_context = !error_resilient && bits.read_bit()?;
+    Ok(outline)
 }
 
 fn read_frame_size(bits: &mut BitReader<'_>) -> Result<(usize, usize)> {

@@ -100,7 +100,17 @@ pub struct RateControlConfig {
     /// preset's own (`rate.compute_weight`, its rung's front slope). Taken
     /// at the next section boundary; changeable on a live encoder.
     pub compute_weight: Option<f64>,
+    /// Quality-led coding ([`Self::for_quality`]): the quantizer (as a fixed-QP
+    /// stream's [`crate::EncoderConfig::quantizer`]) no picture's level goes finer than. The
+    /// target rate is then only a ceiling: the level stays here while the
+    /// buffer has room and rises where it has not. Unlike `min_quantizer` it bounds
+    /// the level and not each picture, so key and base pictures keep their
+    /// finer places. `None`: the target rate sets the level.
+    pub quality_quantizer: Option<u32>,
 }
+/// The share of a quality-led stream's ceiling that its buffer drains at
+/// ([`RateControlConfig::for_quality`]); the buffer holds the rest of the window.
+const CEILING_DRAIN_SHARE: f64 = 0.75;
 /// Default [`RateControlConfig::buffer_ms`].
 pub const DEFAULT_BUFFER_MS: u32 = 1000;
 /// The exponent of a picture's bits in its step that a mix of block offsets
@@ -128,6 +138,29 @@ impl RateControlConfig {
             frame_drop: false,
             strict_buffer: false,
             compute_weight: None,
+            quality_quantizer: None,
+        }
+    }
+
+    /// Hold the quality of `quantizer`, and never pass `ceiling_bps` over any
+    /// `window_ms`: for a recording, which has no channel to fill. Set the
+    /// worst quality with `max_quantizer`: content that costs more there goes
+    /// over the ceiling.
+    ///
+    /// A buffer of `B` bits drained at `R` passes at most `B + R * W` bits in
+    /// a window `W`. The strict buffer here drains [`CEILING_DRAIN_SHARE`] of the
+    /// ceiling and holds the rest of a window, so no window can pass it; a scene
+    /// busy for much longer than the window settles at the drain.
+    #[must_use]
+    pub fn for_quality(quantizer: u32, ceiling_bps: u64, window_ms: u32) -> Self {
+        let drain = ceiling_bps as f64 * CEILING_DRAIN_SHARE;
+        let held = f64::from(window_ms) * (1. - CEILING_DRAIN_SHARE) / CEILING_DRAIN_SHARE;
+        Self {
+            peak_bps: Some(ceiling_bps),
+            buffer_ms: held as u32,
+            strict_buffer: true,
+            quality_quantizer: Some(quantizer),
+            ..Self::new(drain as u64)
         }
     }
 
@@ -427,6 +460,12 @@ impl Settings {
         if min < lo || max > hi || min > max || step == 0 || step > hi {
             return Err(RateControlError("invalid codec quantizer bounds or step"));
         }
+        if config
+            .quality_quantizer
+            .is_some_and(|quality| !(min..=max).contains(&quality))
+        {
+            return Err(RateControlError("quality outside the quantizer bounds"));
+        }
         let peak = config.peak_rate_bps();
         if peak < config.target_bps || peak > 100_000_000_000 {
             return Err(RateControlError("peak bitrate must cover target"));
@@ -652,6 +691,8 @@ pub(crate) struct LevelEngine {
     section: Section,
     /// The quality ceiling: the finest step any frame may use.
     quality_floor: QualityFloor,
+    /// `rate.quality_key_finer` ([`Self::quality_level`]).
+    quality_key_finer: f64,
     /// Whether the quality cap raised the current frame's quantizer.
     quality_capped: bool,
     /// This controller plans one spatial layer (`mark_spatial_layer`).
@@ -835,6 +876,7 @@ fn forced_level(params: &RateParams) -> Option<u32> {
 }
 
 impl LevelEngine {
+    #[allow(clippy::too_many_lines, reason = "one line for each field")]
     pub fn new(
         config: RateControlConfig,
         calibration: RateModel,
@@ -865,6 +907,7 @@ impl LevelEngine {
             last_anchor: None,
             section: Section::default(),
             quality_floor: QualityFloor::new(params, calibration.sample_step_scale),
+            quality_key_finer: f64::from(params.quality_key_finer),
             quality_capped: false,
             spatial_layer: false,
             cadence_depth: None,

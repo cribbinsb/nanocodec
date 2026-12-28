@@ -357,6 +357,33 @@ impl LevelEngine {
         self.scheduled_key_debt = 0.0;
     }
 
+    /// Scheduled keys are `period` frames apart from now on, in place of
+    /// another interval, the new one counting from the last key.
+    ///
+    /// The loan of the key already coded was scheduled over the old interval:
+    /// what is left of it is spread over the rest of the new repayment phase, as
+    /// far as its frames keep the debt correction's floor
+    /// ([`MIN_BUDGET_CORRECTION`]); a remainder is carried by the next key
+    /// ([`Self::carried_loan_boost`]), which also takes all of it where the new
+    /// phase is already over. The ledger's periods count from the keys from then
+    /// on: on the grid of the stream's start its deadline would fall anywhere
+    /// between two keys, and a key just before it would starve the frames after.
+    pub fn change_key_interval(&mut self, period: u32) {
+        let phase = self.repay_frames();
+        self.period = period;
+        self.key_schedule.interval_changed = true;
+        self.key_schedule.ledger_start = self.key_schedule.last_key_elapsed;
+        let frames = self.repay_frames();
+        let remaining = frames.saturating_sub(self.frames_since_key);
+        if self.stats.frames == 0 || frames == phase || remaining == 0 {
+            return;
+        }
+        let uniform = self.uniform_budget();
+        let repayment = (self.scheduled_key_debt / f64::from(remaining))
+            .min(uniform * (1. - MIN_BUDGET_CORRECTION));
+        self.loan_boost = phase_boost(uniform, repayment, f64::from(frames));
+    }
+
     /// Spread the key loan left (`scheduled_key_debt`) over the rest of the
     /// key's repayment phase, when its frames can still repay it.
     pub(super) fn reschedule_key_loan(&mut self, uniform: f64) {
@@ -364,7 +391,7 @@ impl LevelEngine {
         let remaining = (frames - f64::from(self.frames_since_key)).max(1.);
         let repayment = self.scheduled_key_debt / remaining;
         if repayment < uniform {
-            self.loan_boost = (uniform + repayment * (frames - 1.)) / (uniform - repayment);
+            self.loan_boost = phase_boost(uniform, repayment, frames);
         }
     }
 
@@ -413,6 +440,13 @@ impl KeyCaps {
     }
 }
 
+/// The boost of a key whose repayment phase of `frames` leaves each inter frame
+/// `repayment` under the `uniform` budget ([`LevelEngine::phase_inter_budget`]
+/// solved for it).
+fn phase_boost(uniform: f64, repayment: f64, frames: f64) -> f64 {
+    (uniform + repayment * (frames - 1.)) / (uniform - repayment)
+}
+
 /// Where the frame being planned stands against the key schedule.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct KeySchedule {
@@ -422,6 +456,14 @@ pub(super) struct KeySchedule {
     /// Frames from the frame being planned to the next scheduled periodic
     /// key (1: the next frame is the key); `None` without periodic keys.
     pub(super) frames_to_key: Option<u64>,
+    /// `LevelEngine::elapsed` at the last key.
+    pub(super) last_key_elapsed: f64,
+    /// Where the key-period ledger's periods count from, in `elapsed`: the
+    /// stream's start, or once the interval was changed the last key
+    /// ([`LevelEngine::change_key_interval`]).
+    pub(super) ledger_start: f64,
+    /// Whether the key interval was changed mid-stream.
+    pub(super) interval_changed: bool,
 }
 
 /// What the encoder told rate control of its key schedule.

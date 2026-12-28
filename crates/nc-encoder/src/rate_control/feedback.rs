@@ -132,6 +132,10 @@ impl LevelEngine {
             let carried = self.scheduled_key_debt;
             self.last_key_step = Some(self.steps[self.current as usize]);
             self.frames_since_key = 0;
+            self.key_schedule.last_key_elapsed = self.elapsed;
+            if self.key_schedule.interval_changed {
+                self.key_schedule.ledger_start = self.elapsed;
+            }
             self.still.observe_key(bits as f64);
             if self.key_still_applied > 0. {
                 // A boosted key costs more than its plan: its whole size is
@@ -314,7 +318,11 @@ impl LevelEngine {
     /// frame 4 both are level.) A flat stream refines at the configured
     /// frames, as before.
     pub(crate) fn first_key_refine_offered(&self) -> bool {
-        self.first_key_refine_qp > 0. && self.current_inherited && self.due_first_key_refine()
+        // The refinement spends a budget's surplus: a quality-led stream has none.
+        self.settings.config.quality_quantizer.is_none()
+            && self.first_key_refine_qp > 0.
+            && self.current_inherited
+            && self.due_first_key_refine()
     }
 
     /// Whether the first-key refinement is still to be offered: the

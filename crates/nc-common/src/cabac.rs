@@ -227,36 +227,6 @@ impl<'a> CabacReader<'a> {
         Ok(consumed.div_ceil(8))
     }
 
-    /// [`Self::slice_end`] for H.264 streams as x264 writes them: its flush
-    /// ends the slice's last byte with a further 1 bit (measured on the
-    /// reference suite's x264 streams: the bit the derivation in
-    /// [`Self::substream_end`] names is 1, followed by `0001` or `01` to the
-    /// end of its byte). JM reads no bit after the terminating bin and
-    /// accepts it, as does every other decoder; so the last bit read must
-    /// be 1 and at most one more 1 may follow it in its byte, then only
-    /// `cabac_zero_word`s.
-    ///
-    /// # Errors
-    /// `Truncated` when the bits read run past the data, `Malformed` when
-    /// the end bits do not follow them.
-    pub fn slice_end_in_byte(&self) -> Result<(), DecodeError> {
-        let consumed = self.read_within_data()?;
-        let stop = consumed - 1;
-        let tail_bits = 8 - stop % 8;
-        let tail = u32::from(self.data[stop / 8]) & ((1 << tail_bits) - 1);
-        let after = tail & !(1 << (tail_bits - 1));
-        if tail >> (tail_bits - 1) != 1 || after.count_ones() > 1 {
-            return Err(DecodeError::Malformed("CABAC stop bit"));
-        }
-        if self.data[consumed.div_ceil(8)..]
-            .iter()
-            .any(|&byte| byte != 0)
-        {
-            return Err(DecodeError::Malformed("data after the CABAC slice end"));
-        }
-        Ok(())
-    }
-
     /// The bits read so far, if none lies past the data. This alone keeps a
     /// stream cut short from decoding differently: the bins depend only on
     /// the bits read, so a decode that read nothing past the cut is the
@@ -624,17 +594,10 @@ mod tests {
             padded.push(1);
             let reader = decode_terminated(&padded, bins).unwrap();
             assert!(reader.slice_end().is_err(), "data after the end");
-            // x264's end: a further 1 at the end of the stop bit's byte.
-            let mut x264 = data.clone();
-            *x264.last_mut().unwrap() |= 1;
-            let reader = decode_terminated(&x264, bins).unwrap();
-            assert_eq!(reader.slice_end_in_byte(), Ok(()), "{bins} bins x264");
-            let reader = decode_terminated(&data, bins).unwrap();
-            assert_eq!(reader.slice_end_in_byte(), Ok(()), "{bins} bins");
             for end in 1..data.len() {
                 if let Some(reader) = decode_terminated(&data[..end], bins) {
                     assert!(reader.slice_end().is_err(), "{bins} bins cut to {end}");
-                    assert!(reader.slice_end_in_byte().is_err());
+                    assert!(reader.read_within_data().is_err());
                 }
             }
         }

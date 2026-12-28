@@ -19,8 +19,7 @@ use nc_encoder::{
     FrameParams, FrameRate, LeafSource, Measurements, ParamOverrides, PictureIds, RateConfig,
     RateControl, RateControlConfig, Retry, StreamSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const WIDTH: usize = 128;
@@ -80,7 +79,7 @@ struct Probe {
     asked: bool,
     ids: Option<PictureIds>,
     key: bool,
-    seen: Rc<RefCell<Vec<Picked>>>,
+    seen: Arc<Mutex<Vec<Picked>>>,
 }
 
 impl RateControl for Probe {
@@ -140,7 +139,7 @@ impl RateControl for Probe {
                 None => picked.unmeasured += 1,
             }
         }
-        self.seen.borrow_mut().push(picked);
+        self.seen.lock().unwrap().push(picked);
         None
     }
 
@@ -174,7 +173,7 @@ fn code<B: CodecBackend>(
         params: ParamOverrides::default(),
     })
     .unwrap();
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let probe = Probe {
         survival,
         ask_every,
@@ -182,7 +181,7 @@ fn code<B: CodecBackend>(
         asked: false,
         ids: None,
         key: false,
-        seen: Rc::clone(&seen),
+        seen: Arc::clone(&seen),
     };
     encoder
         .set_rate_controller(Box::new(probe), RateControlConfig::new(500_000))
@@ -191,7 +190,7 @@ fn code<B: CodecBackend>(
     for index in 0..FRAMES {
         stream.extend_from_slice(&encoder.encode(&frame(index)).data);
     }
-    let seen = std::mem::take(&mut *seen.borrow_mut());
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
     (seen, stream)
 }
 

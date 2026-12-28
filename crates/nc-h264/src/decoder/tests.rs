@@ -1,5 +1,7 @@
+use super::packet::PacketParser;
+use super::sei::is_exact_recovery_point;
 use super::*;
-use nc_common::PlaneIndex;
+use nc_common::{PacketFacts, PlaneIndex, Start};
 use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides};
 use slice::SliceType;
 fn config(width: usize, height: usize, qp: u32, params: ParamOverrides) -> EncoderConfig {
@@ -326,6 +328,38 @@ fn malformed_packets_return_errors() {
         &[0, 0, 0, 1, 0x65][..],
     ] {
         assert!(dec.decode(bytes).is_err());
+    }
+}
+
+/// Encoders in wide use write bytes of their own after a CABAC slice's end;
+/// they are not the picture's.
+#[test]
+fn bytes_after_the_end_of_a_slice_are_ignored() {
+    let mut encoder =
+        Encoder::<crate::H264Backend>::new(config(32, 32, 24, ParamOverrides::default())).unwrap();
+    let mut decoder = Decoder::new();
+    for (index, after) in [&[0x80][..], &[0x5a, 0xc3, 0x11], &[0xff; 40]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut packet = encoder.encode(&source(32, 32, index + 1)).data;
+        packet.extend_from_slice(after);
+        equal(&decoder.decode(&packet).unwrap(), encoder.reconstruction());
+    }
+}
+
+/// A slice with its last bytes missing is an error, however few they are.
+#[test]
+fn a_slice_cut_short_is_refused() {
+    /// The arithmetic decoder reads 9 bits ahead of what it decides
+    /// (§9.3.1.2), so a cut of this many bytes always takes some it needs.
+    const NEEDED: usize = 2;
+    let mut encoder =
+        Encoder::<crate::H264Backend>::new(config(32, 32, 24, ParamOverrides::default())).unwrap();
+    let packet = encoder.encode(&source(32, 32, 1)).data;
+    for missing in NEEDED..40 {
+        let cut = &packet[..packet.len() - missing];
+        assert!(Decoder::new().decode(cut).is_err(), "{missing} missing");
     }
 }
 
@@ -1208,4 +1242,97 @@ fn startup_lookahead_switch_turns_the_lookahead_off() {
     let mut off = ParamOverrides::default();
     off.set("rate.startup_lookahead", 0.);
     assert!(!wants(off, false));
+}
+
+/// x264 streams of 18 pictures with an open group every 6 (no IDR picture but
+/// the first), as progressive and as interlaced (MBAFF) frames.
+const OPEN_GROUPS: [&[u8]; 2] = [
+    include_bytes!("testdata/open_group_frames.264"),
+    include_bytes!("testdata/open_group_mbaff.264"),
+];
+
+/// A copy of the visible samples.
+fn visible(shown: &ShownPicture<'_>) -> Picture {
+    let mut picture = Picture::new(shown.width(), shown.height(), 0).unwrap();
+    shown.copy_to(&mut picture);
+    picture
+}
+
+/// Every picture `units` give, in output order.
+fn shown_pictures(decoder: &mut Decoder, units: &[&[u8]]) -> Vec<Picture> {
+    for unit in units {
+        decoder.push_nal(unit).unwrap();
+    }
+    decoder.flush();
+    std::iter::from_fn(|| decoder.next_output())
+        .map(|picture| {
+            let DecodedPicture::Eight(picture) = picture else {
+                panic!("an 8-bit stream");
+            };
+            visible(&picture.view())
+        })
+        .collect()
+}
+
+#[test]
+fn decoding_begins_at_an_open_group() {
+    for stream in OPEN_GROUPS {
+        let units: Vec<&[u8]> = annex_b_units(stream).unwrap();
+        let whole = shown_pictures(&mut Decoder::new(), &units);
+        assert_eq!(whole.len(), 18);
+        let of_type = |unit: &[u8], kind| unit[0] & NAL_TYPE_MASK == kind;
+        let parameters: Vec<&[u8]> = units
+            .iter()
+            .copied()
+            .filter(|unit| of_type(unit, NAL_SPS) || of_type(unit, NAL_PPS))
+            .take(2)
+            .collect();
+        let starts: Vec<usize> = (0..units.len())
+            .filter(|&at| {
+                of_type(units[at], NAL_SEI)
+                    && is_exact_recovery_point(&unescape_rbsp(&units[at][1..]).unwrap())
+            })
+            .collect();
+        assert_eq!(starts.len(), 2);
+        let mut reused = Decoder::new();
+        for (group, &at) in starts.iter().enumerate() {
+            let mut from_group = parameters.clone();
+            from_group.extend(&units[at..]);
+            reused.restart();
+            for decoder in [&mut Decoder::new(), &mut reused] {
+                let pictures = shown_pictures(decoder, &from_group);
+                assert!(!pictures.is_empty() && pictures.len() < whole.len());
+                for (got, want) in pictures.iter().rev().zip(whole.iter().rev()) {
+                    equal(got, want);
+                }
+                // The I picture is the first one shown: the ones before it are left out.
+                assert!(pictures.len() <= whole.len() - 6 * (group + 1) + 1);
+            }
+            // Without the recovery point nothing says the I picture is a start.
+            let picture = units[at..].iter().find(|unit| of_type(unit, NAL_SLICE));
+            let start = |units: &[&[u8]]| PacketParser::default().read(units).unwrap().start;
+            assert_eq!(start(&[units[at], picture.unwrap()]), Start::OpenGop);
+            assert_eq!(start(&[picture.unwrap()]), Start::No);
+            let mut decoder = Decoder::new();
+            for unit in &parameters {
+                decoder.push_nal(unit).unwrap();
+            }
+            assert_eq!(
+                decoder.push_nal(picture.unwrap()).unwrap_err(),
+                DecodeError::MissingKey
+            );
+        }
+    }
+}
+
+#[test]
+fn only_an_immediate_recovery_point_is_a_start() {
+    // recovery_frame_cnt 0 is the bit 1; 4 is 00101.
+    assert!(is_exact_recovery_point(&[6, 1, 0b1100_0100, 0x80]));
+    assert!(!is_exact_recovery_point(&[6, 1, 0b0010_1100, 0x80]));
+    // After another message, and messages cut short.
+    assert!(is_exact_recovery_point(&[5, 2, 0, 0, 6, 1, 0xc4, 0x80]));
+    assert!(!is_exact_recovery_point(&[5, 200, 0, 0, 6, 1, 0xc4, 0x80]));
+    assert!(!is_exact_recovery_point(&[0xff, 0xff]));
+    assert!(!is_exact_recovery_point(&[]));
 }

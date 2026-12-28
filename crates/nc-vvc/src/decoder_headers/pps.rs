@@ -36,6 +36,25 @@ pub(crate) struct PictureParameters {
     pub sh_extension: bool,
 }
 impl PictureParameters {
+    /// The visible width and height PPS `bytes` gives pictures of sequence `s`
+    /// (§7.4.3.5), from its first fields alone.
+    pub fn visible_size(bytes: &[u8], s: &Sequence) -> Result<(usize, usize)> {
+        let mut r = Reader::new(bytes);
+        r.bits(6 + 4)?; // pps_pic_parameter_set_id, pps_seq_parameter_set_id
+        r.flag()?; // pps_mixed_nalu_types_in_pic_flag
+        let Geometry {
+            dimensions: [width, height],
+            crop: [left, right, top, bottom],
+            ..
+        } = geometry(&mut r, s)?;
+        let [unit_x, unit_y] = s.crop_units();
+        // `geometry` bounds the window.
+        Ok((
+            (width - unit_x * (left + right)) as usize,
+            (height - unit_y * (top + bottom)) as usize,
+        ))
+    }
+
     pub fn parse(bytes: &[u8], s: &Sequence) -> Result<Self> {
         let mut r = Reader::new(bytes);
         let id = r.bits(6)? as u8;

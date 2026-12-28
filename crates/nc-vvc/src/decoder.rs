@@ -8,12 +8,15 @@
 //! decoding process at the sequence's sample type (`general::Instance`) and
 //! chroma format (`Sequence::format`, docs/handoff/chroma-formats.md);
 //! unsupported reconstruction fails explicitly.
+use crate::decoder_blocks::{FRAME_BYTES, WORKING_BYTES};
+use crate::decoder_headers::MAX_PICTURE_SAMPLES;
 use crate::{chroma_qp::ChromaQpTable, headers, motion::MotionGrid};
 use fallback::OwnRecord;
 use general::{Instance, with_general};
 use layers::{LayerFilter, VPS_NUT};
 use nc_common::{
-    DecodedPicture, Picture, PictureRecycler, ShownPicture,
+    Allowance, DecodeLimits, DecodedPicture, FrameNeeds, PacketTag, Picture, PictureRecycler,
+    ShownPicture,
     decode::{DecodeError, Result, annex_b_units, unescape_rbsp},
 };
 use nc_dsp::Dsp;
@@ -26,6 +29,7 @@ mod general;
 mod layers;
 mod own_headers;
 mod own_slice;
+pub(crate) mod packet;
 
 // Four luma samples cover the 8-tap interpolation footprint (two for chroma).
 // Shared Plane border extension lets inter prediction borrow edge windows rather
@@ -48,6 +52,10 @@ const SPS_BITS_BEFORE_CTU_SIZE: usize = 13;
 /// Table 5): the next IRAP picture starts a new coded video sequence.
 const EOS_NUT: u8 = 21;
 const EOB_NUT: u8 = 22;
+/// The first `nal_unit_type` that is no slice.
+const FIRST_NON_VCL_NUT: u8 = 12;
+/// `nal_unit_type` of picture header NAL units.
+const PH_NUT: u8 = 19;
 
 /// What [`Decoder::push_unit`] made of one NAL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +105,8 @@ pub struct Decoder {
     /// last [`Self::decode_shown`] access unit output (§C.5.2), shared with
     /// the DPB.
     general_shown: Option<DecodedPicture>,
+    /// The caller's limits, and what the pictures and block state take of them.
+    allowance: Allowance,
     /// Replaced references, reused as later reconstructions and output copies.
     pictures: PictureRecycler,
     /// The POC LSBs of `reference`.
@@ -130,6 +140,8 @@ pub struct Decoder {
     /// The fast path's units since its last IDR picture, decoded again by
     /// the general path when the fast path meets a tool it lacks.
     own_record: OwnRecord,
+    /// The tag of the pictures that complete from here on.
+    tag: PacketTag,
     /// General outputs to drop: pictures the fast path showed already.
     skip_outputs: usize,
     /// Coding-tool analysis, collected only when enabled.
@@ -141,6 +153,58 @@ impl Decoder {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keep to `limits` from the next picture on
+    /// ([`DecodeError::LimitExceeded`]).
+    pub fn set_limits(&mut self, limits: DecodeLimits) {
+        self.allowance.set_limits(limits);
+    }
+
+    /// Forget every picture and decode on from an IRAP picture, anywhere in the
+    /// stream, as a new decoder would: the parameter sets stay.
+    pub fn restart(&mut self) {
+        self.motion = None;
+        self.release_references();
+        self.shown = false;
+        self.general_shown = None;
+        self.keep_pending_parameters();
+        self.picture_header = None;
+        let deep = self.is_high_depth();
+        self.instance = match self.general_sequence.as_deref() {
+            Some(sequence) => Instance::for_depth(sequence.depth),
+            None => Instance::default(),
+        };
+        debug_assert_eq!(deep, self.is_high_depth(), "the sequence's sample type");
+        self.pending_field = None;
+        self.earlier.clear();
+        self.own_record.restart();
+        self.skip_outputs = 0;
+    }
+
+    /// Of the units waiting for a slice, keep the parameter sets.
+    fn keep_pending_parameters(&mut self) {
+        let pending = std::mem::take(&mut self.pending);
+        for unit in annex_b_units(&pending).unwrap_or_default() {
+            if unit[1] >> 3 != PH_NUT {
+                self.pending.extend_from_slice(&[0, 0, 0, 1]);
+                self.pending.extend_from_slice(unit);
+            }
+        }
+    }
+
+    /// The time of the packets that follow, any number the caller likes: each
+    /// general picture they complete carries it to the output
+    /// ([`PacketTag::time`]).
+    pub fn set_time(&mut self, time: i64) {
+        self.tag.time = time;
+    }
+
+    /// Whether the caller wants the pictures of the packets that follow (it
+    /// does until told otherwise). One it does not want is marked so in the
+    /// output ([`PacketTag::wanted`]), or skipped when no other depends on it.
+    pub fn set_wanted(&mut self, wanted: bool) {
+        self.tag.wanted = wanted;
     }
 
     /// Start collecting coding-tool analysis into `stats` (block records,
@@ -190,6 +254,35 @@ impl Decoder {
     /// As [`Self::push_nal`].
     pub fn push_nal_shown(&mut self, nal: &[u8]) -> Result<bool> {
         Ok(self.push_unit(nal)? == Pushed::Shown)
+    }
+
+    /// Decode one access unit given as its NAL units. Returns whether it holds
+    /// a coded picture, `false` for parameter sets alone, which wait for the
+    /// next one. Our own streams' picture is [`Self::shown`] until the next
+    /// call; those of other streams then due are [`Self::next_output`]'s.
+    /// # Errors
+    /// As [`Self::push_nal`], and a picture whose slices are not all there or a
+    /// second one shown in decoding order.
+    pub fn decode_access_unit(&mut self, units: &[&[u8]]) -> Result<bool> {
+        self.shown = false;
+        self.general_shown = None;
+        if !self.tag.wanted && packet::leaves_nothing(units, &self.layers) {
+            with_general!(&mut self.instance, general => general.note_skipped());
+            return Ok(true);
+        }
+        let mut shown = false;
+        for unit in units {
+            let pushed = self.push_unit(unit)?;
+            if shown && pushed != Pushed::Nothing {
+                return Err(DecodeError::Unsupported("several pictures in one packet"));
+            }
+            shown |= pushed == Pushed::Shown;
+        }
+        if self.assembling() {
+            with_general!(&mut self.instance, general => general.abandon());
+            return Err(DecodeError::Malformed("packet ends inside a picture"));
+        }
+        Ok(units.iter().any(|unit| unit[1] >> 3 < FIRST_NON_VCL_NUT))
     }
 
     fn push_unit(&mut self, nal: &[u8]) -> Result<Pushed> {
@@ -251,7 +344,7 @@ impl Decoder {
         if !self.general {
             return Ok(Pushed::Shown);
         }
-        with_general!(&mut self.instance, general => general.queue_output())?;
+        with_general!(&mut self.instance, general => general.queue_output(self.tag))?;
         Ok(Pushed::Queued)
     }
 
@@ -284,9 +377,16 @@ impl Decoder {
     /// # Errors
     /// Rejects parameter sets left without a following picture.
     pub fn flush(&mut self) -> Result<()> {
-        if self.pending.is_empty() {
-            with_general!(&mut self.instance, general => general.flush_output());
-            Ok(())
+        // Suffix APSs follow the picture they come with (§7.4.2.4.4).
+        let is_complete = annex_b_units(&self.pending)
+            .unwrap_or_default()
+            .iter()
+            .all(|unit| {
+                unit.get(1)
+                    .is_some_and(|byte| byte >> 3 == packet::SUFFIX_APS_NUT)
+            });
+        if is_complete {
+            with_general!(&mut self.instance, general => general.flush_output())
         } else {
             Err(DecodeError::Malformed("VVC headers without a picture"))
         }
@@ -358,7 +458,7 @@ impl Decoder {
         }
         if self.general {
             if completed {
-                with_general!(&mut self.instance, general => general.queue_output())?;
+                with_general!(&mut self.instance, general => general.queue_output(self.tag))?;
             }
             self.next_shown();
         }
@@ -517,6 +617,13 @@ impl Decoder {
         let geometry = self
             .geometry
             .ok_or(DecodeError::Malformed("slice before SPS"))?;
+        self.allowance.admit(&FrameNeeds {
+            size: (geometry.coded_width, geometry.coded_height),
+            default_samples: MAX_PICTURE_SAMPLES,
+            kept_frames: usize::from(self.reference.is_some()) + self.retained.len(),
+            working_bytes: WORKING_BYTES,
+            frame_bytes: FRAME_BYTES,
+        })?;
         if predicted && !self.reference_border_ready {
             if let Some(reference) = &mut self.reference {
                 reference.extend_borders();
@@ -607,9 +714,9 @@ impl Decoder {
         let parameters = crate::decoder_headers::PictureParameters::parse(rbsp, sequence)?;
         if self.general_sequence.as_deref() != Some(sequence) {
             let depth = sequence.depth;
-            self.colour = sequence.colour;
+            self.colour = sequence.signal.colour.unwrap_or_default();
             self.general_sequence = Some(Box::new(sequence.clone()));
-            self.start_sequence(depth);
+            self.start_sequence(depth)?;
         }
         self.general_picture = Some(Box::new(parameters));
         Ok(())
@@ -619,14 +726,15 @@ impl Decoder {
     /// SPS): the pictures the last one still holds for output go out first,
     /// then its references are dropped and decoding continues in a fresh
     /// process of the sequence's sample type.
-    fn start_sequence(&mut self, depth: nc_common::BitDepth) {
-        with_general!(&mut self.instance, general => general.flush_output());
+    fn start_sequence(&mut self, depth: nc_common::BitDepth) -> Result<()> {
+        with_general!(&mut self.instance, general => general.flush_output())?;
         while let Some(picture) = self.instance.next_output() {
             self.earlier.push_back(picture);
         }
         self.instance = Instance::for_depth(depth);
         self.reference = None;
         self.latest_poc = None;
+        Ok(())
     }
 
     /// The PPS id of the picture a slice NAL starts: its embedded picture
@@ -676,6 +784,7 @@ impl Decoder {
             adaptation: &self.adaptation,
             field,
             dsp: &self.dsp,
+            allowance: &mut self.allowance,
             #[cfg(feature = "analysis")]
             stats: self.stats.as_mut(),
         };
@@ -737,7 +846,7 @@ impl Decoder {
         for picture in &replayed {
             let units: Vec<&[u8]> = picture.iter().map(Vec::as_slice).collect();
             if self.decode_units_once(&units)? {
-                with_general!(&mut self.instance, general => general.queue_output())?;
+                with_general!(&mut self.instance, general => general.queue_output(self.tag))?;
             }
         }
         self.decode_units_once(units)

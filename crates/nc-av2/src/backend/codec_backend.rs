@@ -26,7 +26,7 @@ use nc_encoder::{
     FilterEffort, FramePlan, FrameReferences, FrameType, Mv, PredictionMode, QuantParams,
     ReferenceChoice,
 };
-use std::rc::Rc;
+use std::sync::Arc;
 
 impl CodecBackend for Av2Backend {
     const OUTPUT_DELAY: nc_encoder::Support = nc_encoder::Support::Provided;
@@ -761,6 +761,9 @@ impl CodecBackend for Av2Backend {
         )) / 8.0
     }
 
+    /// The fixed-QP key offset is the same at every interval.
+    fn set_key_interval(&mut self, _frames: u32) {}
+
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.rate_control = enabled;
     }
@@ -1041,7 +1044,7 @@ impl CodecBackend for Av2Backend {
         let passes_context = self.cross_frame_cdf() && !self.key;
         self.frame_context = models.filter(|_| passes_context).map(|mut models| {
             models.restart_adaptation();
-            Rc::from(models)
+            Arc::from(models)
         });
         let adaptive_cdf = self.params.cdf_adaptation >= 0.5;
         let qm_levels = frame_qm_levels(self.qindex, &self.params);

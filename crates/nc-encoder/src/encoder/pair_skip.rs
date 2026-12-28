@@ -13,10 +13,14 @@
 //! Only blocks the scene analysis finds static are asked, as in the static
 //! background's own test: at a coarse quantizer the bounds also pass a
 //! moving block whose searched prediction would be far better (asked of every
-//! block, moving clips lost 14 to 26 % J). Measured effect: docs/handoff/reordered-pairs.md
+//! block, moving clips lost 14 to 26 % J). And only where the picture before
+//! does not predict the block better alone: a picture that repeats it, with the
+//! picture after changed, is within the bounds of the average at a coarse
+//! quantizer, yet the decision finds it in list 0 without an error. Measured effect: docs/handoff/reordered-pairs.md
 //! "H.264".
 
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
+use nc_dsp::Dsp;
 
 use super::static_skip::SceneStatic;
 use super::{Encoder, FrameInputs};
@@ -24,7 +28,7 @@ use crate::backend::CodecBackend;
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock, Survival};
 use crate::decision::{codes_alone, leaf_extent};
 use crate::partition::Block;
-use crate::static_test;
+use crate::static_test::{self, Displacement};
 
 /// Whether `node`, of a picture between two references, is asked for the skip:
 /// the codec has one, the leaf codes its own residual, and the scene analysis
@@ -36,6 +40,20 @@ pub(super) fn asks<B: CodecBackend>(
     node: &Block,
 ) -> bool {
     B::PAIR_SKIP.provided() && codes_alone::<B>(node) && scene.of::<B>(frame, node)
+}
+
+/// Whether the luma of `node` is at least as close to `averaged` as to the same
+/// place in the picture `before`.
+fn averaging_helps(
+    dsp: &Dsp,
+    node: &Block,
+    source: &Source<'_>,
+    before: &Picture,
+    averaged: &PlaneView<'_>,
+) -> bool {
+    let alone = static_test::luma_sad(dsp, node, source, before, Displacement::ZERO);
+    let both = static_test::luma_sad_of(dsp, node, source, averaged);
+    alone.zip(both).is_some_and(|(alone, both)| both <= alone)
 }
 
 impl<B: CodecBackend> Encoder<B> {
@@ -61,6 +79,8 @@ impl<B: CodecBackend> Encoder<B> {
         let dsp = &self.dsp;
         let mut accepts = |plane: PlaneIndex, predicted: &PlaneView<'_>| {
             static_test::plane_within(dsp, node, source, (plane, predicted), limits) == Some(true)
+                && (plane != PlaneIndex::Y
+                    || averaging_helps(dsp, node, source, references[0], predicted))
         };
         let coded = self
             .backend

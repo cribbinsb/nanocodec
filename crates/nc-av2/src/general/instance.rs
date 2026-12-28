@@ -16,7 +16,7 @@
 use nc_common::decode::{DecodeError, Result};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
-use nc_common::{BitDepths, Picture, ShownFrame, ShownPicture};
+use nc_common::{BitDepths, ColourInfo, DecodeLimits, Picture, ShownFrame, ShownPicture};
 
 use super::decoder::{BlockSink, Core, other_obu};
 use super::sequence;
@@ -101,6 +101,48 @@ impl Decoder {
         Ok(())
     }
 
+    /// Forget every frame and decode on from a key frame, anywhere in the
+    /// stream, as a new decoder would: the sequence header stays.
+    pub fn restart(&mut self) {
+        self.draining = None;
+        self.showing_draining = false;
+        with_core!(&mut self.instance, core => core.restart());
+    }
+
+    /// Keep to `limits` from the next frame on
+    /// ([`DecodeError::LimitExceeded`]).
+    pub fn set_limits(&mut self, limits: DecodeLimits) {
+        with_core!(&mut self.instance, core => core.set_limits(limits));
+    }
+
+    /// The time of the temporal units that follow, any number the caller
+    /// likes: each picture they code or show again carries it
+    /// ([`Self::shown_time`]).
+    pub fn set_time(&mut self, time: i64) {
+        with_core!(&mut self.instance, core => core.packet.time = time);
+    }
+
+    /// Whether the caller wants the pictures of the temporal units that follow
+    /// (it does until told otherwise). One it does not want is not shown, and
+    /// not decoded when no other depends on it.
+    pub fn set_wanted(&mut self, wanted: bool) {
+        with_core!(&mut self.instance, core => core.packet.wanted = wanted);
+    }
+
+    /// The time ([`Self::set_time`]) of the picture shown.
+    #[must_use]
+    pub fn shown_time(&self) -> i64 {
+        with_core!(self.showing(), core => core.shown_tag())
+            .packet
+            .time
+    }
+
+    /// The colour signalled for the picture shown.
+    #[must_use]
+    pub fn colour(&self) -> ColourInfo {
+        with_core!(self.showing(), core => core.shown_tag()).colour
+    }
+
     /// Start collecting coding-tool analysis into `stats` (block records,
     /// and per-frame tallies unless `records_only`) from the next frame on.
     /// Decoding is unchanged.
@@ -148,8 +190,10 @@ impl Decoder {
     }
 
     /// End of stream: queue the hidden frames still due for output.
-    pub fn flush(&mut self) {
-        with_core!(&mut self.instance, core => core.flush());
+    /// # Errors
+    /// [`DecodeError::LimitExceeded`] without room for their film grain.
+    pub fn flush(&mut self) -> Result<()> {
+        with_core!(&mut self.instance, core => core.flush())
     }
 
     /// The instance whose picture is shown.

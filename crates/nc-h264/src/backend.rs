@@ -867,7 +867,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (draw 2026-11-22, base 57f355565) L3 / final-check J: fast -1.52 /
     // -0.45 %, faster -0.81 / +0.29 % [-0.01, +0.61] (ambiguous), medium
     // -0.11 / -0.83 %, slow -1.13 / -0.62 %, slower -1.11 / -0.91 %.
-    // Veryfast was not screened and pins 0.
+    // Every rung since 2026-12-26: without it a picture between two references
+    // cannot tell them apart by brightness.
     ("decision.rank_dc_weight", 1.0),
     ("decision.skip_no_refine_lambdas", 0.209_950_97),
     ("decision.subpel_move_bias", 1.201_243_3),

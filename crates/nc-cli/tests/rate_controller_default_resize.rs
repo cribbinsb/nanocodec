@@ -22,8 +22,7 @@ use nc_encoder::{
     Codec, CodecBackend, Decision, Encoder, EncoderConfig, Feedback, FrameParams, FrameRate,
     ParamOverrides, RateConfig, RateControl, RateControlConfig, Retry, StreamSignal, TimingSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The size coded first, and the one switched to.
@@ -167,7 +166,7 @@ fn a_resized_single_layer_vp9_stream_carries_on() {
 /// A controller the application installs: the reference one, noting the
 /// spatial layer and grid width of every picture it decides.
 struct Noting {
-    pictures: Rc<RefCell<Vec<(u8, usize)>>>,
+    pictures: Arc<Mutex<Vec<(u8, usize)>>>,
     inner: Constant,
 }
 
@@ -182,7 +181,7 @@ impl RateControl for Noting {
 
     fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
         let width = frame.blocks.map_or(0, |cells| cells.grid.width);
-        self.pictures.borrow_mut().push((frame.spatial, width));
+        self.pictures.lock().unwrap().push((frame.spatial, width));
         self.inner.compute(frame)
     }
 
@@ -194,9 +193,9 @@ impl RateControl for Noting {
 #[test]
 fn an_installed_controller_carries_on_through_a_resize() {
     let mut encoder = encoder::<nc_vp9::Vp9Backend>(Codec::Vp9, 2, DEFAULT, SIZES[0]);
-    let pictures = Rc::new(RefCell::new(Vec::new()));
+    let pictures = Arc::new(Mutex::new(Vec::new()));
     let control = Noting {
-        pictures: Rc::clone(&pictures),
+        pictures: Arc::clone(&pictures),
         inner: Constant,
     };
     encoder
@@ -213,5 +212,5 @@ fn an_installed_controller_carries_on_through_a_resize() {
         .iter()
         .flat_map(|&(width, _)| [(0, width / 2), (1, width)])
         .collect();
-    assert_eq!(*pictures.borrow(), widths);
+    assert_eq!(*pictures.lock().unwrap(), widths);
 }

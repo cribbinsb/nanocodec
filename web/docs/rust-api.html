@@ -48,7 +48,7 @@ cargo add nanocodec --no-default-features --features h264   # H.264 only</code><
       (<code>encode_raw_at</code> with a capture time); <code>encode(&amp;Picture)</code> takes an owned picture.
       Each returns an <code>EncodedFrame</code>: the access unit or temporal unit, empty when the frame was
       dropped or held, and its metadata (index, frame type, temporal layer, quantiser, references).</li>
-    <li>Live control: <code>request_keyframe</code>, <code>set_intra_refresh</code>,
+    <li>Live control: <code>request_keyframe</code>, <code>set_key_interval</code>, <code>set_intra_refresh</code>,
       <code>set_resolution</code>, <code>set_frame_rate</code>, and the receiver's <code>acknowledge</code> and
       <code>report_loss</code>.</li>
   </ul>

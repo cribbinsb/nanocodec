@@ -453,7 +453,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
             self.sequence.inter.motion_modes.six_parameter_warp_delta && inter.warp_reference == 1;
         let count = if six { 4 } else { 2 };
         let step = WARP_DELTA_STEP >> u8::from(coarse);
-        for n in 0..count {
+        for (n, parameter) in inter.warp_delta.iter_mut().enumerate().take(count) {
             // The diagonal parameters (0, 3) and the others have models of
             // their own.
             let kind = usize::from(n == 1 || n == 2);
@@ -468,7 +468,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
                 }
                 value *= step;
             }
-            inter.warp_delta[n] = value;
+            *parameter = value;
         }
         if count == 2 {
             inter.warp_delta[2] = WARP_DELTA_ABSENT;

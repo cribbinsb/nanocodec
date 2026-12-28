@@ -32,6 +32,7 @@
 // is the one allowed `unsafe` call (CLAUDE.md "`unsafe` is confined").
 #![deny(unsafe_code)]
 
+mod anchor_log;
 mod coding_order;
 mod colour;
 mod decode;
@@ -49,6 +50,7 @@ mod layer_log;
 mod md5;
 mod mid_stream;
 mod mux;
+mod options;
 #[cfg(test)]
 mod outcome_tests;
 mod params;
@@ -121,6 +123,7 @@ const ENCODE_OUTPUT_FLAGS: &[&str] = &[
     "--spatial-stats",
     "--filter-stats",
     "--sse-log",
+    "--anchor-log",
     "--rate-log",
     "--analysis-log",
     "--partition-record",
@@ -158,6 +161,8 @@ struct EncodeArgs {
     label_tables: Option<Vec<String>>,
     /// `--sse-log` and its `--sse-reference`: the shown pictures' errors.
     sse_log: Option<(PathBuf, PathBuf)>,
+    /// `--anchor-log`: CSV of the key frames and anchors.
+    anchor_log: Option<PathBuf>,
     width: usize,
     height: usize,
     frame_rate: FrameRate,
@@ -180,6 +185,9 @@ struct EncodeArgs {
     /// Mid-stream intra refresh changes (`--intra-refresh-change
     /// FRAME:FRAMES`, 0 turning it off), in frame order.
     refresh_changes: Vec<(u32, u32)>,
+    /// Mid-stream changes of the key interval (`--key-interval-change
+    /// FRAME:N`), in frame order.
+    key_interval_changes: Vec<(u32, u32)>,
     /// Input frames coded as key frames on request (`--keyframe FRAME`), in
     /// order: as a live caller's "request a key frame" before that frame.
     keyframes: Vec<u32>,
@@ -237,84 +245,46 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    if args.first().map(String::as_str) == Some("params") {
-        let codec = args
-            .iter()
-            .position(|a| a == "--codec")
-            .and_then(|i| args.get(i + 1));
-        return match params::listing(codec.map(String::as_str)) {
-            Ok(text) => {
-                print!("{text}");
-                ExitCode::SUCCESS
-            }
-            Err(message) => {
-                eprintln!("nanocodec: {message}");
-                ExitCode::FAILURE
-            }
-        };
+    let Some((command, options)) = args.split_first() else {
+        return usage();
+    };
+    if !help::COMMANDS.iter().any(|c| c.name == command) {
+        return usage();
     }
-    if args.first().map(String::as_str) == Some("decode") {
-        return match decode::run(&args[1..]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("nanocodec: {message}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    #[cfg(feature = "analysis")]
-    if args.first().map(String::as_str) == Some("stat") {
-        return match stat::run(&args[1..]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("nanocodec: {message}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    if let Some(command @ ("packetize" | "depacketize")) = args.first().map(String::as_str) {
-        let result = if command == "packetize" {
-            rtp::run_packetize(&args[1..])
-        } else {
-            rtp::run_depacketize(&args[1..])
-        };
-        return match result {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("nanocodec: {message}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    if args.first().map(String::as_str) == Some("extract") {
-        return match extract::run(&args[1..]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("nanocodec: {message}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    if args.first().map(String::as_str) == Some("session") {
-        return match parse_encode(&args[1..]).and_then(|a| session::run(&a, &args[1..])) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("nanocodec: {message}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    if args.first().map(String::as_str) != Some("encode") {
-        eprint!("{}", help::text());
-        return ExitCode::from(2);
-    }
-    match parse_encode(&args[1..]).and_then(|a| encode(&a)) {
-        Ok(()) => ExitCode::SUCCESS,
+    match options::check(command, options).and_then(|()| run_command(command, options)) {
+        Ok(Some(())) => ExitCode::SUCCESS,
+        Ok(None) => usage(),
         Err(message) => {
             eprintln!("nanocodec: {message}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// The help on stderr, for a command line that names no command of this build.
+fn usage() -> ExitCode {
+    eprint!("{}", help::text());
+    ExitCode::from(2)
+}
+
+/// Run `command` with its checked `options`; `None` if this build has no such command.
+fn run_command(command: &str, options: &[String]) -> Result<Option<()>, String> {
+    match command {
+        "encode" => encode(&parse_encode(options)?)?,
+        "decode" => decode::run(options)?,
+        "extract" => extract::run(options)?,
+        "packetize" => rtp::run_packetize(options)?,
+        "depacketize" => rtp::run_depacketize(options)?,
+        "session" => session::run(&parse_encode(options)?, options)?,
+        "params" => {
+            let codec = params::flag_value(options, "--codec");
+            print!("{}", params::listing(codec.as_deref())?);
+        }
+        #[cfg(feature = "analysis")]
+        "stat" => stat::run(options)?,
+        _ => return Ok(None),
+    }
+    Ok(Some(()))
 }
 
 fn parse_codec(name: &str) -> Result<Codec, String> {
@@ -420,13 +390,16 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             (None, None) => None,
             _ => return Err("--sse-log and --sse-reference go together".into()),
         },
+        anchor_log: get("--anchor-log").map(PathBuf::from),
         width: number(required(get("--width"), "--width")?, "--width")? as usize,
         height: number(required(get("--height"), "--height")?, "--height")? as usize,
         frame_rate,
         quantizer: match get("--qp") {
             Some(value) => number(value, "--qp")? as u32,
             None if rate_control.is_some() => {
-                if matches!(codec, Codec::Av1 | Codec::Vp9 | Codec::Av2) {
+                if let Some(quality) = rate_control.and_then(|r| r.quality_quantizer) {
+                    quality
+                } else if matches!(codec, Codec::Av1 | Codec::Vp9 | Codec::Av2) {
                     180
                 } else {
                     32
@@ -452,11 +425,16 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             colour: colour::parse(get)?,
             timing: parse_timing(get("--timing").as_deref(), timestamps.is_some(), codec)?,
         },
-        params: encode_params(args, codec, rate_control.is_none())?,
+        params: encode_params(
+            args,
+            codec,
+            rate_control.is_none_or(|rate| rate.quality_quantizer.is_some()),
+        )?,
         rate_control,
         rate_changes,
         resizes: mid_stream::parse_resizes(args)?,
         refresh_changes: mid_stream::parse_refresh_changes(args)?,
+        key_interval_changes: mid_stream::parse_key_interval_changes(args)?,
         keyframes: mid_stream::parse_keyframes(args)?,
         rate_log: get("--rate-log").map(PathBuf::from),
         qp_replay,
@@ -544,7 +522,7 @@ fn requested_temporal_layers(args: &[String]) -> Result<Option<u8>, String> {
 /// The heuristic parameters (`--preset`, `--still-camera`, `--params`,
 /// `--scalability`, `--param`) with the options that stand for parameters
 /// applied over them (`nc_encoder::SessionSwitches`; `fixed_qp`: no
-/// `--bitrate`, so the codec's fixed-QP profile applies).
+/// `--bitrate`, so the codec's fixed-QP profile applies; `--quality` too).
 fn encode_params(args: &[String], codec: Codec, fixed_qp: bool) -> Result<ParamOverrides, String> {
     let number = |v: String, flag: &str| {
         v.parse::<u64>()
@@ -721,21 +699,23 @@ fn encoder_config(args: &EncodeArgs) -> EncoderConfig {
 fn encode(args: &EncodeArgs) -> Result<(), String> {
     let config = encoder_config(args);
     let path = args.output.as_ref().ok_or("missing --output")?;
-    if let Some(container) = mux::Container::for_path(path, args.codec)? {
+    if let Some(container) = mux::container_for(path, args.codec)? {
         let time_base = if args.timestamps.is_some() {
             mux::TimeBase::MICROSECONDS
         } else {
             mux::TimeBase::frames(args.frame_rate)
         };
-        let track = mux::Track {
-            codec: args.codec,
-            width: u32::try_from(args.width).map_err(|_| "width too large")?,
-            height: u32::try_from(args.height).map_err(|_| "height too large")?,
-            frame_rate: args.frame_rate,
+        let track = nc_mux::VideoTrack {
             colour: args.signal.colour,
-            time_base,
+            ..nc_mux::VideoTrack::new(
+                args.codec,
+                u32::try_from(args.width).map_err(|_| "width too large")?,
+                u32::try_from(args.height).map_err(|_| "height too large")?,
+                args.frame_rate,
+                time_base.units_per_second,
+            )
         };
-        let sink = mux::Writer::create(path, container, track)?;
+        let sink = mux::Writer::create(path, container, track, time_base)?;
         return match args.codec {
             Codec::H264 => run::<H264Backend, _>(args, config, sink),
             Codec::Hevc => run::<HevcBackend, _>(args, config, sink),
@@ -1129,6 +1109,7 @@ fn run<B: CodecBackend, S: FrameSink>(
     let mut layer_log = (args.layer_md5.as_deref())
         .map(|path| layer_log::LayerLog::create(path, &encoder))
         .transpose()?;
+    let mut anchor_log = anchor_log::AnchorLog::create(args.anchor_log.as_deref())?;
     let mut rtp_out = args.rtp.as_ref().map(rtp::RtpOutput::create).transpose()?;
     let mut telemetry = SpatialTelemetry::default();
     input.look_ahead_second(&mut encoder)?;
@@ -1160,7 +1141,7 @@ fn run<B: CodecBackend, S: FrameSink>(
             if let Some(log) = &mut layer_log {
                 log.sent(&unit)?;
             }
-            write_unit(&mut sink, args, &unit)?;
+            write_unit((&mut sink, &mut anchor_log), args, &unit)?;
             rtp::write(rtp_out.as_mut(), &unit, &encoder)?;
         }
         if coded {
@@ -1221,9 +1202,9 @@ fn run<B: CodecBackend, S: FrameSink>(
     )
 }
 
-/// Write `unit` to `sink` at the time of the picture it shows.
+/// Write `unit` to `sink` at the time of the picture it shows, and to the anchors' `log`.
 fn write_unit<S: FrameSink>(
-    sink: &mut S,
+    (sink, log): (&mut S, &mut anchor_log::AnchorLog),
     args: &EncodeArgs,
     unit: &SentUnit,
 ) -> Result<(), String> {
@@ -1231,6 +1212,7 @@ fn write_unit<S: FrameSink>(
     let key = shows.frame_type == FrameType::Key;
     let timestamp = args.timestamps.is_some().then_some(shows.timestamp_us);
     let pts = presentation_time(args, timestamp, shows.input);
+    log.write(shows)?;
     sink.write_frame(&unit.data, pts, key)
 }
 

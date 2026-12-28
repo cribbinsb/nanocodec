@@ -218,6 +218,24 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                  reference encoders' worst points do.",
             ),
             opt(
+                "--quality",
+                "Q",
+                "In place of --bitrate, for recordings: hold the quality of quantiser Q (as \
+                 --qp counts it), whatever the content costs, up to --max-bitrate. --min-qp \
+                 and --max-qp bound single pictures.",
+            ),
+            opt(
+                "--max-bitrate",
+                "KBPS",
+                "With --quality: the ceiling, over any --max-bitrate-seconds; only content \
+                 that costs more at --max-qp goes over it.",
+            ),
+            opt(
+                "--max-bitrate-seconds",
+                "S",
+                "With --quality: the window the ceiling holds over (1-60, default 10).",
+            ),
+            opt(
                 "--rate-change",
                 "FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]",
                 "Change the target (and peak, buffer) before frame FRAME, as a transport's \
@@ -232,6 +250,13 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "--intra-period",
                 "N",
                 "A key frame every N frames (default: every 10 seconds of video).",
+            ),
+            opt(
+                "--key-interval-change",
+                "FRAME:N",
+                "A key frame every N frames from input frame FRAME on, counted from the last key \
+                 (frame FRAME is one if N have already passed); repeatable. Not with \
+                 --intra-refresh.",
             ),
             opt(
                 "--keyframe",
@@ -345,6 +370,11 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "--sse-reference",
                 "PATH",
                 "The reference frames for --sse-log.",
+            ),
+            opt(
+                "--anchor-log",
+                "FILE",
+                "CSV of the key frames and anchors (ltr.anchor_interval): where a reader may begin.",
             ),
             opt(
                 "--layer-md5",

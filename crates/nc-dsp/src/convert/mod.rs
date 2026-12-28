@@ -6,12 +6,14 @@
 //!   byte pairs into separate Cb and Cr planes. Planar layouts (I420, YV12)
 //!   need only row copies, which `copy_from_slice` already does at memory
 //!   speed, so they have no kernel here.
-//! - **I420 to RGBA:** a [`DisplayMatrix`] (BT.601 or BT.709, limited or
-//!   full range) in 8.8 fixed point (the browser demo's display conversion,
+//! - **I420 to RGBA:** a [`DisplayMatrix`] (BT.601, BT.709 or BT.2020, limited
+//!   or full range) in 8.8 fixed point (the browser demo's display conversion,
 //!   `nc-web`), a row pair sharing one chroma row per call, alpha opaque.
 //!   Every result is clamped to 0..=255, so SIMD versions may narrow with
 //!   saturation; they compute in 16-bit lanes with the exact rewrite in
 //!   [`RgbSplit`].
+//! - **RGBA to RGB:** the alpha bytes left out, for callers that take three
+//!   bytes a pixel (`nc_decoder::RegionScaler`).
 //! - **RGBA to I420:** the inverse (the browser demo's encoder input):
 //!   limited-range BT.601 luma per pixel, chroma from the rounded mean of
 //!   each whole 2x2 group (a trailing odd row or column gets no chroma).
@@ -40,7 +42,11 @@
 //! 3. `rgba_to_i420`: `rgba` holds `h` rows of `4 * w` bytes (packed),
 //!    `luma` covers `h` rows of `w` samples at `luma_stride`, and `cb`, `cr`
 //!    cover `h / 2` rows of `w / 2` samples at `chroma_stride`, `w, h >= 1`;
-//! 4. the CPU supports the kernel's ISA.
+//! 4. `rgba_to_rgb`: `rgba` holds `4 * n` bytes and `rgb` `3 * n`;
+//! 5. the CPU supports the kernel's ISA.
+
+use nc_common::ColourInfo;
+use nc_common::colour::matrix;
 
 pub(crate) mod scalar;
 
@@ -86,6 +92,9 @@ pub(crate) type RgbaToI420Fn = unsafe fn(
     h: usize,
 );
 
+/// Copy the R, G and B of each packed RGBA pixel.
+pub(crate) type RgbaToRgbFn = unsafe fn(rgba: &[u8], rgb: &mut [u8]);
+
 /// Limited-range BT.601 RGB to YCbCr in 8.8 fixed point:
 /// `Y = 16 + ((66 R + 129 G + 25 B + 128) >> 8)`,
 /// `Cb = 128 + ((-38 R - 74 G + 112 B + 128) >> 8)`,
@@ -116,7 +125,7 @@ pub(crate) mod bt601_forward {
 /// `Cb' = Cb - 128` and `Cr' = Cr - 128`; limited range scales luma by
 /// 255/219 (`Yw = 298`, `Yo = 16`) and the chroma weights by 255/224, full
 /// range has `Yw = 256`, `Yo = 0`. The weights are the matrix's
-/// (Rec. ITU-R BT.601 / BT.709 Kr, Kb) inverse rounded to 1/256.
+/// (Rec. ITU-R BT.601 / BT.709 / BT.2020 Kr, Kb) inverse rounded to 1/256.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DisplayMatrix {
     /// Limited-range BT.601 (SMPTE 170M, BT.470 B/G): standard-definition
@@ -128,16 +137,53 @@ pub enum DisplayMatrix {
     Bt601Full,
     /// Full-range BT.709.
     Bt709Full,
+    /// Limited-range BT.2020 (non-constant luminance): the matrix only, not a
+    /// conversion of its wider primaries or of an HDR transfer curve.
+    Bt2020Limited,
+    /// Full-range BT.2020, likewise.
+    Bt2020Full,
 }
+
+/// Pictures taller than this whose matrix is not signalled are taken as HD
+/// (BT.709), others as BT.601, as players do (`web/colour.js` likewise).
+const SD_MAX_HEIGHT: usize = 576;
+/// `matrix_coefficients` 2: unspecified (CICP §8.3).
+const MATRIX_UNSPECIFIED: u8 = 2;
 
 impl DisplayMatrix {
     /// Every matrix (checks and tests).
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Bt601Limited,
         Self::Bt709Limited,
         Self::Bt601Full,
         Self::Bt709Full,
+        Self::Bt2020Limited,
+        Self::Bt2020Full,
     ];
+
+    /// The conversion of a picture `height` rows tall whose stream signals
+    /// `colour`. Without a signalled matrix it is BT.709 above 576 rows and
+    /// BT.601 up to there; without a range, limited. `None` for a matrix not
+    /// converted here (identity, SMPTE 240M, `YCgCo` and rarer ones).
+    #[must_use]
+    pub fn signalled(colour: ColourInfo, height: usize) -> Option<Self> {
+        let matrix = colour.description.map(|d| d.matrix);
+        let (limited, full) = match matrix.filter(|&m| m != MATRIX_UNSPECIFIED) {
+            Some(matrix::BT709) => (Self::Bt709Limited, Self::Bt709Full),
+            Some(matrix::BT601 | matrix::BT601_525) => (Self::Bt601Limited, Self::Bt601Full),
+            Some(matrix::BT2020) => (Self::Bt2020Limited, Self::Bt2020Full),
+            Some(_) => return None,
+            None if height > SD_MAX_HEIGHT => (Self::Bt709Limited, Self::Bt709Full),
+            None => (Self::Bt601Limited, Self::Bt601Full),
+        };
+        Some(if colour.full_range { full } else { limited })
+    }
+
+    /// Whether the samples use the whole range 0..=255.
+    #[must_use]
+    pub const fn is_full_range(self) -> bool {
+        self.weights().luma_offset == 0
+    }
 
     /// This conversion's 8.8 weights.
     pub(crate) const fn weights(self) -> YuvToRgb {
@@ -146,6 +192,8 @@ impl DisplayMatrix {
             Self::Bt709Limited => YuvToRgb::limited(459, 55, 136, 541),
             Self::Bt601Full => YuvToRgb::full(359, 88, 183, 454),
             Self::Bt709Full => YuvToRgb::full(403, 48, 120, 475),
+            Self::Bt2020Limited => YuvToRgb::limited(430, 48, 167, 548),
+            Self::Bt2020Full => YuvToRgb::full(377, 42, 146, 482),
         }
     }
 
@@ -265,6 +313,7 @@ pub(crate) struct ConvertFns {
     pub deinterleave_uv: DeinterleaveUvFn,
     pub i420_to_rgba_rows: I420ToRgbaRowsFn,
     pub rgba_to_i420: RgbaToI420Fn,
+    pub rgba_to_rgb: RgbaToRgbFn,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -286,6 +335,7 @@ mod to_rgba_simd128;
 #[cfg(test)]
 mod tests {
     use super::{CHROMA_OFFSET, DisplayMatrix, SHIFT, scalar};
+    use nc_common::{ColourDescription, ColourInfo};
 
     /// The split form, evaluated in checked `i16` arithmetic (any overflow
     /// panics), for one pixel.
@@ -334,6 +384,36 @@ mod tests {
     }
 
     #[test]
+    fn the_signalled_matrix_and_range_choose_the_conversion() {
+        let colour = |matrix: Option<u8>, full_range| ColourInfo {
+            description: matrix.map(|matrix| ColourDescription {
+                matrix,
+                ..ColourDescription::BT709
+            }),
+            full_range,
+        };
+        for (matrix, full_range, height, expected) in [
+            (Some(1), false, 100, Some(DisplayMatrix::Bt709Limited)),
+            (Some(5), false, 1080, Some(DisplayMatrix::Bt601Limited)),
+            (Some(6), true, 1080, Some(DisplayMatrix::Bt601Full)),
+            (Some(9), true, 1080, Some(DisplayMatrix::Bt2020Full)),
+            // Unspecified, by the size.
+            (None, false, 576, Some(DisplayMatrix::Bt601Limited)),
+            (None, false, 577, Some(DisplayMatrix::Bt709Limited)),
+            (Some(2), true, 720, Some(DisplayMatrix::Bt709Full)),
+            // Identity and YCgCo.
+            (Some(0), false, 720, None),
+            (Some(8), false, 720, None),
+        ] {
+            assert_eq!(
+                DisplayMatrix::signalled(colour(matrix, full_range), height),
+                expected,
+                "matrix {matrix:?} at {height}"
+            );
+        }
+    }
+
+    #[test]
     fn matrices_map_black_white_and_grey() {
         let mut rgba = [0u8; 4];
         for (matrix, black, white) in [
@@ -341,6 +421,8 @@ mod tests {
             (DisplayMatrix::Bt709Limited, 16, 235),
             (DisplayMatrix::Bt601Full, 0, 255),
             (DisplayMatrix::Bt709Full, 0, 255),
+            (DisplayMatrix::Bt2020Limited, 16, 235),
+            (DisplayMatrix::Bt2020Full, 0, 255),
         ] {
             scalar::i420_to_rgba_row(matrix, &[black], &[128], &[128], &mut rgba);
             assert_eq!(rgba, [0, 0, 0, 255], "{matrix:?}");

@@ -53,7 +53,7 @@ use nc_encoder::{
     PredictionMode, QuantParams, ReferenceChoice, RowFilter, ShapeSet, SlotMask, SpatialConfig,
     SpatialLayerFrame, TrellisSettings,
 };
-use std::rc::Rc;
+use std::sync::Arc;
 
 impl CodecBackend for Av1Backend {
     // AV1's temporal unit is its pictures' OBUs, nothing added.
@@ -621,7 +621,7 @@ impl CodecBackend for Av1Backend {
                     .active_in_unit(sp.current_layer.key_unit)
         });
         let held = (store_for_upper && (refresh_all || !refresh.is_empty()))
-            .then(|| HeldReference::new(Rc::new(recon.clone()), size.0, size.1));
+            .then(|| HeldReference::new(Arc::new(recon.clone()), size.0, size.1));
         self.store.commit(refresh_all, refresh, held.as_ref());
     }
 
@@ -1040,6 +1040,9 @@ impl CodecBackend for Av1Backend {
     fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
         f64::from(AC_QLOOKUP[(quantizer as usize).min(255)])
     }
+
+    /// The fixed-QP key offset is the same at every interval.
+    fn set_key_interval(&mut self, _frames: u32) {}
 
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.quantizer_mode = if enabled {

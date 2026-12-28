@@ -432,6 +432,12 @@ param_group! {
         /// `key_qp.rs`; H.264, AV1, VP9 and AV2 use a constant). 0 is that.
         fixed_qp_key_ln_interval: 0.0, [-6.0, 6.0],
             "fixed QP: QP units finer a key frame is coded per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s; not with an explicit key QP offset): positive codes keys that more frames predict from finer (0: constant)",
+        // 24 stored-video clips at 5 pictures/s with a key every 4 s, against a fixed
+        // quantizer, PSNR-YUV BD-rate at 6 / 8 / 12: 8 is best or level in four codecs'
+        // rungs (AV1 Medium +0.4 / -0.2 %, HEVC Medium +1.1 / +0.4 %); 12 cost 2-4 %
+        // more (docs/analysis/stored-video-2026-12-26.md).
+        quality_key_finer: 8.0, [0.0, 18.0],
+            "a quality-led stream (`RateControlConfig::quality_quantizer`): QP units finer than the quality asked for that a key frame is coded",
         // 6 since 2026-12-03 (uniform settings: five codecs set it; HEVC sets 4 with its
         // measured reason in `DEFAULT_PARAMS`).
         key_still_boost: 6.0, [0.0, 18.0],

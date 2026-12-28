@@ -42,7 +42,7 @@ use quantization::{DefaultScaling, FrameQuantization};
 use references::{BSchedule, L1Amvp, PredictorCache};
 use residual::TrellisQuant;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 use stress::RandomSyntax;
 
 use nc_dsp::{Dsp, HevcForwardMode, HevcForwardStaging};
@@ -107,6 +107,11 @@ const ROUNDING_UNITS_PER_STEP: f32 = 512.0;
 /// (`nc_encoder::fixed_qp_key_offset`). Fitted to the quick clips with SAO
 /// on: 12 is best at 60 frames (2 s), 15 at 300 frames (10 s).
 const KEY_QP_OFFSET_AT_REFERENCE: f64 = 12.0;
+
+/// The fixed-QP key offset of a stream keyed every `period` frames.
+fn interval_key_qp_offset(period: u32) -> i32 {
+    nc_encoder::fixed_qp_key_offset(period, KEY_QP_OFFSET_AT_REFERENCE)
+}
 /// Approximate signalling cost of the CU-level syntax, in bits, for mode
 /// ranking only.
 mod cost {
@@ -342,7 +347,7 @@ pub struct HevcBackend {
     /// (`block_qp.rs`), and by value each swap moved its 792 bytes.
     frame_quantization: Box<FrameQuantization>,
     /// The default scaling lists' steps while `hevc.scaling_list` is on.
-    default_scaling: Option<Rc<DefaultScaling>>,
+    default_scaling: Option<Arc<DefaultScaling>>,
     /// Per-CU QPs (`cu_qp_delta`), once the engine enables block QP.
     block_qp: Option<BlockQp>,
     column_zero_scale: f32,
@@ -1185,7 +1190,7 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
         },
         signal: config.signal,
         frame_rate: config.frame_rate,
-        kept_slot: if nc_encoder::long_term_requested(config) {
+        kept_slot: if nc_encoder::long_term_feedback_requested(config) {
             KeptSlot::LongTerm
         } else if uses_long_term_slot(&config.params) {
             KeptSlot::ShortTerm

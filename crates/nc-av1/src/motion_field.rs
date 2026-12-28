@@ -128,6 +128,9 @@ pub(crate) struct SavedMotion {
 const MAX_BLOCK_UNITS: usize = 16;
 
 impl SavedMotion {
+    /// Bytes per 8x8 unit.
+    pub(crate) const UNIT_BYTES: usize = size_of::<SavedMv>();
+
     /// The store of a frame of `mi_cols` x `mi_rows` 4x4 units, empty.
     pub(crate) fn new(mi_cols: usize, mi_rows: usize) -> Self {
         let (columns, rows) = (mi_cols.div_ceil(2), mi_rows.div_ceil(2));

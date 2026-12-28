@@ -12,14 +12,17 @@
 //!   temporal units without temporal delimiter OBUs (§2.4; Matroska's AV1
 //!   mapping likewise).
 //! - VP9 `VPCodecConfigurationRecord` (VP-codec-ISOBMFF §2.2), from the
-//!   stream settings: VP9 frames carry no parameter sets.
+//!   track's description: VP9 frames carry no parameter sets.
+//!
+//! The sample format (chroma, bit depth) comes from the parameter sets, so the
+//! records are also right for other encoders' streams.
 
-use std::io;
-
+use nc_common::Codec;
 use nc_common::decode::{BitReader, annex_b_units, unescape_rbsp};
-use nc_encoder::Codec;
 
-use super::{Track, invalid};
+use crate::av1_sequence::SequenceFormat;
+use crate::error::{Result, invalid};
+use crate::movie::VideoTrack;
 
 /// Bytes of each NAL unit's length field (`lengthSizeMinusOne` + 1).
 const NAL_LENGTH_BYTES: usize = 4;
@@ -39,36 +42,87 @@ const VVC_PPS: u8 = 16;
 /// AV1 OBU types (§6.2.2).
 const OBU_SEQUENCE_HEADER: u8 = 1;
 const OBU_TEMPORAL_DELIMITER: u8 = 2;
+/// `av1C`'s marker bit and version 1.
+const AV1_RECORD_VERSION: u8 = 0x81;
 
-/// A codec's sample conversion and configuration record.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CodecConfig {
-    /// The configuration record (MP4 box payload; Matroska `CodecPrivate`,
-    /// for VVC without the MP4 box's version and flags).
-    pub record: Vec<u8>,
-}
+/// The most SPSs `avcC` counts (`numOfSequenceParameterSets`, 5 bits).
+const MAX_H264_SPS: u8 = 31;
+/// H.264 profiles whose SPS gives the sample format (§7.3.2.1.1).
+const H264_FORMAT_PROFILES: [u8; 13] =
+    [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
+/// `chroma_format_idc` of 4:2:0 and 4:4:4.
+const CHROMA_420: u32 = 1;
+const CHROMA_444: u32 = 3;
+/// The most bits past 8 a sample has in H.264, HEVC and VVC.
+const MAX_BIT_DEPTH_MINUS8: u32 = 8;
+/// `frame_marker` of a VP9 frame (VP9 §6.2).
+const VP9_FRAME_MARKER: u32 = 2;
 
-impl CodecConfig {
-    /// The record of `track`'s stream, whose first key frame is `unit`.
-    pub(crate) fn from_key(track: &Track, unit: &[u8]) -> io::Result<Self> {
-        let record = match track.codec {
-            Codec::H264 => avc_record(unit)?,
-            Codec::Hevc => hevc_record(unit)?,
-            Codec::Vvc => vvc_record(unit, track)?,
-            Codec::Av1 => av1_record(unit)?,
-            Codec::Vp9 => vp9_record(track),
-            Codec::Av2 => return Err(invalid("AV2 has no container mapping")),
-        };
-        Ok(Self { record })
+/// The decoder configuration record of the stream described by `track`, read
+/// from its key packet `key` (as the encoder gives it).
+///
+/// It is the payload of MP4's `avcC`, `hvcC` or `av1C` box, of `vvcC` or
+/// `vpcC` after that box's version and flags, and Matroska's `CodecPrivate`
+/// (which VP9 does without).
+///
+/// # Errors
+///
+/// A packet that is malformed or lacks the parameter sets, and AV2, which has
+/// no record.
+pub fn configuration_record(track: &VideoTrack, key: &[u8]) -> Result<Vec<u8>> {
+    match track.codec {
+        Codec::H264 => avc_record(key),
+        Codec::Hevc => hevc_record(key),
+        Codec::Vvc => vvc_record(key, track),
+        Codec::Av1 => av1_record(key),
+        Codec::Vp9 => vp9_record(key, track),
+        Codec::Av2 => Err(invalid("AV2 has no container mapping")),
     }
 }
 
-/// `unit` as a container sample of `codec`.
-pub(crate) fn sample(codec: Codec, unit: &[u8]) -> io::Result<Vec<u8>> {
+/// The caller's `record` of `codec` as the writers keep it: without the version
+/// and flags that begin the boxes `vvcC` and `vpcC`.
+///
+/// # Errors
+///
+/// Bytes that do not begin as a record of `codec`.
+pub(crate) fn given_record(codec: Codec, record: &[u8]) -> Result<Vec<u8>> {
+    /// The first bytes with fixed values: `configurationVersion` (`avcC`,
+    /// `hvcC`), five reserved ones (`vvcC`), `marker` and `version` (`av1C`).
+    const VERSION: u8 = 1;
+    const VVC_RESERVED: u8 = 0xF8;
+    const AV1_MARKER_AND_VERSION: u8 = 0x81;
+    /// Bytes of a `vpcC` without `codecInitializationData`.
+    const VP9_BYTES: usize = 8;
+    let record = match (codec, record) {
+        (Codec::Vvc, [0, 0, 0, 0, rest @ ..]) | (Codec::Vp9, [1, 0, 0, 0, rest @ ..]) => rest,
+        _ => record,
+    };
+    let begins = record.first().is_some_and(|&first| match codec {
+        Codec::H264 | Codec::Hevc => first == VERSION,
+        Codec::Vvc => first & VVC_RESERVED == VVC_RESERVED,
+        Codec::Av1 => first == AV1_MARKER_AND_VERSION,
+        Codec::Vp9 => record.len() == VP9_BYTES,
+        Codec::Av2 => false,
+    });
+    if !begins {
+        return Err(invalid("not a configuration record of the codec"));
+    }
+    Ok(record.to_vec())
+}
+
+/// `packet` (as the encoder gives it) in the form MP4 and Matroska store:
+/// H.264, HEVC and VVC NAL units with 4-byte lengths in place of start codes,
+/// AV1 without temporal delimiters, VP9 as it is.
+///
+/// # Errors
+///
+/// A malformed packet, and AV2, which has no container form.
+pub fn container_packet(codec: Codec, packet: &[u8]) -> Result<Vec<u8>> {
     match codec {
         Codec::H264 | Codec::Hevc | Codec::Vvc => {
-            let mut sample = Vec::with_capacity(unit.len());
-            for nal in nal_units(unit)? {
+            let mut sample = Vec::with_capacity(packet.len());
+            for nal in nal_units(packet)? {
                 let length = u32::try_from(nal.len()).map_err(|_| invalid("NAL unit too long"))?;
                 sample.extend_from_slice(&length.to_be_bytes());
                 sample.extend_from_slice(nal);
@@ -76,22 +130,22 @@ pub(crate) fn sample(codec: Codec, unit: &[u8]) -> io::Result<Vec<u8>> {
             Ok(sample)
         }
         Codec::Av1 => {
-            let mut sample = Vec::with_capacity(unit.len());
-            for obu in obus(unit)? {
+            let mut sample = Vec::with_capacity(packet.len());
+            for obu in obus(packet)? {
                 if obu.kind != OBU_TEMPORAL_DELIMITER {
                     sample.extend_from_slice(obu.bytes);
                 }
             }
             Ok(sample)
         }
-        Codec::Vp9 => Ok(unit.to_vec()),
+        Codec::Vp9 => Ok(packet.to_vec()),
         Codec::Av2 => Err(invalid("AV2 has no container mapping")),
     }
 }
 
 /// The NAL units of an Annex-B access unit (headers included).
-fn nal_units(unit: &[u8]) -> io::Result<Vec<&[u8]>> {
-    annex_b_units(unit).map_err(|e| invalid(e.to_string()))
+fn nal_units(unit: &[u8]) -> Result<Vec<&[u8]>> {
+    Ok(annex_b_units(unit)?)
 }
 
 /// The NAL units of `unit` whose type `kind_of` reads as `kind`.
@@ -116,15 +170,22 @@ fn vvc_kind(nal: &[u8]) -> u8 {
 }
 
 /// One `[length][NAL unit]` entry of a record's array.
-fn put_nal(out: &mut Vec<u8>, nal: &[u8]) -> io::Result<()> {
+fn put_nal(out: &mut Vec<u8>, nal: &[u8]) -> Result<()> {
     let length = u16::try_from(nal.len()).map_err(|_| invalid("parameter set too long"))?;
     out.extend_from_slice(&length.to_be_bytes());
     out.extend_from_slice(nal);
     Ok(())
 }
 
+/// How many NAL units an array of a record has.
+fn put_count(out: &mut Vec<u8>, count: usize) -> Result<()> {
+    let count = u16::try_from(count).map_err(|_| invalid("too many parameter sets"))?;
+    out.extend_from_slice(&count.to_be_bytes());
+    Ok(())
+}
+
 /// The first unit of `kind`, or an error naming `what`.
-fn first<'a>(units: &[&'a [u8]], what: &str) -> io::Result<&'a [u8]> {
+fn first<'a>(units: &[&'a [u8]], what: &str) -> Result<&'a [u8]> {
     units
         .first()
         .copied()
@@ -133,20 +194,67 @@ fn first<'a>(units: &[&'a [u8]], what: &str) -> io::Result<&'a [u8]> {
 
 /// The first SPS after its two-byte NAL unit header (HEVC §7.3.1.2,
 /// VVC §7.3.1.2).
-fn sps_payload<'a>(sps: &[&'a [u8]]) -> io::Result<&'a [u8]> {
+fn sps_payload<'a>(sps: &[&'a [u8]]) -> Result<&'a [u8]> {
     first(sps, "an SPS")?
         .get(2..)
         .ok_or_else(|| invalid("short SPS"))
 }
 
+/// How samples are stored: `chroma_format_idc` and bits past 8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SampleFormat {
+    chroma: u8,
+    luma_minus8: u8,
+    chroma_minus8: u8,
+}
+
+impl SampleFormat {
+    /// The two bit depths that follow `chroma` in an SPS.
+    fn read_depths(chroma: u32, r: &mut BitReader<'_>) -> Result<Self> {
+        let what = "bit depth out of range";
+        Ok(Self {
+            chroma: chroma as u8,
+            luma_minus8: r.read_ue_max(MAX_BIT_DEPTH_MINUS8, what)? as u8,
+            chroma_minus8: r.read_ue_max(MAX_BIT_DEPTH_MINUS8, what)? as u8,
+        })
+    }
+}
+
+/// `chroma_format_idc` and the flag that follows 4:4:4 (H.264 §7.3.2.1.1,
+/// HEVC §7.3.2.2.1).
+fn read_chroma_format(r: &mut BitReader<'_>) -> Result<u32> {
+    let chroma = r.read_ue_max(CHROMA_444, "chroma format out of range")?;
+    if chroma == CHROMA_444 {
+        r.skip_bits(1)?; // separate_colour_plane_flag
+    }
+    Ok(chroma)
+}
+
+/// The sample format of an H.264 SPS `rbsp` of `profile`; 4:2:0 in 8 bits
+/// where the profile leaves it out.
+fn avc_format(profile: u8, rbsp: &[u8]) -> Result<SampleFormat> {
+    if !H264_FORMAT_PROFILES.contains(&profile) {
+        return Ok(SampleFormat {
+            chroma: CHROMA_420 as u8,
+            luma_minus8: 0,
+            chroma_minus8: 0,
+        });
+    }
+    let mut r = BitReader::new(rbsp);
+    r.skip_bits(24)?; // profile, constraints, level
+    r.read_ue()?; // seq_parameter_set_id
+    let chroma = read_chroma_format(&mut r)?;
+    SampleFormat::read_depths(chroma, &mut r)
+}
+
 /// `AVCDecoderConfigurationRecord` (14496-15 §5.3.2.1.2), High profile
-/// fields included (`chroma_format` 4:2:0, 8-bit).
-fn avc_record(unit: &[u8]) -> io::Result<Vec<u8>> {
+/// fields included.
+fn avc_record(unit: &[u8]) -> Result<Vec<u8>> {
     let units = nal_units(unit)?;
     let sps = units_of(&units, h264_kind, H264_SPS);
     let pps = units_of(&units, h264_kind, H264_PPS);
     let first_sps = first(&sps, "an SPS")?;
-    let rbsp = unescape_rbsp(&first_sps[1..]).map_err(|e| invalid(e.to_string()))?;
+    let rbsp = unescape_rbsp(&first_sps[1..])?;
     let [profile, compatibility, level, ..] = rbsp[..] else {
         return Err(invalid("short SPS"));
     };
@@ -157,7 +265,8 @@ fn avc_record(unit: &[u8]) -> io::Result<Vec<u8>> {
         level,
         0xFC | LENGTH_SIZE_MINUS_ONE,
     ];
-    out.push(0xE0 | u8::try_from(sps.len()).map_err(|_| invalid("too many SPS"))?);
+    let sps_count = u8::try_from(sps.len()).ok().filter(|&n| n <= MAX_H264_SPS);
+    out.push(0xE0 | sps_count.ok_or_else(|| invalid("too many SPS"))?);
     for nal in &sps {
         put_nal(&mut out, nal)?;
     }
@@ -165,8 +274,14 @@ fn avc_record(unit: &[u8]) -> io::Result<Vec<u8>> {
     for nal in &pps {
         put_nal(&mut out, nal)?;
     }
-    // High profile: chroma_format 1, bit depths 8, no SPS extensions.
-    out.extend_from_slice(&[0xFC | 1, 0xF8, 0xF8, 0]);
+    // High profile: the sample format, no SPS extensions.
+    let format = avc_format(profile, &rbsp)?;
+    out.extend_from_slice(&[
+        0xFC | format.chroma,
+        0xF8 | format.luma_minus8,
+        0xF8 | format.chroma_minus8,
+        0,
+    ]);
     Ok(out)
 }
 
@@ -176,28 +291,61 @@ fn avc_record(unit: &[u8]) -> io::Result<Vec<u8>> {
 /// compatibility flags (4), constraint flags (6), level (1).
 const HEVC_GENERAL_PTL_BYTES: usize = 12;
 
+/// The sample format of an HEVC SPS (§7.3.2.2.1), `rbsp` from its first byte.
+fn hevc_format(rbsp: &[u8], sub_layers: u8) -> Result<SampleFormat> {
+    let mut r = BitReader::new(rbsp);
+    r.skip_bits(8 * (1 + HEVC_GENERAL_PTL_BYTES))?;
+    // The sub-layers' own profiles and levels (§7.3.3).
+    if sub_layers > 1 {
+        let mut skip = 0;
+        for _ in 1..sub_layers {
+            skip += if r.read_bit()? { 88 } else { 0 };
+            skip += if r.read_bit()? { 8 } else { 0 };
+        }
+        r.skip_bits(2 * usize::from(9_u8.saturating_sub(sub_layers)))?;
+        r.skip_bits(skip)?;
+    }
+    r.read_ue()?; // sps_seq_parameter_set_id
+    let chroma = read_chroma_format(&mut r)?;
+    skip_size_and_window(&mut r)?;
+    SampleFormat::read_depths(chroma, &mut r)
+}
+
+/// The picture size and conformance window of an HEVC or VVC SPS.
+fn skip_size_and_window(r: &mut BitReader<'_>) -> Result<()> {
+    r.read_ue()?;
+    r.read_ue()?;
+    if r.read_bit()? {
+        for _ in 0..4 {
+            r.read_ue()?;
+        }
+    }
+    Ok(())
+}
+
 /// `HEVCDecoderConfigurationRecord` (14496-15 §8.3.2.1.2) with the VPS,
 /// SPS and PPS arrays.
-fn hevc_record(unit: &[u8]) -> io::Result<Vec<u8>> {
+fn hevc_record(unit: &[u8]) -> Result<Vec<u8>> {
     let units = nal_units(unit)?;
     let vps = units_of(&units, hevc_kind, HEVC_VPS);
     let sps = units_of(&units, hevc_kind, HEVC_SPS);
     let pps = units_of(&units, hevc_kind, HEVC_PPS);
-    let rbsp = unescape_rbsp(sps_payload(&sps)?).map_err(|e| invalid(e.to_string()))?;
+    let rbsp = unescape_rbsp(sps_payload(&sps)?)?;
     let ptl = rbsp
         .get(1..=HEVC_GENERAL_PTL_BYTES)
         .ok_or_else(|| invalid("short SPS"))?;
     let sub_layers = ((rbsp[0] >> 1) & 0x7) + 1;
     let nested = rbsp[0] & 1;
+    let format = hevc_format(&rbsp, sub_layers)?;
     let mut out = vec![1];
     out.extend_from_slice(ptl);
     out.extend_from_slice(&[
         0xF0,
-        0x00,     // min_spatial_segmentation_idc 0
-        0xFC,     // parallelismType 0
-        0xFC | 1, // chromaFormat 4:2:0
-        0xF8,     // bitDepthLumaMinus8 0
-        0xF8,     // bitDepthChromaMinus8 0
+        0x00, // min_spatial_segmentation_idc 0
+        0xFC, // parallelismType 0
+        0xFC | format.chroma,
+        0xF8 | format.luma_minus8,
+        0xF8 | format.chroma_minus8,
         0,
         0, // avgFrameRate unspecified
         (sub_layers << 3) | (nested << 2) | LENGTH_SIZE_MINUS_ONE,
@@ -206,7 +354,7 @@ fn hevc_record(unit: &[u8]) -> io::Result<Vec<u8>> {
     for (kind, nals) in [(HEVC_VPS, vps), (HEVC_SPS, sps), (HEVC_PPS, pps)] {
         // array_completeness 0: `hev1`, more may come in-band.
         out.push(kind);
-        out.extend_from_slice(&u16::try_from(nals.len()).unwrap_or(u16::MAX).to_be_bytes());
+        put_count(&mut out, nals.len())?;
         for nal in &nals {
             put_nal(&mut out, nal)?;
         }
@@ -215,39 +363,40 @@ fn hevc_record(unit: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 /// `VvcDecoderConfigurationRecord` (14496-15 §11.2.4.2.2) with its
-/// `VvcPTLRecord`, read from our SPS (profile-tier-level present, no
-/// general constraint info, no sub-profiles: `nc_vvc` `headers.rs`).
-fn vvc_record(unit: &[u8], track: &Track) -> io::Result<Vec<u8>> {
+/// `VvcPTLRecord`, read from an SPS with profile, tier and level but no
+/// general constraint info, sub-layer levels, sub-profiles or subpictures (as
+/// `nc_vvc` writes them); others are refused.
+fn vvc_record(unit: &[u8], track: &VideoTrack) -> Result<Vec<u8>> {
     let units = nal_units(unit)?;
     let sps = units_of(&units, vvc_kind, VVC_SPS);
     let pps = units_of(&units, vvc_kind, VVC_PPS);
-    let rbsp = unescape_rbsp(sps_payload(&sps)?).map_err(|e| invalid(e.to_string()))?;
-    let bad = |e: nc_common::decode::DecodeError| invalid(e.to_string());
+    let rbsp = unescape_rbsp(sps_payload(&sps)?)?;
     let mut r = BitReader::new(&rbsp);
-    r.skip_bits(8).map_err(bad)?; // SPS and VPS ids
-    let max_sub_layers_minus1 = r.read_bits(3).map_err(bad)?;
-    let chroma_format = r.read_bits(2).map_err(bad)?;
-    r.skip_bits(2).map_err(bad)?; // CTU size
-    if !r.read_bit().map_err(bad)? {
+    r.skip_bits(8)?; // SPS and VPS ids
+    let max_sub_layers_minus1 = r.read_bits(3)?;
+    let chroma_format = r.read_bits(2)?;
+    r.skip_bits(2)?; // CTU size
+    if !r.read_bit()? {
         return Err(invalid("VVC SPS without profile, tier and level"));
     }
-    let profile_tier = r.read_bits(8).map_err(bad)?;
-    let level = r.read_bits(8).map_err(bad)?;
-    let frame_only = r.read_bit().map_err(bad)?;
-    let multilayer = r.read_bit().map_err(bad)?;
-    if r.read_bit().map_err(bad)? {
+    let profile_tier = r.read_bits(8)?;
+    let level = r.read_bits(8)?;
+    let frame_only = r.read_bit()?;
+    let multilayer = r.read_bit()?;
+    if r.read_bit()? {
         return Err(invalid("VVC general constraint info not supported"));
     }
     let num_sublayers = max_sub_layers_minus1 + 1;
+    let depth = vvc_bit_depth_minus8(&mut r, max_sub_layers_minus1)?;
     let mut out = vec![0xFF]; // reserved, lengthSizeMinusOne 3, ptl_present_flag
     // ols_idx 0, num_sublayers, constant_frame_rate 0, chroma_format_idc.
     let packed = (num_sublayers << 4) | chroma_format;
-    out.extend_from_slice(&u16::try_from(packed).unwrap_or(0).to_be_bytes());
-    out.push(0x1F); // bit_depth_minus8 0, reserved
+    out.extend_from_slice(&(packed as u16).to_be_bytes());
+    out.push((depth << 5) | 0x1F); // bit_depth_minus8, reserved
     // VvcPTLRecord: one byte of general constraint info (the absent flag).
     out.push(1); // reserved 0, num_bytes_constraint_info 1
-    out.push(u8::try_from(profile_tier).unwrap_or(0));
-    out.push(u8::try_from(level).unwrap_or(0));
+    out.push(profile_tier as u8);
+    out.push(level as u8);
     out.push((u8::from(frame_only) << 7) | (u8::from(multilayer) << 6)); // gci_present_flag 0
     if num_sublayers > 1 {
         out.push(0); // no sublayer levels, reserved bits
@@ -260,12 +409,36 @@ fn vvc_record(unit: &[u8], track: &Track) -> io::Result<Vec<u8>> {
     out.push(2); // num_of_arrays
     for (kind, nals) in [(VVC_SPS, sps), (VVC_PPS, pps)] {
         out.push(kind); // array_completeness 0: `vvi1`
-        out.extend_from_slice(&u16::try_from(nals.len()).unwrap_or(u16::MAX).to_be_bytes());
+        put_count(&mut out, nals.len())?;
         for nal in &nals {
             put_nal(&mut out, nal)?;
         }
     }
     Ok(out)
+}
+
+/// `sps_bitdepth_minus8` (VVC §7.3.2.4), with `r` after `gci_present_flag`.
+fn vvc_bit_depth_minus8(r: &mut BitReader<'_>, max_sub_layers_minus1: u32) -> Result<u8> {
+    r.align_zero()?;
+    for _ in 0..max_sub_layers_minus1 {
+        if r.read_bit()? {
+            return Err(invalid("VVC sub-layer levels not supported"));
+        }
+    }
+    r.align_zero()?;
+    if r.read_bits(8)? != 0 {
+        return Err(invalid("VVC sub-profiles not supported"));
+    }
+    r.skip_bits(1)?; // sps_gdr_enabled_flag
+    if r.read_bit()? {
+        r.skip_bits(1)?; // sps_res_change_in_clvs_allowed_flag
+    }
+    skip_size_and_window(r)?;
+    if r.read_bit()? {
+        return Err(invalid("VVC subpictures not supported"));
+    }
+    // The record has three bits for it.
+    Ok(r.read_ue_max(7, "bit depth out of range")? as u8)
 }
 
 /// One OBU of a temporal unit.
@@ -278,7 +451,7 @@ struct Obu<'a> {
 }
 
 /// The OBUs of `unit` (each with `obu_has_size_field`, as ours are).
-fn obus(unit: &[u8]) -> io::Result<Vec<Obu<'_>>> {
+fn obus(unit: &[u8]) -> Result<Vec<Obu<'_>>> {
     let mut obus = Vec::new();
     let mut at = 0;
     while at < unit.len() {
@@ -293,7 +466,7 @@ fn obus(unit: &[u8]) -> io::Result<Vec<Obu<'_>>> {
             unit.get(header_end..)
                 .ok_or_else(|| invalid("AV1 OBU header past the end"))?,
         );
-        let size = r.read_leb128().map_err(|e| invalid(e.to_string()))?;
+        let size = r.read_leb128()?;
         let size_bytes = (unit.len() - header_end) - r.remaining_bits() / 8;
         let start = header_end + size_bytes;
         let end = usize::try_from(size)
@@ -312,46 +485,17 @@ fn obus(unit: &[u8]) -> io::Result<Vec<Obu<'_>>> {
 }
 
 /// `AV1CodecConfigurationRecord` (AV1-ISOBMFF §2.3.3): profile, the first
-/// operating point's level and tier, 8-bit 4:2:0, and the sequence header
-/// OBU as `configOBUs`.
-fn av1_record(unit: &[u8]) -> io::Result<Vec<u8>> {
+/// operating point's level and tier, the sample format, and the sequence
+/// header OBU as `configOBUs`.
+fn av1_record(unit: &[u8]) -> Result<Vec<u8>> {
     let obus = obus(unit)?;
     let header = obus
         .iter()
         .find(|o| o.kind == OBU_SEQUENCE_HEADER)
         .ok_or_else(|| invalid("first key frame without a sequence header"))?;
-    let bad = |e: nc_common::decode::DecodeError| invalid(e.to_string());
-    let mut r = BitReader::new(header.payload);
-    let profile = r.read_bits(3).map_err(bad)?;
-    r.skip_bits(1).map_err(bad)?; // still_picture
-    if r.read_bit().map_err(bad)? {
-        return Err(invalid("reduced still-picture header"));
-    }
-    if r.read_bit().map_err(bad)? {
-        // timing_info(): two 32-bit fields, then the picture interval.
-        r.skip_bits(64).map_err(bad)?;
-        if r.read_bit().map_err(bad)? {
-            r.read_uvlc().map_err(bad)?;
-        }
-        if r.read_bit().map_err(bad)? {
-            return Err(invalid("AV1 decoder model info not supported"));
-        }
-    }
-    if r.read_bit().map_err(bad)? {
-        return Err(invalid("AV1 initial display delay not supported"));
-    }
-    r.skip_bits(5 + 12).map_err(bad)?; // operating_points_cnt_minus_1, idc[0]
-    let level = r.read_bits(5).map_err(bad)?;
-    let tier = if level > 7 {
-        r.read_bits(1).map_err(bad)?
-    } else {
-        0
-    };
-    let profile_level = u8::try_from((profile << 5) | level).map_err(|_| invalid("AV1 level"))?;
-    // high_bitdepth, twelve_bit, monochrome 0; subsampling x and y 1;
-    // chroma_sample_position 0.
-    let colour = (u8::try_from(tier).unwrap_or(0) << 7) | 0b0000_1100;
-    let mut out = vec![0x81, profile_level, colour, 0];
+    let format = SequenceFormat::read(header.payload)?;
+    let profile_level = (format.profile << 5) | format.level;
+    let mut out = vec![AV1_RECORD_VERSION, profile_level, format.samples, 0];
     out.extend_from_slice(header.bytes);
     Ok(out)
 }
@@ -379,7 +523,14 @@ const VP9_LEVELS: [(u8, u64, u64); 14] = [
 /// version-1 `vpcC` box: profile 0, the level of the size and rate, 8-bit
 /// 4:2:0 (colocated with luma: `chromaSubsampling` 1), the colour the
 /// stream signals (VP9 itself says BT.601 unless told otherwise).
-fn vp9_record(track: &Track) -> Vec<u8> {
+fn vp9_record(unit: &[u8], track: &VideoTrack) -> Result<Vec<u8>> {
+    let mut r = BitReader::new(unit);
+    if r.read_bits(2)? != VP9_FRAME_MARKER {
+        return Err(invalid("not a VP9 frame"));
+    }
+    if r.read_bits(2)? != 0 {
+        return Err(invalid("VP9 profiles past 0 not supported"));
+    }
     let picture = u64::from(track.width) * u64::from(track.height);
     let rate = (picture * u64::from(track.frame_rate.num))
         .div_ceil(u64::from(track.frame_rate.den.max(1)));
@@ -393,7 +544,7 @@ fn vp9_record(track: &Track) -> Vec<u8> {
         .description
         .map_or((2, 2, 6), |d| (d.primaries, d.transfer, d.matrix));
     let bit_depth_subsampling_range = (8 << 4) | (1 << 1) | u8::from(track.colour.full_range);
-    vec![
+    Ok(vec![
         0, // profile
         level,
         bit_depth_subsampling_range,
@@ -402,7 +553,7 @@ fn vp9_record(track: &Track) -> Vec<u8> {
         matrix,
         0,
         0, // codecInitializationDataSize
-    ]
+    ])
 }
 
 #[cfg(test)]
@@ -413,7 +564,7 @@ mod tests {
     fn annex_b_units_become_length_prefixed() {
         let unit = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x65, 9];
         assert_eq!(
-            sample(Codec::H264, &unit).unwrap(),
+            container_packet(Codec::H264, &unit).unwrap(),
             [0, 0, 0, 3, 0x67, 1, 2, 0, 0, 0, 2, 0x65, 9]
         );
     }
@@ -422,11 +573,15 @@ mod tests {
     fn av1_samples_drop_temporal_delimiters() {
         // Temporal delimiter (size 0), then a padding OBU of two bytes.
         let unit = [0x12, 0, 0x7A, 2, 0xAA, 0xBB];
-        assert_eq!(sample(Codec::Av1, &unit).unwrap(), [0x7A, 2, 0xAA, 0xBB]);
+        assert_eq!(
+            container_packet(Codec::Av1, &unit).unwrap(),
+            [0x7A, 2, 0xAA, 0xBB]
+        );
     }
 
     #[test]
     fn avc_record_lists_the_parameter_sets() {
+        // High profile, 4:2:0 (`ue` 0, 1, 0, 0).
         let unit = [
             0, 0, 0, 1, 0x67, 100, 0, 13, 0xAC, 0, 0, 0, 1, 0x68, 0xEE, 0, 0, 0, 1, 0x65, 1,
         ];
@@ -434,6 +589,7 @@ mod tests {
         assert_eq!(record[..6], [1, 100, 0, 13, 0xFF, 0xE1]);
         assert_eq!(record[6..8], [0, 5]);
         assert_eq!(record[13..17], [1, 0, 2, 0x68]);
+        assert_eq!(record[18..], [0xFD, 0xF8, 0xF8, 0]);
     }
 
     #[test]

@@ -85,7 +85,8 @@ use crate::backend::FrameType;
 use crate::config::{ConfigError, EncoderConfig};
 use crate::feedback::ReferencedFrames;
 use crate::layer::LayerPosition;
-use crate::params::{LtrParams, RefreshParams, ResolutionParams, SpatialParams};
+use crate::ltr::long_term_requested;
+use crate::params::{RefreshParams, ResolutionParams, SpatialParams};
 use crate::rate_control::api::{CodingPlace, TemporalPattern};
 use crate::second_reference::second_reference_enabled;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
@@ -398,7 +399,7 @@ fn validate_spatial_compatible_tools(
     if !(1..=MAX_TEMPORAL_LAYERS).contains(&config.temporal_layers) {
         return Err(ConfigError::TemporalLayers(config.temporal_layers));
     }
-    if LtrParams::from_overrides(&config.params).interval.round() as u32 > 0 {
+    if long_term_requested(config) {
         return Err(ConfigError::LongTermReference(
             "not supported with spatial layers",
         ));

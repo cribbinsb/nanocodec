@@ -41,6 +41,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("tools/bench/localscore.py", "run_pass"): SOURCE,
     ("tools/bench/fleet.py", "<module>"): NAME,
     ("tools/bench/preview_decoders.py", "*"): TOOLING,
+    ("tools/bench/stored/run.py", "mkv_sizes"): PROBE,
+    ("tools/bench/stored/run.py", "prepare"): SOURCE,
     ("eval/nceval/framestats.py", "*"): PROBE,
     ("eval/nceval/refresh_loss.py", "_decoder_commands"): CONFORMANCE
     + " (decoding on past a lost frame, the landing conformance's refreshloss case)",

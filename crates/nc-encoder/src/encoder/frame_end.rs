@@ -370,6 +370,7 @@ pub(super) fn coded_frame(
             quantizer: plan.quantizer,
             references: decision.referenced,
             context_saved: decision.references.context.save.is_some(),
+            anchor: decision.anchor,
             rate_misprediction,
         },
         layers: Vec::new(),

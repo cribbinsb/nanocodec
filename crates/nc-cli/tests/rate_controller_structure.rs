@@ -13,8 +13,7 @@ use nc_encoder::{
     RateControlConfig, Retry, StreamSignal, StructureChoice, StructureOptions, TemporalPattern,
     TimingSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const WIDTH: usize = 128;
@@ -73,12 +72,12 @@ struct Log {
 struct Chooser {
     inner: Constant,
     policy: Policy,
-    log: Rc<RefCell<Log>>,
+    log: Arc<Mutex<Log>>,
 }
 
 impl RateControl for Chooser {
     fn configure(&mut self, config: &RateConfig) {
-        let mut log = self.log.borrow_mut();
+        let mut log = self.log.lock().unwrap();
         log.rows.clone_from(&config.layers);
         log.configured_ids
             .push(config.layers.iter().map(|l| l.temporal).collect());
@@ -92,7 +91,7 @@ impl RateControl for Chooser {
             .cadence
             .filter(|_| frame.kind == FrameKind::Inter)
             .map(|place| (place.role, place.position, place.length));
-        let mut log = self.log.borrow_mut();
+        let mut log = self.log.lock().unwrap();
         let rows = log.rows.clone();
         log.pictures.push((frame.temporal, place, rows));
         drop(log);
@@ -102,7 +101,7 @@ impl RateControl for Chooser {
         self.inner.feedback(event)
     }
     fn plan_structure(&mut self, options: &StructureOptions<'_>) -> StructureChoice {
-        let mut log = self.log.borrow_mut();
+        let mut log = self.log.lock().unwrap();
         let pattern = |pattern| StructureChoice::Pattern {
             pattern,
             flat_cadence: None,
@@ -214,7 +213,7 @@ fn run<B: CodecBackend>(
     feed: Feed,
     decode: &mut dyn FnMut(&[u8]) -> Option<Picture>,
 ) -> Run {
-    let log = Rc::new(RefCell::new(Log::default()));
+    let log = Arc::new(Mutex::new(Log::default()));
     let config = EncoderConfig {
         codec,
         width: WIDTH,
@@ -237,7 +236,7 @@ fn run<B: CodecBackend>(
     let chooser = Chooser {
         inner: Constant,
         policy,
-        log: Rc::clone(&log),
+        log: Arc::clone(&log),
     };
     encoder
         .set_rate_controller(Box::new(chooser), (feed.rate)())
@@ -270,7 +269,7 @@ fn run<B: CodecBackend>(
         held,
         retried,
         illegal,
-        log: Rc::try_unwrap(log).ok().unwrap().into_inner(),
+        log: Arc::try_unwrap(log).ok().unwrap().into_inner().unwrap(),
     }
 }
 

@@ -14,12 +14,12 @@
 //! [`Decoder::shown_vp9_frame`] decode and show either depth.
 
 use nc_common::decode::{DecodeError, Result};
-use nc_common::{BitDepth, Picture, ShownPicture};
+use nc_common::{BitDepth, DecodeLimits, Picture, ShownPicture};
 
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
 
-use super::header::signalled_depth;
+use super::header::outline;
 use super::{Core, DecodedFrame};
 use crate::superframe::split_superframe;
 
@@ -75,13 +75,35 @@ impl Decoder {
         Self::default()
     }
 
+    /// Forget every frame and decode on from a key frame, anywhere in the
+    /// stream, as a new decoder would: the layer settings stay, and the
+    /// picture buffers for reuse.
+    pub fn restart(&mut self) {
+        with_core!(&mut self.instance, core => core.restart());
+    }
+
+    /// Colour signalling of the last key frame, or intra-only frame that has it
+    /// (`None` before the first).
+    #[must_use]
+    pub fn colour(&self) -> Option<nc_common::ColourInfo> {
+        with_core!(&self.instance, core => core.colour())
+    }
+
+    /// Keep to `limits` from the next frame on
+    /// ([`DecodeError::LimitExceeded`]).
+    pub fn set_limits(&mut self, limits: DecodeLimits) {
+        with_core!(&mut self.instance, core => core.set_limits(limits));
+    }
+
     /// Continue in a core of the sample type that `packet`'s first frame
     /// needs, if it signals a depth of the other type.
     fn prepare(&mut self, packet: &[u8]) {
         let first = split_superframe(packet).map_or(packet, |frames| frames[0]);
-        let Some(depth) = signalled_depth(first) else {
+        // An inter frame keeps the stream's depth.
+        let Some(color) = outline(first).ok().and_then(|frame| frame.color) else {
             return;
         };
+        let depth = color.depth;
         let held = match &self.instance {
             Instance::Eight(_) => Core::<u8>::holds(depth),
             Instance::High(_) => Core::<u16>::holds(depth),
@@ -252,6 +274,18 @@ impl Decoder {
     pub fn decode_kept(&mut self, packet: &[u8]) -> Result<bool> {
         self.prepare(packet);
         with_core!(&mut self.instance, core => core.decode_kept(packet))
+    }
+
+    /// Decode a packet whose picture nobody wants, of any depth, for the frames
+    /// after it. Of a frame that refreshes no slot only the syntax is read: the
+    /// next frame may use its motion vectors, segment map and probabilities
+    /// (`UsePrevFrameMvs`, `PrevSegmentIds`), but never its samples. Nothing is shown afterwards.
+    ///
+    /// # Errors
+    /// As [`Self::decode_kept`].
+    pub fn decode_unshown(&mut self, packet: &[u8]) -> Result<()> {
+        self.prepare(packet);
+        with_core!(&mut self.instance, core => core.decode_unshown(packet))
     }
 
     /// Whether the active sequence stores its samples in u16.

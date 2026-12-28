@@ -14,8 +14,7 @@ use nc_encoder::{
     ParamOverrides, RateConfig, RateControl, RateControlConfig, Retry, StreamSignal,
     still_camera_params,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// A size of whole blocks, and one whose right and bottom blocks are
@@ -60,7 +59,7 @@ fn frame((width, height): (usize, usize), index: usize) -> Picture {
 
 /// Codes every picture at [`STEP`] and records each kept picture's share.
 struct Probe {
-    shares: Rc<RefCell<Vec<Option<f64>>>>,
+    shares: Arc<Mutex<Vec<Option<f64>>>>,
 }
 
 impl RateControl for Probe {
@@ -74,7 +73,7 @@ impl RateControl for Probe {
 
     fn feedback(&mut self, event: Feedback<'_>) -> Option<Retry> {
         if let Feedback::Kept(_, stats) = event {
-            self.shares.borrow_mut().push(stats.noise_skipped_share);
+            self.shares.lock().unwrap().push(stats.noise_skipped_share);
         }
         None
     }
@@ -106,9 +105,9 @@ fn shares<B: CodecBackend>(
         params,
     };
     let mut encoder = Encoder::<B>::new(config).unwrap();
-    let shares = Rc::new(RefCell::new(Vec::new()));
+    let shares = Arc::new(Mutex::new(Vec::new()));
     let probe = Probe {
-        shares: Rc::clone(&shares),
+        shares: Arc::clone(&shares),
     };
     encoder
         .set_rate_controller(Box::new(probe), RateControlConfig::new(500_000))
@@ -116,7 +115,7 @@ fn shares<B: CodecBackend>(
     for index in 0..FRAMES {
         encoder.encode(&frame(size, index));
     }
-    shares.take()
+    std::mem::take(&mut *shares.lock().unwrap())
 }
 
 fn noise_skip_reports_its_share<B: CodecBackend>(codec: Codec) {

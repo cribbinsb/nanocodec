@@ -11,11 +11,43 @@
 use std::io::Write;
 use std::sync::Arc;
 
+use crate::colour::ColourInfo;
 use crate::error::Result;
 use crate::picture::{Picture, PlaneIndex};
 use crate::sample::{BitDepths, Sample};
 use crate::shown::ShownPicture;
 use crate::view::PlaneView;
+
+/// What the caller says of a packet, which its picture carries to the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PacketTag {
+    /// The caller's time (the decoders' `set_time`; 0 if none).
+    pub time: i64,
+    /// The caller wants the picture (the decoders' `set_wanted`). One it does
+    /// not want is decoded only as far as later ones need it.
+    pub wanted: bool,
+}
+
+impl Default for PacketTag {
+    fn default() -> Self {
+        Self {
+            time: 0,
+            wanted: true,
+        }
+    }
+}
+
+impl PacketTag {
+    /// The tag of a frame whose fields came in two packets: the first one's
+    /// time, and wanted when either field is.
+    #[must_use]
+    pub fn of_fields(first: Self, second: Self) -> Self {
+        Self {
+            time: first.time,
+            wanted: first.wanted || second.wanted,
+        }
+    }
+}
 
 /// A picture in output order: the decoded picture, shared with the
 /// decoder's reference buffers (no copy), its visible window and its
@@ -30,6 +62,12 @@ pub struct OutputPicture<T: Sample = u8> {
     pub size: (usize, usize),
     /// The stream's luma and chroma bit depths.
     pub depths: BitDepths,
+    /// What the caller said of the packet the picture came in.
+    pub tag: PacketTag,
+    /// The colour its sequence signals.
+    pub colour: ColourInfo,
+    /// Its sequence codes luma only: the chroma planes are mid-grey.
+    pub monochrome: bool,
 }
 
 impl<T: Sample> OutputPicture<T> {
@@ -189,6 +227,9 @@ mod tests {
             origin: (0, 0),
             size: (2, 2),
             depths: ten,
+            tag: PacketTag::default(),
+            colour: ColourInfo::default(),
+            monochrome: false,
         });
         let mut out = Vec::new();
         decoded.write_yuv(&mut out, 3).unwrap();

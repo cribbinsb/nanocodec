@@ -6,13 +6,14 @@
 
 use nc_common::decode::DecodeError;
 use nc_common::outcome::{FrameOutcome, FreezeReason, ReceivedFrames};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, ShownFrame, ShownPicture};
+use nc_decoder::Decoder;
 use nc_encoder::{
     Codec, CodecBackend, EncodedFrame, Encoder, EncoderConfig, FrameRate, ParamOverrides,
     StreamSignal,
 };
 
-use crate::decode::{Decoder, Shown};
+use crate::decode::{Shown, decode_one};
 
 const WIDTH: usize = 64;
 const HEIGHT: usize = 64;
@@ -64,7 +65,8 @@ fn stream<B: CodecBackend>(codec: Codec) -> Vec<(EncodedFrame, String)> {
     (0..FRAMES)
         .map(|index| {
             let frame = encoder.encode(&source(index));
-            let md5 = Shown::whole(encoder.reconstruction().clone()).md5();
+            let recon = ShownPicture::whole(encoder.reconstruction());
+            let md5 = Shown::whole(ShownFrame::Eight(recon)).md5();
             (frame, md5)
         })
         .collect()
@@ -92,7 +94,7 @@ struct Receiver {
 impl Receiver {
     fn new(codec: Codec, dependency_signal: bool) -> Self {
         Self {
-            decoder: Decoder::new(codec),
+            decoder: Decoder::new(codec).unwrap(),
             frames: ReceivedFrames::default(),
             dependency_signal,
         }
@@ -109,17 +111,12 @@ impl Receiver {
         };
         let decoder = &mut self.decoder;
         let (outcome, decoded) = self.frames.receive(meta.index, &references, || {
-            decoder
-                .decode(data)?
+            decode_one(decoder, data)?
+                .map(|shown| shown.md5())
                 .ok_or(DecodeError::Malformed("packet shows no picture"))
         });
         if let Some(decoded) = decoded {
-            assert_eq!(
-                decoded.md5(),
-                frame.1,
-                "frame {} decoded wrongly",
-                meta.index
-            );
+            assert_eq!(decoded, frame.1, "frame {} decoded wrongly", meta.index);
         }
         outcome
     }

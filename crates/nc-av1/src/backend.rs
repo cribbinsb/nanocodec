@@ -44,7 +44,7 @@ use prediction::CachedLuma;
 use references::{BackendSpatial, LayerGrids};
 use segments::SegmentCoding;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 use stress::RandomSyntax;
 use temporal_motion::TemporalMotion;
 pub(crate) use temporal_motion::{FrameMotion, NO_MOTION, UnitMotion};
@@ -280,7 +280,7 @@ pub struct Av1Backend {
     /// The CDFs saved with each reference slot; an inter frame loads its
     /// reference's (`primary_ref_frame` = `LAST_FRAME`). Slots refreshed by
     /// one frame share its saved context.
-    slot_cdfs: [Option<Rc<CdfContext>>; MAX_REFERENCE_SLOTS],
+    slot_cdfs: [Option<Arc<CdfContext>>; MAX_REFERENCE_SLOTS],
     /// The current frame's place in the temporal structure.
     references: FrameReferences,
     /// Frame ids of the next frame and of each slot (`obu.rs`), when the
@@ -838,7 +838,7 @@ const SEGMENT_QP_LOG2: u8 = 3;
 /// reference (`refs.second`) may be as old as AV1 lets it be held
 /// (`SECOND_REFERENCE_REACH`).
 fn configured_frame_ids(params: &Av1Params, config: &EncoderConfig) -> Option<FrameIds> {
-    (params.frame_ids >= 0.5 || nc_encoder::long_term_requested(config)).then(|| {
+    (params.frame_ids >= 0.5 || nc_encoder::long_term_feedback_requested(config)).then(|| {
         let mut reach = nc_encoder::reference_reach(config);
         if nc_encoder::second_reference_enabled(&config.params) {
             reach = reach.max(<Av1Backend as CodecBackend>::SECOND_REFERENCE_REACH);

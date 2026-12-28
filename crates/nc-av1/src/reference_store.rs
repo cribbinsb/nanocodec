@@ -18,7 +18,7 @@
 //!
 //! An empty store costs nothing: one `Option` test per predicted block.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use nc_common::{Picture, Plane, PlaneIndex};
 use nc_dsp::mc::av1::scale::Av1ScaleSizes;
@@ -28,14 +28,14 @@ use nc_dsp::mc::av1::scale::Av1ScaleSizes;
 /// (an 8-aligned coded area past the frame edge is never read).
 #[derive(Debug, Clone)]
 pub(crate) struct HeldReference {
-    picture: Rc<Picture>,
+    picture: Arc<Picture>,
     width: usize,
     height: usize,
 }
 
 impl HeldReference {
     /// `picture`, whose frame is `width` x `height` luma samples.
-    pub(crate) fn new(picture: Rc<Picture>, width: usize, height: usize) -> Self {
+    pub(crate) fn new(picture: Arc<Picture>, width: usize, height: usize) -> Self {
         Self {
             picture,
             width,
@@ -49,7 +49,7 @@ impl HeldReference {
     }
 
     /// The picture.
-    pub(crate) fn picture(&self) -> &Rc<Picture> {
+    pub(crate) fn picture(&self) -> &Arc<Picture> {
         &self.picture
     }
 
@@ -87,7 +87,7 @@ pub(crate) fn hold_engine_pictures(
     for (held, picture) in store.slots_mut().iter_mut().zip(references) {
         if let (None, Some(picture)) = (held.as_ref(), picture) {
             *held = Some(HeldReference::new(
-                Rc::new((*picture).clone()),
+                Arc::new((*picture).clone()),
                 width,
                 height,
             ));

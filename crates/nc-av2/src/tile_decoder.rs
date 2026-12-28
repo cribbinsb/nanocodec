@@ -33,7 +33,9 @@ use crate::tx_size::TxSize;
 use crate::tx_type::TxSetMode;
 use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::{DecodeError, Result};
-use nc_common::{BitDepth, Picture, PictureRecycler, PlaneIndex, PlaneView, PlaneViewMut, Sample};
+use nc_common::{
+    Allowance, BitDepth, Picture, PictureRecycler, PlaneIndex, PlaneView, PlaneViewMut, Sample,
+};
 use nc_dsp::av2_dec::ipred::{
     CFL_ALPHA_U_MASK, CFL_ALPHA_U_SHIFT, CFL_ALPHA_V_MASK, CFL_ALPHA_V_SHIFT, CFL_FLT_TYPE_UNIFORM,
     CFL_HAS_LEFT, CFL_HAS_TOP, CFL_IS_TOP_SB_EDGE, CflChroma, SampleRef, cfl_pred_420,
@@ -178,6 +180,8 @@ struct TileDecoder<'r> {
 #[derive(Debug)]
 pub(crate) struct Workspace<T: Sample = u8> {
     dsp: Dsp,
+    /// The caller's limits, and what the pictures and block state take of them.
+    pub(crate) allowance: Allowance,
     pub(crate) pictures: PictureRecycler<T>,
     cdef_source: cdef::PictureFilterScratch<T>,
     ccso_source: CcsoSource<T>,
@@ -189,9 +193,17 @@ pub(crate) struct Workspace<T: Sample = u8> {
 
 impl<T: Sample> Default for Workspace<T> {
     fn default() -> Self {
+        Self::within(Allowance::default())
+    }
+}
+
+impl<T: Sample> Workspace<T> {
+    /// A fresh workspace that keeps to `allowance`.
+    fn within(allowance: Allowance) -> Self {
         Self {
             dsp: Dsp::new(),
-            pictures: PictureRecycler::default(),
+            pictures: PictureRecycler::charging(allowance.memory()),
+            allowance,
             cdef_source: cdef::PictureFilterScratch::default(),
             ccso_source: CcsoSource::new(),
             deblock_map: deblock::EdgeMap::default(),
@@ -199,9 +211,7 @@ impl<T: Sample> Default for Workspace<T> {
             stats: None,
         }
     }
-}
 
-impl<T: Sample> Workspace<T> {
     /// Kernels selected for this decoder.
     pub(crate) fn dsp(&self) -> &Dsp {
         &self.dsp
@@ -216,16 +226,12 @@ impl<T: Sample> Workspace<T> {
     }
 
     /// A fresh workspace of samples `U` for the next sequence, taking over
-    /// the analysis.
-    #[cfg_attr(
-        not(feature = "analysis"),
-        allow(clippy::unused_self, reason = "only the analysis moves over")
-    )]
+    /// the allowance and the analysis.
     pub(crate) fn successor<U: Sample>(&mut self) -> Workspace<U> {
         Workspace {
             #[cfg(feature = "analysis")]
             stats: self.stats.take(),
-            ..Workspace::default()
+            ..Workspace::within(std::mem::take(&mut self.allowance))
         }
     }
 
@@ -237,8 +243,8 @@ impl<T: Sample> Workspace<T> {
     }
 
     /// Keep a picture nothing else holds for a later reconstruction.
-    pub(crate) fn release(&mut self, picture: std::rc::Rc<Picture<T>>) {
-        if let Ok(picture) = std::rc::Rc::try_unwrap(picture) {
+    pub(crate) fn release(&mut self, picture: std::sync::Arc<Picture<T>>) {
+        if let Ok(picture) = std::sync::Arc::try_unwrap(picture) {
             self.pictures.give(picture);
         }
     }
@@ -314,10 +320,7 @@ pub(crate) fn decode(
         reference,
         filter_symbols: FilterSymbols::new(),
         state: BlockState::new(width, height, params.reference_lists)?,
-        recon: work
-            .pictures
-            .take(width, height, 0)
-            .map_err(|_| DecodeError::Malformed("AV2 picture allocation failed"))?,
+        recon: work.pictures.take(width, height, 0)?,
         dsp: work.dsp,
         compound: prediction::CompoundScratch::default(),
         levels: vec![0; TxSize::Tx64.coded_len()],

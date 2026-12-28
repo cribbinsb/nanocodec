@@ -168,6 +168,7 @@ impl<B: CodecBackend> Encoder<B> {
         let rate_params = RateParams::from_overrides(&self.config.params);
         Self::check_not_constant_qp(&rate_params)?;
         self.check_quantizer_bounds(&config)?;
+        self.check_quality_led(&config)?;
         if !selects_default_controller(rate_params.controller) {
             return Err(RateControlError(super::construct::CONTROLLER_REFUSAL));
         }
@@ -204,6 +205,7 @@ impl<B: CodecBackend> Encoder<B> {
         let rate_params = RateParams::from_overrides(&self.config.params);
         Self::check_not_constant_qp(&rate_params)?;
         self.check_quantizer_bounds(&config)?;
+        self.check_quality_led(&config)?;
         validate_config(config, &self.backend.rate_model())?;
         self.plugged = None;
         let refine_tools = RefineTools::of(&rate_params);
@@ -212,6 +214,17 @@ impl<B: CodecBackend> Encoder<B> {
         self.note_plugged_spatial_config(config);
         self.info.set_rate(Some(config));
         self.send_encoder_info();
+        Ok(())
+    }
+
+    /// A quality-led stream has one coded size: spatial layers split a target
+    /// rate between them, which a held quality does not have.
+    fn check_quality_led(&self, config: &RateControlConfig) -> Result<(), RateControlError> {
+        if config.quality_quantizer.is_some() && self.spatial.is_some() {
+            return Err(RateControlError(
+                "a held quality needs a stream without spatial layers",
+            ));
+        }
         Ok(())
     }
 
@@ -598,9 +611,21 @@ impl<B: CodecBackend> Encoder<B> {
             .map_or_else(Vec::new, |l| std::mem::take(&mut l.done))
     }
 
-    /// Request an intra refresh on the next input frame, without resetting RC history.
+    /// Code the first input given after this call as a key frame, without
+    /// resetting rate control's history. Decoding can begin there: nothing from
+    /// it on refers to anything before it. The next scheduled key comes a whole
+    /// interval after it.
+    ///
+    /// With a frame of delay (`structure.delay_frames`) it is that same input,
+    /// never one given before, whether that waits for the next or is due from
+    /// [`Encoder::encode_waiting`]: those are coded, and shown, before the key
+    /// ([`Encoder::encode_delayed`]).
     pub fn request_keyframe(&mut self) {
-        self.force_key(KeyRequest::Receiver);
+        if self.delay.keep_keyframe() {
+            self.report_to_plugged(ReceiverReport::KeyRequested(KeyRequest::Receiver));
+        } else {
+            self.force_key(KeyRequest::Receiver);
+        }
     }
 
     /// Restart the upper layers' entropy-context chain every `sections`

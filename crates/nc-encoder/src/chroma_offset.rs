@@ -227,7 +227,7 @@ impl PlaneErrorSums {
     pub(crate) fn ratio(&self) -> Option<f64> {
         let [luma, cb, cr] = self.planes.map(mean_error);
         let chroma = f64::midpoint(cb, cr);
-        (chroma > 0.0).then(|| luma / chroma)
+        (chroma > 0.0).then_some(luma / chroma)
     }
 }
 

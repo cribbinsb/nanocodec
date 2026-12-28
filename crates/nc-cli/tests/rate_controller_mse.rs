@@ -16,8 +16,7 @@ use nc_encoder::{
     CodeDecision, Codec, CodecBackend, Decision, Encoder, EncoderConfig, Feedback, FrameParams,
     FrameRate, ParamOverrides, RateConfig, RateControl, RateControlConfig, Retry, StreamSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const WIDTH: usize = 128;
@@ -51,7 +50,7 @@ struct Probe {
     asks: bool,
     maps: bool,
     referenced: bool,
-    seen: Rc<RefCell<Kept>>,
+    seen: Arc<Mutex<Kept>>,
 }
 
 impl RateControl for Probe {
@@ -69,7 +68,7 @@ impl RateControl for Probe {
 
     fn feedback(&mut self, event: Feedback<'_>) -> Option<Retry> {
         if let Feedback::Kept(_, stats) = event {
-            self.seen.borrow_mut().push((
+            self.seen.lock().unwrap().push((
                 self.referenced,
                 stats.luma_mse,
                 stats.refreshed_cells.is_some(),
@@ -112,12 +111,12 @@ fn kept_mse<B: CodecBackend>(codec: Codec, asks: bool, maps: bool) -> (Kept, Vec
         params: no_block_terms(),
     };
     let mut encoder = Encoder::<B>::new(config).unwrap();
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let probe = Probe {
         asks,
         maps,
         referenced: false,
-        seen: Rc::clone(&seen),
+        seen: Arc::clone(&seen),
     };
     encoder
         .set_rate_controller(Box::new(probe), RateControlConfig::new(500_000))
@@ -126,7 +125,7 @@ fn kept_mse<B: CodecBackend>(codec: Codec, asks: bool, maps: bool) -> (Kept, Vec
     for index in 0..FRAMES {
         stream.extend_from_slice(&encoder.encode(&frame(index)).data);
     }
-    let seen = seen.borrow().clone();
+    let seen = seen.lock().unwrap().clone();
     (seen, stream)
 }
 

@@ -15,9 +15,10 @@ set -euo pipefail
 
 # Dependency order: each crate after everything it depends on.
 CRATES=(
-  nanocodec-common nanocodec-rtp nanocodec-dsp nanocodec-analysis nanocodec-encoder
+  nanocodec-common nanocodec-rtp nanocodec-mux nanocodec-dsp nanocodec-analysis
+  nanocodec-encoder
   nanocodec-h264 nanocodec-hevc nanocodec-vvc nanocodec-av1 nanocodec-vp9 nanocodec-av2
-  nanocodec nanocodec-capi nanocodec-cli nanocodec-web
+  nanocodec-decoder nanocodec nanocodec-capi nanocodec-cli nanocodec-web
 )
 INDEX=https://index.crates.io
 # Seconds to wait for a published crate to appear in the index.

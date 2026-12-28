@@ -24,7 +24,7 @@ use filters::{Ccso, Cdef, Deblock, Gdf};
 use global_motion::GlobalMotion;
 use nc_common::decode::{BitReader, DecodeError, Result};
 use restoration::Restoration;
-use std::rc::Rc;
+use std::sync::Arc;
 
 mod coding_tools;
 mod reference_syntax;
@@ -489,7 +489,7 @@ pub enum Parsed {
 #[derive(Debug, Clone, Default)]
 pub struct SlotHeader {
     /// The frame's header.
-    pub header: Rc<FrameHeader>,
+    pub header: Arc<FrameHeader>,
     /// Identity of the decoded frame.
     pub frame: u32,
 }
@@ -579,8 +579,68 @@ pub fn parse(context: &Context<'_>, bits: &mut BitReader<'_>, trace: Trace<'_>) 
     parser.parse()
 }
 
+/// What a frame header says on its own, without the reference slots: up to
+/// `refresh_frame_flags`, and the size where that names none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outline {
+    /// `refresh_frame_flags`.
+    pub refresh: u16,
+    /// Output now or later ([`FrameHeader::is_shown`]).
+    pub shown: bool,
+    /// Width and height; `None` when a reference may give them.
+    pub size: Option<(u32, u32)>,
+}
+
+/// The [`Outline`] of the frame header at `bits` (as [`parse`] takes it),
+/// whatever `context.slots` hold; `None` for headers that say little without
+/// them: those that show an existing frame or copy one (bridge frames).
+/// # Errors
+/// Truncation and out-of-range fields.
+pub fn outline(context: &Context<'_>, bits: &mut BitReader<'_>) -> Result<Option<Outline>> {
+    if matches!(
+        context.obu_type,
+        obu_type::SHOW_EXISTING | obu_type::LEADING_SHOW_EXISTING | obu_type::BRIDGE
+    ) {
+        return Ok(None);
+    }
+    let mut parser = Parser {
+        context,
+        bits,
+        trace: &mut |_, _| {},
+        multi_frame_header: None,
+    };
+    parser.ids()?;
+    let mut header = parser.frame();
+    parser.frame_type(&mut header)?;
+    parser.order_and_primary(&mut header)?;
+    parser.refresh(&mut header)?;
+    let sized_by_itself = header.is_intra() || !header.frame_size_override;
+    let size = if sized_by_itself {
+        Some(parser.own_size(&header)?)
+    } else {
+        None
+    };
+    Ok(Some(Outline {
+        refresh: header.refresh,
+        shown: header.is_shown(),
+        size,
+    }))
+}
+
 impl Parser<'_, '_, '_, '_> {
-    fn parse(&mut self) -> Result<Parsed> {
+    /// An empty header of the OBU's type and layers.
+    fn frame(&self) -> FrameHeader {
+        FrameHeader {
+            obu_type: self.context.obu_type,
+            temporal_layer: self.context.temporal_layer,
+            embedded_layer: self.context.embedded_layer,
+            ..FrameHeader::default()
+        }
+    }
+
+    /// The multi-frame header the frame names, if any, and its sequence
+    /// header, which must be the active one.
+    fn ids(&mut self) -> Result<()> {
         let kind = self.context.obu_type;
         // `mfh_id`: zero, the header codes its fields itself (AVM
         // `setup_multiframe_header_id`, `setup_sequence_header_id`).
@@ -610,6 +670,12 @@ impl Parser<'_, '_, '_, '_> {
         if sequence_id != u32::from(self.sequence().id) {
             return Err(DecodeError::Malformed("AV2 frame sequence id"));
         }
+        Ok(())
+    }
+
+    fn parse(&mut self) -> Result<Parsed> {
+        let kind = self.context.obu_type;
+        self.ids()?;
         // The slot a bridge frame copies (AVM `read_uncompressed_header`).
         let bridge_slot = if kind == obu_type::BRIDGE {
             let slot = self
@@ -627,12 +693,7 @@ impl Parser<'_, '_, '_, '_> {
         ) {
             return self.show_existing().map(Parsed::ShowExisting);
         }
-        let mut header = FrameHeader {
-            obu_type: kind,
-            temporal_layer: self.context.temporal_layer,
-            embedded_layer: self.context.embedded_layer,
-            ..FrameHeader::default()
-        };
+        let mut header = self.frame();
         self.frame_type(&mut header)?;
         if let Some(slot) = bridge_slot {
             return self
@@ -795,6 +856,22 @@ impl Parser<'_, '_, '_, '_> {
         Ok(())
     }
 
+    /// The frame size no reference gives: coded, the multi-frame header's, or
+    /// the sequence maximum.
+    fn own_size(&mut self, header: &FrameHeader) -> Result<(u32, u32)> {
+        let sequence = self.sequence();
+        if header.frame_size_override {
+            return Ok((
+                self.bits.read_bits(u32::from(sequence.width_bits))? + 1,
+                self.bits.read_bits(u32::from(sequence.height_bits))? + 1,
+            ));
+        }
+        Ok(self
+            .multi_frame_header
+            .and_then(|named| named.size)
+            .unwrap_or((sequence.max_width, sequence.max_height)))
+    }
+
     /// The frame size: a reference's, coded, or the sequence maximum.
     fn frame_size(&mut self, header: &mut FrameHeader) -> Result<()> {
         let sequence = self.sequence();
@@ -810,14 +887,7 @@ impl Parser<'_, '_, '_, '_> {
         }
         let (width, height) = match size {
             Some(size) => size,
-            None if header.frame_size_override => (
-                self.bits.read_bits(u32::from(sequence.width_bits))? + 1,
-                self.bits.read_bits(u32::from(sequence.height_bits))? + 1,
-            ),
-            None => self
-                .multi_frame_header
-                .and_then(|named| named.size)
-                .unwrap_or((sequence.max_width, sequence.max_height)),
+            None => self.own_size(header)?,
         };
         header.width = width;
         header.height = height;

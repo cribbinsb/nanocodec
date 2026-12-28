@@ -27,7 +27,15 @@
 //! SVT-AV1 and libaom `kf_max_dist` also count from the last key). Why: a
 //! scheduled key a few frames after a forced one refreshes a picture just
 //! refreshed, and its bits buy nothing. A scheduled key keeps the time grid,
-//! so late captures do not drift it. This is the one source of the frames to
+//! so late captures do not drift it.
+//!
+//! A new interval (`Encoder::set_key_interval`) counts from the last key, for
+//! the inputs given after the change: where it has already passed, the next
+//! one is due. The first scheduled key after the change restarts the schedule,
+//! as a requested one does: an overdue key falls anywhere on the new grid, and
+//! must serve a whole interval, not what is left of a period of it.
+//!
+//! This is the one source of the frames to
 //! the next key: the encoder's frame types, its run-up to a key and rate
 //! control's key planning all read it, each input's as one horizon
 //! ([`KeyClock::horizon`], `Encoder::key_horizon`).
@@ -51,6 +59,12 @@ pub(crate) struct KeyClock {
     /// The nominal interval changed: the next coded input re-measures the
     /// period served at the new rate (`set_nominal`).
     remeasure: bool,
+    /// The last key coded, which a new interval counts from.
+    last_key: Option<FrameTime>,
+    /// From a change of the interval to the next key: the ordinal of the first
+    /// input given after the change. An earlier one, still waiting to be coded
+    /// (`structure.delay_frames`), was judged when it was given and is no key.
+    changed_from: Option<u64>,
 }
 
 impl KeyClock {
@@ -60,7 +74,24 @@ impl KeyClock {
             origin: None,
             last_period: 0,
             remeasure: false,
+            last_key: None,
+            changed_from: None,
         }
+    }
+
+    /// The period is another from input `ordinal` on: it counts from the last
+    /// key. Before the first key nothing has passed and nothing changes here.
+    pub fn change_period(&mut self, ordinal: u64) {
+        if let Some(key) = self.last_key {
+            self.origin = Some(key);
+            self.last_period = 0;
+            self.changed_from = Some(ordinal);
+        }
+    }
+
+    /// Whether input `at` was given before the interval changed.
+    fn precedes_change(&self, at: FrameTime) -> bool {
+        self.changed_from.is_some_and(|from| at.ordinal < from)
     }
 
     /// Timestamped inputs from now on are measured in nominal intervals of
@@ -98,10 +129,13 @@ impl KeyClock {
     /// The last period served once input `at` is coded: the one it falls
     /// in, or a later one already served (a capture time behind the last
     /// key's never serves a deadline twice); after a frame rate change, the
-    /// one it falls in (`set_nominal`).
+    /// one it falls in (`set_nominal`). An input given before a change of the
+    /// interval serves no deadline of the new one.
     fn served_once_coded(&self, at: FrameTime, period_frames: u64) -> u64 {
         let period = self.elapsed(at) / period_frames;
-        if self.remeasure {
+        if self.precedes_change(at) {
+            self.last_period
+        } else if self.remeasure {
             period
         } else {
             self.last_period.max(period)
@@ -113,16 +147,20 @@ impl KeyClock {
     /// `period_frames` nominal frames after the last one served.
     pub fn is_due(&self, at: FrameTime, period_frames: u64) -> bool {
         self.origin.is_none()
-            || self.elapsed(at) >= Self::deadline_after(self.last_period, period_frames)
+            || (!self.precedes_change(at)
+                && self.elapsed(at) >= Self::deadline_after(self.last_period, period_frames))
     }
 
     /// Nominal frames from input `at`, once coded, to the next scheduled
     /// key: the next deadline not yet served once `at` serves its own, so
     /// an input whose capture time falls behind a key already coded counts
-    /// to the deadline after that key, not to the one it served.
+    /// to the deadline after that key, not to the one it served. At least 1:
+    /// where a new interval has already passed, the next input is the key.
     pub fn frames_to_next(&self, at: FrameTime, period_frames: u64) -> u64 {
         let served = self.served_once_coded(at, period_frames);
-        Self::deadline_after(served, period_frames).saturating_sub(self.elapsed(at))
+        Self::deadline_after(served, period_frames)
+            .saturating_sub(self.elapsed(at))
+            .max(1)
     }
 
     /// The horizon of input `at` once coded: nominal frames from it to the
@@ -130,12 +168,13 @@ impl KeyClock {
     /// none, intra refresh replacing keys; `None` then). A key that
     /// `restarts` the schedule (unscheduled: requested, a scene cut) serves
     /// a whole period, as its restart will count it (period 60, a request at
-    /// 55: 60, the next key at 115). Any other input, a scheduled key captured
+    /// 55: 60, the next key at 115), and so does the first scheduled key after
+    /// a change of the period. Any other input, a scheduled key captured
     /// late included, serves the rest of the grid's period, which a scheduled
     /// key keeps (at nominal position 63: 57, the next key at 120).
     pub fn horizon(&self, at: FrameTime, period_frames: u64, restarts: bool) -> Option<u64> {
         (period_frames != u64::MAX && period_frames > 0).then(|| {
-            if restarts {
+            if restarts || self.restarts_after_change(at, period_frames) {
                 period_frames
             } else {
                 self.frames_to_next(at, period_frames)
@@ -143,11 +182,24 @@ impl KeyClock {
         })
     }
 
-    /// Input `at` was coded.
+    /// Whether input `at` is the first scheduled key after a change of the
+    /// period, which restarts the schedule (module doc).
+    fn restarts_after_change(&self, at: FrameTime, period_frames: u64) -> bool {
+        self.changed_from.is_some() && self.is_due(at, period_frames)
+    }
+
+    /// Input `at` was coded; one that is due, as the key.
     pub fn coded(&mut self, at: FrameTime, period_frames: u64) {
-        self.last_period = self.served_once_coded(at, period_frames);
+        if self.restarts_after_change(at, period_frames) {
+            self.restart(at);
+        } else {
+            if self.is_due(at, period_frames) {
+                self.last_key = Some(at);
+            }
+            self.last_period = self.served_once_coded(at, period_frames);
+            self.origin.get_or_insert(at);
+        }
         self.remeasure = false;
-        self.origin.get_or_insert(at);
     }
 
     /// Input `at` was coded as a key that was not scheduled (requested, a
@@ -155,6 +207,8 @@ impl KeyClock {
     pub fn restart(&mut self, at: FrameTime) {
         self.origin = Some(at);
         self.last_period = 0;
+        self.last_key = Some(at);
+        self.changed_from = None;
     }
 }
 
@@ -374,6 +428,77 @@ mod tests {
         clock.set_nominal(2 * NOMINAL_US);
         assert!(!clock.is_due(input(29, None), PERIOD));
         assert!(clock.is_due(input(30, None), PERIOD));
+    }
+
+    /// The keys of untimed inputs `from..to`, coding each, at `period`.
+    fn code(clock: &mut KeyClock, inputs: std::ops::Range<u64>, period: u64) -> Vec<u64> {
+        inputs
+            .filter(|&i| {
+                let at = input(i, None);
+                let due = clock.is_due(at, period);
+                clock.coded(at, period);
+                due
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_new_period_counts_from_the_last_key() {
+        // Longer, changed at 40: the last key was 30.
+        let mut clock = KeyClock::new(NOMINAL_US);
+        assert_eq!(code(&mut clock, 0..40, 30), [0, 30]);
+        clock.change_period(40);
+        assert_eq!(clock.horizon(input(40, None), 50, false), Some(40));
+        assert_eq!(code(&mut clock, 40..200, 50), [80, 130, 180]);
+        // Shorter, not yet passed.
+        clock.change_period(200);
+        assert_eq!(code(&mut clock, 200..230, 25), [205]);
+    }
+
+    #[test]
+    fn a_period_already_passed_makes_the_next_input_due() {
+        // At 100, 100 inputs after the key: the key at 100 serves a whole new
+        // period, though the grid from 0 has a place at 120.
+        let mut clock = coded_through(50);
+        clock.change_period(51);
+        code(&mut clock, 51..100, 300);
+        clock.change_period(100);
+        let at = input(100, None);
+        assert!(clock.is_due(at, 30));
+        assert_eq!(clock.horizon(at, 30, false), Some(30));
+        assert_eq!(code(&mut clock, 100..170, 30), [100, 130, 160]);
+    }
+
+    #[test]
+    fn an_input_given_before_the_change_is_no_key() {
+        // Input 50 waits when the period becomes 20; 51 is the key, and 50
+        // knows it is next.
+        let mut clock = coded_through(49);
+        clock.change_period(51);
+        let waiting = input(50, None);
+        assert!(!clock.is_due(waiting, 20));
+        assert_eq!(clock.horizon(waiting, 20, false), Some(1));
+        clock.coded(waiting, 20);
+        assert_eq!(code(&mut clock, 51..80, 20), [51, 71]);
+    }
+
+    #[test]
+    fn a_new_period_follows_capture_time() {
+        // Every other capture skipped, from a key at 60.
+        let mut clock = KeyClock::new(NOMINAL_US);
+        let at = |i: u64| input(i, Some(2 * i as i64 * NOMINAL_US));
+        let mut keys = Vec::new();
+        for i in 0..100 {
+            let period = if i < 35 { 30 } else { 60 };
+            if i == 35 {
+                clock.change_period(i);
+            }
+            if clock.is_due(at(i), period) {
+                keys.push(i);
+            }
+            clock.coded(at(i), period);
+        }
+        assert_eq!(keys, [0, 15, 30, 60, 90]);
     }
 
     #[test]

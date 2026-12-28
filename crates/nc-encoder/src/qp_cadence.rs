@@ -290,10 +290,14 @@ impl QpCadence {
     }
 
     /// The distances from the last key of the cadence cycle holding the
-    /// frame `distance` frames after it (`distance >= 1`), in coding order.
+    /// frame `distance` frames after it, in coding order. Distance 0 is an anchor
+    /// (`ltr.rs`), which restarts the cadence: the base picture of the cycle it opens.
     pub fn cycle(&self, distance: u64) -> std::ops::RangeInclusive<u64> {
         let (boosted, origin) = self.period_at(distance);
         let period = boosted.map_or(1, HqChunks::period);
+        if distance == 0 {
+            return 0..=period - 1;
+        }
         let start = origin + (distance - origin - 1) / period * period;
         start + 1..=start + period
     }

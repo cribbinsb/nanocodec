@@ -1,6 +1,6 @@
 //! The encoder's mid-stream changes, as a live caller makes them between
-//! frames: `--rate-change`, `--resize`, `--intra-refresh-change` and
-//! `--keyframe`, parsed and applied before the input frame each names.
+//! frames: `--rate-change`, `--resize`, `--key-interval-change`,
+//! `--intra-refresh-change` and `--keyframe`, parsed and applied before the input frame each names.
 
 use nc_encoder::{CodecBackend, Encoder, IntraRefresh};
 
@@ -29,12 +29,22 @@ pub(crate) fn parse_resizes(args: &[String]) -> Result<Vec<(u32, usize, usize)>,
 
 /// Every `--intra-refresh-change FRAME:FRAMES`, in frame order.
 pub(crate) fn parse_refresh_changes(args: &[String]) -> Result<Vec<(u32, u32)>, String> {
+    parse_frame_counts(args, "--intra-refresh-change")
+}
+
+/// Every `--key-interval-change FRAME:N`, in frame order.
+pub(crate) fn parse_key_interval_changes(args: &[String]) -> Result<Vec<(u32, u32)>, String> {
+    parse_frame_counts(args, "--key-interval-change")
+}
+
+/// Every `flag FRAME:FRAMES`, in frame order.
+fn parse_frame_counts(args: &[String], flag: &str) -> Result<Vec<(u32, u32)>, String> {
     let mut changes = args
         .windows(2)
-        .filter(|pair| pair[0] == "--intra-refresh-change")
+        .filter(|pair| pair[0] == flag)
         .map(|pair| {
             let spec = pair[1].as_str();
-            let bad = || format!("bad --intra-refresh-change {spec} (FRAME:FRAMES)");
+            let bad = || format!("bad {flag} {spec} (FRAME:FRAMES)");
             let (frame, frames) = spec.split_once(':').ok_or_else(bad)?;
             Ok((
                 frame.parse().map_err(|_| bad())?,
@@ -62,11 +72,12 @@ pub(crate) fn parse_keyframes(args: &[String]) -> Result<Vec<u32>, String> {
 }
 
 /// The mid-stream changes (`--rate-change`, `--resize`, `--intra-refresh-change`,
-/// `--keyframe`) still to apply.
+/// `--key-interval-change`, `--keyframe`) still to apply.
 pub(crate) struct PendingChanges<'a> {
     rate: std::iter::Peekable<std::slice::Iter<'a, rate_control::RateChange>>,
     resize: std::iter::Peekable<std::slice::Iter<'a, (u32, usize, usize)>>,
     refresh: std::iter::Peekable<std::slice::Iter<'a, (u32, u32)>>,
+    key_interval: std::iter::Peekable<std::slice::Iter<'a, (u32, u32)>>,
     keyframes: std::iter::Peekable<std::slice::Iter<'a, u32>>,
 }
 
@@ -76,6 +87,7 @@ impl<'a> PendingChanges<'a> {
             rate: args.rate_changes.iter().peekable(),
             resize: args.resizes.iter().peekable(),
             refresh: args.refresh_changes.iter().peekable(),
+            key_interval: args.key_interval_changes.iter().peekable(),
             keyframes: args.keyframes.iter().peekable(),
         }
     }
@@ -100,6 +112,11 @@ impl<'a> PendingChanges<'a> {
             let refresh = (frames > 0).then_some(IntraRefresh { period: frames });
             encoder
                 .set_intra_refresh(refresh)
+                .map_err(|error| error.to_string())?;
+        }
+        while let Some(&(_, frames)) = self.key_interval.next_if(|change| change.0 <= index) {
+            encoder
+                .set_key_interval(frames)
                 .map_err(|error| error.to_string())?;
         }
         // A request, as BrowserEncoder::request_keyframe: rate-control history is kept.

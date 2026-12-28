@@ -1,0 +1,173 @@
+{
+ "rule": "seeded draw, one per family, at least 38 s: static 12, crowd 5, bodycam 7, from pool and independent_long",
+ "clips": [
+  {
+   "name": "pool_chad_3_086",
+   "file": "pool/pool_chad_3_086.mp4",
+   "width": 1280,
+   "height": 720,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_otw_homes_00168",
+   "file": "pool/pool_otw_homes_00168.mp4",
+   "width": 1080,
+   "height": 720,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_fit_static_meva_school330_540p",
+   "file": "pool/pool_fit_static_meva_school330_540p.mp4",
+   "width": 960,
+   "height": 540,
+   "content_class": "static"
+  },
+  {
+   "name": "indl_base_clip2",
+   "file": "independent_long/indl_base_clip2.mp4",
+   "width": 1280,
+   "height": 720,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_static_otw_homes_00323",
+   "file": "pool/pool_static_otw_homes_00323.mp4",
+   "width": 960,
+   "height": 540,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_external_meva_bus_detail_720p_540p",
+   "file": "pool/pool_external_meva_bus_detail_720p_540p.mp4",
+   "width": 960,
+   "height": 540,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_static_cam29_360p",
+   "file": "pool/pool_static_cam29_360p.mp4",
+   "width": 640,
+   "height": 360,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_external_otw_portrait_static_720p_540p",
+   "file": "pool/pool_external_otw_portrait_static_720p_540p.mp4",
+   "width": 304,
+   "height": 540,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_meva_admin_g326",
+   "file": "pool/pool_meva_admin_g326.mp4",
+   "width": 644,
+   "height": 360,
+   "content_class": "static"
+  },
+  {
+   "name": "indl_cevo_april25_inof_ld_in_light_ffcam_002",
+   "file": "independent_long/indl_cevo_april25_inof_ld_in_light_ffcam_002.mp4",
+   "width": 1274,
+   "height": 720,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_static_chirla_s024c2_360p",
+   "file": "pool/pool_static_chirla_s024c2_360p.mp4",
+   "width": 540,
+   "height": 360,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_meva_bus_g506",
+   "file": "pool/pool_meva_bus_g506.mp4",
+   "width": 644,
+   "height": 360,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_meva_school_g336",
+   "file": "pool/pool_meva_school_g336.mp4",
+   "width": 640,
+   "height": 360,
+   "content_class": "crowd"
+  },
+  {
+   "name": "pool_crowd_mot20_02_540p",
+   "file": "pool/pool_crowd_mot20_02_540p.mp4",
+   "width": 960,
+   "height": 540,
+   "content_class": "crowd"
+  },
+  {
+   "name": "indl_cctv_ukof_hd_indoor_light_ohcam_002_under100mb",
+   "file": "independent_long/indl_cctv_ukof_hd_indoor_light_ohcam_002_under100mb.mp4",
+   "width": 1280,
+   "height": 720,
+   "content_class": "crowd"
+  },
+  {
+   "name": "indl_otw_homes_00120",
+   "file": "independent_long/indl_otw_homes_00120.mp4",
+   "width": 360,
+   "height": 640,
+   "content_class": "crowd"
+  },
+  {
+   "name": "pool_towncentre",
+   "file": "pool/pool_towncentre.mp4",
+   "width": 640,
+   "height": 360,
+   "content_class": "crowd"
+  },
+  {
+   "name": "pool_bodycam_knife_drawn_05",
+   "file": "pool/pool_bodycam_knife_drawn_05.mp4",
+   "width": 960,
+   "height": 540,
+   "content_class": "bodycam"
+  },
+  {
+   "name": "pool_bodycam_antare_pub_garden",
+   "file": "pool/pool_bodycam_antare_pub_garden.mp4",
+   "width": 960,
+   "height": 720,
+   "content_class": "bodycam"
+  },
+  {
+   "name": "pool_bodycam_bwcvi_video81",
+   "file": "pool/pool_bodycam_bwcvi_video81.mp4",
+   "width": 960,
+   "height": 540,
+   "content_class": "bodycam"
+  },
+  {
+   "name": "pool_fit_bodycam_foodvan_a_360p",
+   "file": "pool/pool_fit_bodycam_foodvan_a_360p.mp4",
+   "width": 640,
+   "height": 360,
+   "content_class": "bodycam"
+  },
+  {
+   "name": "pool_fit_bodycam_bwc116_360p",
+   "file": "pool/pool_fit_bodycam_bwc116_360p.mp4",
+   "width": 640,
+   "height": 360,
+   "content_class": "bodycam"
+  },
+  {
+   "name": "indl_mot_mot17_05",
+   "file": "independent_long/indl_mot_mot17_05.mp4",
+   "width": 640,
+   "height": 480,
+   "content_class": "bodycam"
+  },
+  {
+   "name": "pool_bodycam_bwc_video118",
+   "file": "pool/pool_bodycam_bwc_video118.mp4",
+   "width": 640,
+   "height": 360,
+   "content_class": "bodycam"
+  }
+ ]
+}

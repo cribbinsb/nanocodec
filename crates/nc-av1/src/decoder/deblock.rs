@@ -177,6 +177,11 @@ impl PlaneSides {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct AreaMark([usize; 2]);
 
+/// Most bytes of an [`EdgeMap`] per 4x4 unit of luma, for luma and full-size
+/// chroma: a transform's area, in a vector that may take twice its need, and
+/// its two sides.
+pub(super) const UNIT_BYTES: usize = 2 * (2 * size_of::<Area>() + 2 * size_of::<Side>());
+
 /// The edge state of a frame, reused across frames.
 #[derive(Debug, Default)]
 pub(super) struct EdgeMap {

@@ -24,13 +24,26 @@
 //! restarts the layer pattern as a T0 frame refreshing every short-term
 //! slot.
 //!
+//! # Anchors (`ltr.anchor_interval`)
+//!
+//! A recording is read at any moment, and only a key frame lets decoding begin.
+//! With anchors the long-term reference is always the last key frame, and from time to
+//! time a recovery frame is coded although nothing was lost: it reads the key alone and refreshes every short-term slot. So a reader
+//! decodes the key, the anchor before the wanted picture, and what follows it, and
+//! leaves out all between the key and the anchor; keys can then be rare. The second
+//! reference (`second_reference.rs`), where the stream has one, is the key too.
+//! They are `ltr.anchor_interval` frames apart where they are cheap and up to
+//! `ltr.anchor_max_interval` where they are not, and a key that no longer helps them is
+//! renewed before its time (`anchor_schedule.rs`).
+//!
 //! Frame indices are the coded-frame indices of `FrameMetadata::index`.
 
 use nc_analysis::link::{ReferenceLink, SlotMask};
 
+use crate::anchor_schedule::{AnchorSchedule, Due};
 use crate::config::EncoderConfig;
 use crate::delay::delays_output;
-use crate::params::LtrParams;
+use crate::params::{LtrParams, ParamOverrides};
 use crate::rate_control::api::TemporalPattern;
 use crate::structure::{
     FrameReferences, STRUCTURE_SLOTS, longest_reference_distance, reference_slots,
@@ -74,10 +87,24 @@ fn long_term_age_limit(intra_period: u32) -> u64 {
     (u64::from(intra_period) + 1).min(MAX_REFERENCE_AGE)
 }
 
-/// Whether `config` asks for a long-term reference (`ltr.interval` > 0).
+/// Whether `config` asks for a long-term reference: one with receiver feedback
+/// ([`long_term_feedback_requested`]) or anchors ([`anchors_requested`]).
 #[must_use]
 pub fn long_term_requested(config: &EncoderConfig) -> bool {
+    long_term_feedback_requested(config) || anchors_requested(&config.params)
+}
+
+/// Whether `config` asks for a long-term reference with receiver feedback
+/// (`ltr.interval` > 0).
+#[must_use]
+pub fn long_term_feedback_requested(config: &EncoderConfig) -> bool {
     LtrParams::from_overrides(&config.params).interval.round() as u32 > 0
+}
+
+/// Whether `params` ask for anchors (`ltr.anchor_interval` > 0).
+#[must_use]
+pub fn anchors_requested(params: &ParamOverrides) -> bool {
+    LtrParams::from_overrides(params).anchor_interval.round() as u32 > 0
 }
 
 /// Farthest back, in coded frames, the reference of any frame
@@ -93,7 +120,10 @@ pub fn reference_reach(config: &EncoderConfig) -> u64 {
     } else {
         in_order
     };
-    if long_term_requested(config) {
+    if anchors_requested(&config.params) {
+        // Whatever the key interval: it may change, and keys follow the inputs' times.
+        MAX_REFERENCE_AGE - 1
+    } else if long_term_requested(config) {
         short_term.max(long_term_age_limit(config.intra_period) - 1)
     } else {
         short_term
@@ -107,7 +137,8 @@ pub(crate) enum LtrAction {
     None,
     /// Also store it in the LTR slot.
     Mark,
-    /// Predict it from the acknowledged LTR (a loss was reported).
+    /// Predict it from the acknowledged LTR (a loss was reported), or as an
+    /// anchor from the key.
     Recover,
     /// Code a key frame (a loss was reported and no LTR can recover it).
     Key,
@@ -134,6 +165,9 @@ pub(crate) struct LongTermReference {
     /// Frames ahead that a mark must look so that no frame before the next one that
     /// can be marked finds the LTR too old.
     base_step: u64,
+    /// When anchors come, in a stream with them: the LTR is then the last key
+    /// frame and nothing else is marked.
+    anchors: Option<AnchorSchedule>,
 }
 
 impl LongTermReference {
@@ -149,6 +183,19 @@ impl LongTermReference {
             last_mark: 0,
             lost: None,
             base_step: 1,
+            anchors: None,
+        }
+    }
+
+    /// The last key frame in slot `slot`, and anchors `spacing.0` to `spacing.1`
+    /// frames apart, in a stream keyed every `intra_period` frames.
+    pub fn with_anchors(spacing: (u32, u32), slot: usize, intra_period: u32) -> Self {
+        let (shortest, longest) = (u64::from(spacing.0), u64::from(spacing.1));
+        Self {
+            anchors: Some(AnchorSchedule::new(shortest, longest)),
+            // The key frames due come by themselves; this is for a longer interval.
+            age_limit: MAX_REFERENCE_AGE,
+            ..Self::new(1, slot, intra_period)
         }
     }
 
@@ -179,12 +226,69 @@ impl LongTermReference {
         self.lost.is_some()
     }
 
+    /// What the anchors' schedule has frame `index`, or the next base-layer one, be.
+    fn anchor_due(&self, index: u64) -> Option<Due> {
+        self.anchors.as_ref()?.due(index)
+    }
+
+    /// The schedule of the anchors, if frame `index` is one to measure for it.
+    pub fn considers_anchor(&mut self, index: u64) -> Option<&mut AnchorSchedule> {
+        self.anchors
+            .as_mut()
+            .filter(|schedule| schedule.considers(index))
+    }
+
+    /// The input just measured for the anchors is not coded.
+    pub fn forget_anchor(&mut self) {
+        if let Some(schedule) = self.anchors.as_mut() {
+            schedule.forget();
+        }
+    }
+
+    /// The key frame anchors read, from frame `index`, in a stream with them.
+    pub fn key_link(&self, index: u64) -> Option<ReferenceLink> {
+        let held = self.held.filter(|_| self.codes_anchors())?;
+        let distance = u32::try_from(index.saturating_sub(held)).ok()?;
+        Some(ReferenceLink {
+            slot: self.slot,
+            distance: distance.max(1),
+        })
+    }
+
+    /// Whether the key frame anchors read is too old at frame `index` for a later
+    /// one to name.
+    fn key_expires(&self, index: u64) -> bool {
+        self.held.is_some_and(|held| {
+            let age = index.saturating_sub(held);
+            age > 0 && age + self.base_step >= self.age_limit
+        })
+    }
+
+    /// Whether frame `index` has to be coded in order: an anchor, or the key frame
+    /// that replaces one too old. Nothing shown before either may follow it.
+    pub fn cuts_at(&self, index: u64) -> bool {
+        self.anchor_due(index).is_some() || (self.codes_anchors() && self.key_expires(index))
+    }
+
     /// What to do with inter frame `index`, a base-layer frame if `base`
     /// (only those are marked); `Mark` and `Recover` must be followed by
     /// [`LongTermReference::coded`] once the frame is coded.
     pub fn action(&self, index: u64, base: bool) -> LtrAction {
         // With a frame of delay the picture held may be shown after this one.
         let age = |held: u64| index.saturating_sub(held);
+        if let (true, None, Some(_)) = (self.codes_anchors(), self.lost, self.held) {
+            return if !base {
+                LtrAction::None
+            } else if self.key_expires(index) {
+                LtrAction::Key
+            } else {
+                match self.anchor_due(index) {
+                    Some(Due::Key) => LtrAction::Key,
+                    Some(Due::Anchor) => LtrAction::Recover,
+                    None => LtrAction::None,
+                }
+            };
+        }
         match (self.lost, self.held) {
             (Some(lost), Some(held))
                 if self.acknowledged && held < lost && age(held) < self.age_limit =>
@@ -238,6 +342,11 @@ impl LongTermReference {
         }
     }
 
+    /// Whether its recovery frames are anchors (`ltr.anchor_interval`).
+    pub fn codes_anchors(&self) -> bool {
+        self.anchors.is_some()
+    }
+
     /// Frame `index` was coded: as a key frame (`key`, which every slot
     /// holds now), or as an inter frame after `action`.
     pub fn coded(&mut self, index: u64, key: bool, action: LtrAction) {
@@ -248,6 +357,9 @@ impl LongTermReference {
         }
         if key || action == LtrAction::Recover {
             self.lost = None;
+            if let Some(schedule) = self.anchors.as_mut() {
+                schedule.coded(index, key);
+            }
         }
     }
 
@@ -306,6 +418,27 @@ mod tests {
         // The LTR itself lost: no help.
         ltr.report_loss(0);
         assert_eq!(ltr.action(3, true), LtrAction::Key);
+    }
+
+    #[test]
+    fn anchors_read_the_key_at_their_interval() {
+        let mut ltr = LongTermReference::with_anchors((5, 5), FLAT_SLOT, INTRA_PERIOD);
+        ltr.coded(0, true, LtrAction::None);
+        let mut anchors = Vec::new();
+        for index in 1..=12 {
+            // Frame 5 is no base-layer frame: the anchor waits for the next one.
+            let action = ltr.action(index, index != 5);
+            if action == LtrAction::Recover {
+                let refs = ltr.apply(action, index, FrameReferences::FLAT);
+                assert_eq!(refs.reference.slot, FLAT_SLOT);
+                assert_eq!(u64::from(refs.reference.distance), index, "the key");
+                assert!(!refs.refresh.contains(FLAT_SLOT));
+                anchors.push(index);
+            }
+            ltr.coded(index, false, action);
+        }
+        assert_eq!(anchors, [6, 11]);
+        assert_eq!(ltr.action(MAX_REFERENCE_AGE - 1, true), LtrAction::Key);
     }
 
     #[test]

@@ -28,6 +28,10 @@ pub mod primaries {
     pub const BT601_625: u8 = 5;
     /// ITU-R BT.601 525-line (NTSC, SMPTE 170M).
     pub const BT601_525: u8 = 6;
+    /// SMPTE 240M.
+    pub const SMPTE_240: u8 = 7;
+    /// ITU-R BT.2020 and BT.2100.
+    pub const BT2020: u8 = 9;
 }
 
 /// Transfer characteristics code points (CICP §8.2) used by the presets
@@ -40,6 +44,14 @@ pub mod transfer {
     /// IEC 61966-2-1 sRGB (with BT.709 primaries and the identity matrix,
     /// AV1's sRGB colour config, §5.5.2).
     pub const SRGB: u8 = 13;
+    /// SMPTE 240M.
+    pub const SMPTE_240: u8 = 7;
+    /// ITU-R BT.2020, 10 bits (the same curve as BT.709).
+    pub const BT2020: u8 = 14;
+    /// SMPTE ST 2084 (BT.2100 PQ).
+    pub const PQ: u8 = 16;
+    /// BT.2100 hybrid log-gamma.
+    pub const HLG: u8 = 18;
 }
 
 /// Matrix coefficients code points (CICP §8.3) used by the presets.
@@ -52,6 +64,10 @@ pub mod matrix {
     pub const BT601: u8 = 5;
     /// ITU-R BT.601 525-line (SMPTE 170M).
     pub const BT601_525: u8 = 6;
+    /// SMPTE 240M.
+    pub const SMPTE_240: u8 = 7;
+    /// ITU-R BT.2020 non-constant luminance.
+    pub const BT2020: u8 = 9;
 }
 
 /// The three colour description code points.
@@ -71,6 +87,12 @@ impl ColourDescription {
         primaries: primaries::BT709,
         transfer: transfer::BT709,
         matrix: matrix::BT709,
+    };
+    /// Wide-gamut video: BT.2020 primaries, transfer (10 bits) and matrix.
+    pub const BT2020: Self = Self {
+        primaries: primaries::BT2020,
+        transfer: transfer::BT2020,
+        matrix: matrix::BT2020,
     };
     /// SD video, 525-line (NTSC) primaries, BT.601 matrix.
     pub const BT601_525: Self = Self {

@@ -471,7 +471,7 @@ impl SbSearchContext<'_, '_> {
             stored |= block.whole_sad != 0 || block.mv != Mv::ZERO;
         }
         let samples = (self.visible_blocks() * BLOCK_SAMPLES).max(1) as f32;
-        stored.then(|| total as f32 / samples)
+        stored.then_some(total as f32 / samples)
     }
 }
 

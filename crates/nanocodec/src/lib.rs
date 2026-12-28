@@ -4,11 +4,13 @@
 //!
 //! This crate is the front door of the workspace. It contains no codec
 //! logic: it re-exports the shared engine ([`encoder`], with [`Encoder`] and
-//! its configuration at the root), the picture types ([`common`]) and one
+//! its configuration at the root), the picture types ([`common`]), the decoder
+//! of any codec's streams ([`decoder`], with [`Decoder`] at the root) and one
 //! module per codec, each behind a cargo feature of the same name (`h264`,
 //! `hevc`, `vvc`, `av1`, `vp9`, `av2`; all on by default). A codec module
 //! holds that codec's [`CodecBackend`], which [`Encoder`] drives (the one
-//! encode path of every codec), and its decoder.
+//! encode path of every codec), and its decoder. The feature `mux` (on by
+//! default) adds MP4, Matroska and `WebM` writing.
 //!
 //! The encoders' streams are standard-conformant: 8-bit 4:2:0, forward
 //! prediction only, one slice or tile per frame. The decoders also decode
@@ -71,6 +73,13 @@
 //! # }
 //! ```
 //!
+//! # Recordings
+//!
+//! For video that is stored and read at any moment, `ltr.anchor_interval` makes key frames
+//! rare and keeps every picture quick to reach; `mux::Clip` names the packets a still or a
+//! clip needs. The example `stored_clip` records, takes a still and cuts a clip; the guide
+//! is `docs/stored-video.md`.
+//!
 //! [`preset_params`] gives the parameters of a named speed preset
 //! (`ultrafast` to `veryslow`) to put in [`EncoderConfig::params`].
 #![forbid(unsafe_code)]
@@ -78,15 +87,28 @@
 /// Picture buffers, borrowed raw frames, bit writing and errors
 /// (`nanocodec-common`).
 pub use nc_common as common;
+/// One decoder over every codec's: packets with their times in, pictures in
+/// display order out, from a codec and optionally a container's configuration
+/// record (`nanocodec-decoder`). [`Decoder`] is its type; each codec module has
+/// that codec's own decoder. [`PacketParser`] tells from a packet's headers
+/// whether decoding can begin there, whether it can be dropped, and its size;
+/// [`RegionScaler`] gives a region of a picture at any size, as I420 or RGB;
+/// [`stream_facts`] tells from a configuration record what the pictures are.
+pub use nc_decoder as decoder;
 /// The shared encoder engine: configuration, presets, rate control and the
 /// [`CodecBackend`] trait (`nanocodec-encoder`).
 pub use nc_encoder as encoder;
+/// MP4 (whole or in fragments), Matroska and `WebM` files of the streams, and
+/// their configuration records (`nanocodec-mux`).
+#[cfg(feature = "mux")]
+pub use nc_mux as mux;
 /// RTP payload formats for the streams: packetizers, depacketizers, the
 /// AV1 Dependency Descriptor and capture files (`nanocodec-rtp`); the
 /// encoder's layer description is `encoder::rtp_layer_frames`.
 pub use nc_rtp as rtp;
 
 pub use nc_common::{Picture, PlaneIndex, RawFrame};
+pub use nc_decoder::{Decoder, PacketParser, RegionScaler, stream_facts};
 pub use nc_encoder::{
     Codec, CodecBackend, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType,
     ParamOverrides, RateControlConfig, Speed, StreamSignal, preset_params,

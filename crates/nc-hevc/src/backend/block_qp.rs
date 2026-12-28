@@ -11,7 +11,7 @@
 
 use std::mem;
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::quantization::DefaultScaling;
 use super::quantization::FrameQuantization;
@@ -30,7 +30,7 @@ pub(super) struct QuantizationSettings {
     pub column_zero_scale: f32,
     pub pre_transform_zero_scale: f32,
     pub headroom_step: f32,
-    pub scaling: Option<Rc<DefaultScaling>>,
+    pub scaling: Option<Arc<DefaultScaling>>,
 }
 
 impl QuantizationSettings {

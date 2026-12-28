@@ -11,6 +11,10 @@
 //! `frame_num` gaps and slice data partitioning. That covers every profile
 //! but MBAFF frames with slice groups or data partitioning (Extended only).
 //!
+//! Decoding begins at an IDR picture or, in an open group of pictures, at an I
+//! picture whose access unit has an exact recovery point (§D.2.8); the pictures
+//! shown before that one are left out ([`Decoder::new`]).
+//!
 //! Module map:
 //! - parameter sets and headers: `sps`, `pps`, `scaling`, `slice`, `poc`,
 //!   `slice_groups` (FMO), `chroma` (the chroma format of the macroblock
@@ -29,6 +33,7 @@
 //!   (transform bypass), `deblock`, `switching` (the requantisation of SP
 //!   and SI slices);
 //! - `reader`: the RBSP bit reader;
+//! - `packet`: what an access unit's headers say without decoding it;
 //! - `stats`: coding-tool analysis (feature `analysis`;
 //!   `Decoder::collect_stats`).
 //!
@@ -55,6 +60,7 @@ mod mb;
 mod mbstate;
 mod mvpred;
 mod output;
+pub(crate) mod packet;
 mod partition;
 mod poc;
 mod pool;
@@ -63,6 +69,7 @@ mod reader;
 mod recon;
 mod sample;
 mod scaling;
+mod sei;
 mod slice;
 mod slice_data;
 mod slice_groups;
@@ -85,8 +92,8 @@ use nc_common::decode::{annex_b_units, unescape_rbsp};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
 use nc_common::{
-    BitDepths, ChromaFormat, ColourInfo, DecodedPicture, OutputPicture, Picture, PlaneViewMut,
-    ShownPicture,
+    BitDepths, ChromaFormat, ColourInfo, DecodeLimits, DecodedPicture, OutputPicture, Picture,
+    PlaneViewMut, ShownPicture,
 };
 
 use self::core::{Core, SliceData};
@@ -116,6 +123,7 @@ const NAL_PARTITION_C: u8 = 4;
 const NAL_IDR_SLICE: u8 = 5;
 const NAL_SPS: u8 = 7;
 const NAL_PPS: u8 = 8;
+const NAL_SEI: u8 = 6;
 /// Number of SPS and PPS ids (§7.4.2.1.1, §7.4.2.2).
 const SPS_IDS: usize = sps::MAX_SPS_ID as usize + 1;
 const PPS_IDS: usize = pps::MAX_PPS_ID as usize + 1;
@@ -166,6 +174,9 @@ pub struct Decoder {
     /// partition of the picture, the end of a [`Decoder::decode`] packet or
     /// [`Decoder::flush`] (partitions B and C are optional, §8.2.3).
     pending: Vec<PendingSlice>,
+    /// Whether the access unit so far has a recovery point where every
+    /// picture from it on, in output order, is exact ([`sei::is_exact_recovery_point`]).
+    recovery_point: bool,
 }
 
 impl Default for Decoder {
@@ -181,12 +192,17 @@ fn output_picture<T: H264Sample>(frame: DecodedFrame<T>) -> OutputPicture<T> {
         origin: frame.origin,
         size: frame.size,
         depths: frame.depths,
+        tag: frame.tag,
+        colour: frame.colour,
+        monochrome: frame.monochrome,
     }
 }
 
 impl Decoder {
     /// An empty decoder; the stream must start with parameter sets and an
-    /// IDR picture.
+    /// IDR picture, or an I picture with a recovery point (an open group of
+    /// pictures: those shown before the I picture predict from pictures before
+    /// it and are left out).
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -196,7 +212,41 @@ impl Decoder {
             ready: VecDeque::new(),
             shown: None,
             pending: Vec::new(),
+            recovery_point: false,
         }
+    }
+
+    /// Forget every picture and decode on from an IDR picture or a recovery
+    /// point ([`Self::new`]), anywhere in the stream, as a new decoder would: the parameter sets stay, and the picture
+    /// buffers for reuse.
+    pub fn restart(&mut self) {
+        self.pending.clear();
+        self.recovery_point = false;
+        self.ready.clear();
+        self.shown = None;
+        match &mut self.instance {
+            Instance::Eight(core) => **core = core.restarted(),
+            Instance::High(core) => **core = core.restarted(),
+        }
+    }
+
+    /// Keep to `limits` from the next picture on
+    /// ([`DecodeError::LimitExceeded`]).
+    pub fn set_limits(&mut self, limits: DecodeLimits) {
+        with_core!(&mut self.instance, core => core.allowance.set_limits(limits));
+    }
+
+    /// The time of the packets that follow, any number the caller likes: each
+    /// picture they start carries it to the output ([`nc_common::PacketTag::time`]).
+    pub fn set_time(&mut self, time: i64) {
+        with_core!(&mut self.instance, core => core.tag.time = time);
+    }
+
+    /// Whether the caller wants the pictures of the packets that follow (it
+    /// does until told otherwise). One it does not want is marked so in the
+    /// output ([`nc_common::PacketTag::wanted`]), or skipped when no other depends on it.
+    pub fn set_wanted(&mut self, wanted: bool) {
+        with_core!(&mut self.instance, core => core.tag.wanted = wanted);
     }
 
     /// Start collecting coding-tool analysis into `stats` (block records,
@@ -244,7 +294,7 @@ impl Decoder {
     /// Colour signalling of the active SPS (`None` before the first one).
     #[must_use]
     pub fn colour(&self) -> Option<ColourInfo> {
-        with_core!(&self.instance, core => core.active_sps.as_ref().map(|sps| sps.colour))
+        with_core!(&self.instance, core => core.active_sps.as_ref().map(|sps| sps.signal.colour.unwrap_or_default()))
     }
 
     /// Decode one access unit (Annex-B, one picture) of an 8-bit stream and
@@ -357,6 +407,31 @@ impl Decoder {
         Ok(())
     }
 
+    /// Decode one access unit given as its NAL units (several are fine: both
+    /// fields of a frame, for example), at any depth. Returns whether it holds
+    /// a coded picture, `false` for parameter sets alone; the pictures then due
+    /// are [`Decoder::next_output`]'s.
+    ///
+    /// # Errors
+    ///
+    /// As [`Decoder::push_nal`], and a picture whose slices are not all there.
+    pub fn decode_access_unit(&mut self, units: &[&[u8]]) -> Result<bool> {
+        for unit in units {
+            self.decode_unit(unit)?;
+        }
+        self.decode_pending()?;
+        with_core!(&mut self.instance, core => if core.in_picture() {
+            core.drop_current();
+            return Err(DecodeError::Malformed("packet ends inside a picture"));
+        });
+        Ok(units.iter().any(|unit| {
+            matches!(
+                unit[0] & NAL_TYPE_MASK,
+                NAL_SLICE | NAL_IDR_SLICE | NAL_PARTITION_A
+            )
+        }))
+    }
+
     /// The next picture in output order, if one is due.
     pub fn next_output(&mut self) -> Option<DecodedPicture> {
         self.ready.pop_front()
@@ -421,6 +496,10 @@ impl Decoder {
                     let (sps, pps) = self.parameter_sets(&rbsp)?;
                     self.slice(SliceData::Whole(&rbsp), (idr, nal_ref_idc), (&sps, &pps))?
                 }
+                NAL_SEI => {
+                    self.recovery_point |= sei::is_exact_recovery_point(&unescape_rbsp(payload)?);
+                    false
+                }
                 NAL_SPS => {
                     let sps = sps::parse(&unescape_rbsp(payload)?)?;
                     let id = sps.id as usize;
@@ -438,7 +517,7 @@ impl Decoder {
                     self.pps[id] = Some(Arc::new(pps));
                     false
                 }
-                // SEI, delimiters, end of sequence/stream, filler, SPS
+                // Delimiters, end of sequence/stream, filler, SPS
                 // extensions, auxiliary pictures and the SVC/MVC extension NAL
                 // units do not affect the primary pictures of these profiles.
                 _ => false,
@@ -554,6 +633,7 @@ impl Decoder {
         (idr, nal_ref_idc): (bool, u32),
         (sps, pps): (&Arc<Sps>, &Arc<Pps>),
     ) -> Result<bool> {
+        let recovery_point = std::mem::take(&mut self.recovery_point);
         if idr && nal_ref_idc == 0 {
             return Err(DecodeError::Malformed("IDR picture with nal_ref_idc 0"));
         }
@@ -563,7 +643,7 @@ impl Decoder {
             Instance::High(_) => !deep,
         };
         if switch {
-            if !idr {
+            if !(idr || recovery_point) {
                 // The core of this depth has no sequence: its IDR was lost.
                 return Err(DecodeError::MissingKey);
             }
@@ -571,14 +651,19 @@ impl Decoder {
             // The analysis being collected carries over to the new depth.
             #[cfg(feature = "analysis")]
             let stats = with_core!(&mut self.instance, core => core.stats.take());
+            let (tag, allowance) = with_core!(&mut self.instance, core => {
+                (core.tag, std::mem::take(&mut core.allowance))
+            });
             self.instance = if deep {
-                Instance::High(Box::new(Core::new()))
+                Instance::High(Box::new(Core::within(allowance)))
             } else {
-                Instance::Eight(Box::new(Core::new()))
+                Instance::Eight(Box::new(Core::within(allowance)))
             };
             #[cfg(feature = "analysis")]
             with_core!(&mut self.instance, core => core.stats = stats);
+            with_core!(&mut self.instance, core => core.tag = tag);
         }
+        with_core!(&mut self.instance, core => core.recovery_point = recovery_point);
         let params = (sps, pps);
         let ready = &mut self.ready;
         match &mut self.instance {

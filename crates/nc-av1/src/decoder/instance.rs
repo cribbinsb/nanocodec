@@ -19,7 +19,7 @@
 use nc_common::decode::DecodeError;
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
-use nc_common::{BitDepth, BitDepths, Picture, Sample, ShownFrame, ShownPicture};
+use nc_common::{BitDepth, BitDepths, DecodeLimits, Picture, Sample, ShownFrame, ShownPicture};
 use nc_dsp::Pixel;
 
 use super::{Core, obu, sequence};
@@ -92,6 +92,26 @@ impl Decoder {
         Ok(())
     }
 
+    /// Forget every frame and decode on from a key frame, anywhere in the
+    /// stream, as a new decoder would: the sequence header and the caller's
+    /// settings stay, and the picture buffers for reuse.
+    pub fn restart(&mut self) {
+        with_core!(self, core => core.restart());
+    }
+
+    /// Take the sequence header of `obus` (an `av1C` record's `configOBUs`),
+    /// for a stream whose key frames do not repeat it.
+    ///
+    /// # Errors
+    /// Malformed or unsupported OBUs.
+    pub fn configure(&mut self, obus: &[u8]) -> Result<(), DecodeError> {
+        self.prepare(obus)?;
+        match obu::sequence_header(obus)? {
+            Some(payload) => with_core!(self, core => core.sequence_header(payload)),
+            None => Ok(()),
+        }
+    }
+
     /// Start collecting coding-tool analysis into `stats` (block records,
     /// and per-frame tallies unless [`StreamStats::records_only`]) from the
     /// next frame on. Decoding is unchanged.
@@ -122,11 +142,12 @@ impl Decoder {
         with_core!(self, core => core.set_film_grain(apply));
     }
 
-    /// Refuse (`true`, the default) or decode frames beyond the level 6.3
-    /// size bound (AV1 Annex A.3) that guards untrusted input: lifted for
-    /// conformance streams, which exercise sizes up to the syntax's 65536.
-    pub fn set_size_limit(&mut self, limited: bool) {
-        with_core!(self, core => core.set_size_limit(limited));
+    /// Keep to `limits` from the next frame on
+    /// ([`DecodeError::LimitExceeded`]). Without a picture size limit frames
+    /// keep to the size and sides of level 6.3 (AV1 Annex A.3); with one, to it
+    /// alone: conformance streams exercise sizes up to the syntax's 65536.
+    pub fn set_limits(&mut self, limits: DecodeLimits) {
+        with_core!(self, core => core.set_limits(limits));
     }
 
     /// Select the operating point (AV1 §7.18, §6.4.1); see
@@ -283,6 +304,17 @@ impl Decoder {
     pub fn decode_any_depth(&mut self, temporal_unit: &[u8]) -> Result<bool, DecodeError> {
         self.prepare(temporal_unit)?;
         with_core!(self, core => core.decode_and_show(temporal_unit))
+    }
+
+    /// Decode a temporal unit whose picture nobody wants, of any depth, for the
+    /// frames that refer to it: a frame that refreshes no slot is skipped, and
+    /// the others get no film grain. Nothing is shown afterwards.
+    ///
+    /// # Errors
+    /// As [`Decoder::decode_any_depth`].
+    pub fn decode_unshown(&mut self, temporal_unit: &[u8]) -> Result<(), DecodeError> {
+        self.prepare(temporal_unit)?;
+        with_core!(self, core => core.decode_unshown(temporal_unit))
     }
 
     /// Whether the active sequence stores its samples in u16.

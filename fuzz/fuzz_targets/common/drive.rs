@@ -11,10 +11,13 @@ pub fn h264(data: &[u8]) {
     let Some((config, data)) = super::config(data) else {
         return;
     };
+    super::read_facts(&mut nc_h264::PacketParser::default(), config, data);
     let mut decoder = nc_h264::Decoder::new();
+    decoder.set_limits(config.limits);
     match config.mode {
         Mode::Browser => {
-            for packet in super::packets(data) {
+            for (at, packet) in super::packets(data).enumerate() {
+                decoder.set_wanted(config.wants(at));
                 if decoder.decode_shown(packet).is_ok() {
                     super::read_shown(decoder.shown());
                 }
@@ -49,10 +52,13 @@ pub fn hevc(data: &[u8]) {
     let Some((config, data)) = super::config(data) else {
         return;
     };
+    super::read_facts(&mut nc_hevc::PacketParser::default(), config, data);
     let mut decoder = nc_hevc::Decoder::new();
+    decoder.set_limits(config.limits);
     match config.mode {
         Mode::Browser => {
-            for packet in super::packets(data) {
+            for (at, packet) in super::packets(data).enumerate() {
+                decoder.set_wanted(config.wants(at));
                 if decoder.decode_shown(packet).is_ok() {
                     super::read_shown(decoder.shown());
                 }
@@ -88,10 +94,13 @@ pub fn vvc(data: &[u8]) {
     let Some((config, data)) = super::config(data) else {
         return;
     };
+    super::read_facts(&mut nc_vvc::PacketParser::default(), config, data);
     let mut decoder = nc_vvc::Decoder::new();
+    decoder.set_limits(config.limits);
     match config.mode {
         Mode::Browser => {
-            for packet in super::packets(data) {
+            for (at, packet) in super::packets(data).enumerate() {
+                decoder.set_wanted(config.wants(at));
                 if decoder.decode_shown(packet).is_ok() {
                     super::read_shown(decoder.shown());
                 }
@@ -129,14 +138,20 @@ pub fn av1(data: &[u8]) {
     let Some((config, data)) = super::config(data) else {
         return;
     };
+    super::read_facts(&mut nc_av1::PacketParser::default(), config, data);
     let mut decoder = nc_av1::Decoder::new();
-    decoder.set_film_grain(!config.skip_film_grain);
+    decoder.set_limits(config.limits);
+    decoder.set_film_grain(!config.leave_out);
     if decoder.set_operating_point(config.operating_point).is_err() {
         return;
     }
     match config.mode {
         Mode::Browser => {
-            for packet in super::packets(data) {
+            for (at, packet) in super::packets(data).enumerate() {
+                if !config.wants(at) {
+                    let _ = decoder.decode_unshown(packet);
+                    continue;
+                }
                 if decoder.decode_shown(packet).is_ok() {
                     super::read_shown(decoder.shown());
                 }
@@ -182,11 +197,17 @@ pub fn vp9(data: &[u8]) {
     let Some((config, data)) = super::config(data) else {
         return;
     };
+    super::read_facts(&mut nc_vp9::PacketParser::default(), config, data);
     let mut decoder = nc_vp9::Decoder::new();
+    decoder.set_limits(config.limits);
     decoder.set_base_only(config.operating_point > 0);
     match config.mode {
         Mode::Browser => {
-            for packet in super::packets(data) {
+            for (at, packet) in super::packets(data).enumerate() {
+                if !config.wants(at) {
+                    let _ = decoder.decode_unshown(packet);
+                    continue;
+                }
                 if decoder.decode_shown(packet).is_ok() {
                     super::read_shown(decoder.shown());
                 }
@@ -237,10 +258,13 @@ pub fn av2(data: &[u8]) {
     let Some((config, data)) = super::config(data) else {
         return;
     };
+    super::read_facts(&mut nc_av2::PacketParser::default(), config, data);
     let mut decoder = nc_av2::Decoder::default();
+    decoder.set_limits(config.limits);
     match config.mode {
         Mode::Browser => {
-            for packet in super::packets(data) {
+            for (at, packet) in super::packets(data).enumerate() {
+                decoder.set_wanted(config.wants(at));
                 if decoder.decode_unit(packet).is_ok() && decoder.next_output() {
                     super::read_shown(decoder.shown());
                 }
@@ -268,7 +292,9 @@ pub fn av2(data: &[u8]) {
                 }
                 Ok(())
             });
-            decoder.flush();
+            if decoder.flush().is_err() {
+                return;
+            }
             while decoder.next_output() {
                 super::read_shown(Some(decoder.shown().expect("an output is shown")));
             }

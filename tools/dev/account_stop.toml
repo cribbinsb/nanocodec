@@ -33,4 +33,8 @@
 #               (2026-12-16 $40.21, 2026-12-20 $21.15; the AWS bill shows under $1 for those days):
 #               nc_remote.py's end time now stops at the hard end. The ledger rows are left as
 #               booked until the owner decides.
-stop_usd = 255.71
+#   2026-12-26 ~10:30 UTC: "yes you may raise the limit", to the figure asked for: $15 more than
+#               booked ($249.91), for the asked-for features' tests -> $264.91 on the ledger.
+#   2026-12-28 ~10:45 UTC: "yes you can raise the limit", to the figure asked for: $10 more, for the
+#               0.17.0 release's checks and builds -> $274.91 on the ledger.
+stop_usd = 274.91

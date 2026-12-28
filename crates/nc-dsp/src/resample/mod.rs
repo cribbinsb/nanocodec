@@ -1,8 +1,10 @@
-//! Encoder-side picture resampling: a separable Lanczos-3 polyphase filter
-//! that scales one plane to any size (the source of a frame coded at a
-//! reduced size: AV1 superres, resolution switching, spatial scalability).
+//! Picture resampling: a separable Lanczos-3 polyphase filter that scales one
+//! plane, or a region of it ([`Span`]), to any size: the source of a frame
+//! coded at a reduced size (AV1 superres, resolution switching, spatial
+//! scalability), and a decoded picture's region at the size a caller wants
+//! (`nc_decoder::RegionScaler`).
 //!
-//! Not normative: decoders never resample with it. Each plane is mapped
+//! Not normative: no decoder predicts with it. Each plane is mapped
 //! centre to centre (`in = (out + 0.5) * in_size / out_size - 0.5`), the
 //! mapping the AV1 superres upscaler (§7.16) assumes for every plane. When
 //! downscaling, the kernel is stretched by the ratio so it also low-passes
@@ -21,6 +23,14 @@
 //! ([`Dsp::resample_rows_with`](crate::Dsp::resample_rows_with)) and keeps
 //! them, already at the output width, for the vertical pass over all of them
 //! ([`Dsp::resample_finish_with`](crate::Dsp::resample_finish_with)).
+//!
+//! A plan for a region ([`PlaneResampler::of_region`]) that makes it lower
+//! takes the vertical pass first instead: it filters whole vectors of the
+//! source's own rows, and the horizontal pass, whose taps every sample gathers
+//! anew, is left with the few output rows (1280x720 to 160x90 in I420: 9.9 M
+//! instructions for 16.8 M). The two orders round differently, so
+//! [`PlaneResampler::new`], on which coded streams depend, keeps the horizontal
+//! pass first.
 
 use nc_common::detmath::DetMath;
 pub(crate) mod kernels;
@@ -34,6 +44,30 @@ const LOBES: f64 = 3.0;
 /// Fixed-point precision of the filter weights.
 pub(crate) const WEIGHT_BITS: u32 = 14;
 pub(crate) const WEIGHT_ONE: i32 = 1 << WEIGHT_BITS;
+
+/// The part of a plane an output covers along one direction, in samples: it
+/// starts at the left (or top) edge of sample `start` and may begin and end
+/// inside one, as the chroma of an odd luma position does. It may end up to one
+/// output sample past the plane, whose last sample then goes on (the chroma of
+/// an odd output size).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Span {
+    /// Where it begins.
+    pub start: f64,
+    /// How far it reaches.
+    pub length: f64,
+}
+
+impl Span {
+    /// All `length` samples of a direction.
+    #[must_use]
+    pub fn whole(length: usize) -> Self {
+        Self {
+            start: 0.0,
+            length: length as f64,
+        }
+    }
+}
 
 /// The taps of one output sample along one direction: the first input
 /// sample (possibly outside the plane: positions are clamped to its edge)
@@ -65,15 +99,29 @@ pub(crate) struct VerticalTap {
     scalar: Taps,
 }
 
+/// Which pass of a plan goes first (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstPass {
+    Horizontal,
+    /// Over source rows this many samples apart, for which the vertical taps'
+    /// offsets are.
+    Vertical {
+        stride: usize,
+    },
+}
+
 /// Precomputed Lanczos-3 polyphase filter tables and reusable intermediate
 /// scratch buffers for scaling planes from `(in_w, in_h)` to `(out_w, out_h)`
 /// across many frames with zero per-call heap allocations.
 #[derive(Debug, Clone)]
 pub struct PlaneResampler {
+    /// Where the input window lies in the plane.
+    origin: (usize, usize),
     in_size: (usize, usize),
     out_size: (usize, usize),
     pub(crate) horizontal: Option<HorizontalPlan>,
     pub(crate) vertical: Option<Vec<VerticalTap>>,
+    first: FirstPass,
     pub(crate) scratch_rows: Vec<u8>,
     pub(crate) scratch_padded: Vec<u8>,
 }
@@ -86,38 +134,85 @@ impl PlaneResampler {
     ///
     /// If any width or height is zero.
     #[must_use]
-    pub fn new((in_w, in_h): (usize, usize), (out_w, out_h): (usize, usize)) -> Self {
-        assert!(
-            in_w > 0 && in_h > 0 && out_w > 0 && out_h > 0,
-            "PlaneResampler dimensions ({in_w}x{in_h} -> {out_w}x{out_h}) must be non-zero"
-        );
-        let horizontal = (in_w != out_w).then(|| build_horizontal(in_w, out_w));
-        let vertical = (in_h != out_h).then(|| build_vertical(in_h, out_h, out_w));
-        let scratch_rows = if vertical.is_some() {
-            vec![0u8; out_w * in_h]
+    pub fn new(in_size: (usize, usize), out_size: (usize, usize)) -> Self {
+        let whole = [Span::whole(in_size.0), Span::whole(in_size.1)];
+        Self::build(in_size, whole, out_size, FirstPass::Horizontal)
+    }
+
+    /// A plan for [`Dsp::resample_region`](crate::Dsp::resample_region) of a `plane`-sized plane that spans
+    /// `[across, down]`. The input is then the window of the plane at
+    /// [`Self::origin`] of [`Self::in_size`]: the region and the samples around
+    /// it that the filter reaches, up to the plane's edges.
+    ///
+    /// # Panics
+    ///
+    /// If any width or height is zero, or a span is empty or leaves the plane by
+    /// more than [`Span`] allows.
+    #[must_use]
+    pub fn of_region(plane: (usize, usize), spans: [Span; 2], output: (usize, usize)) -> Self {
+        let first = if spans[1].length > output.1 as f64 {
+            // The source's stride comes with it.
+            FirstPass::Vertical { stride: 0 }
         } else {
-            Vec::new()
+            FirstPass::Horizontal
+        };
+        Self::build(plane, spans, output, first)
+    }
+
+    fn build(
+        (plane_w, plane_h): (usize, usize),
+        [across, down]: [Span; 2],
+        (out_w, out_h): (usize, usize),
+        first: FirstPass,
+    ) -> Self {
+        assert!(
+            plane_w > 0 && plane_h > 0 && out_w > 0 && out_h > 0,
+            "PlaneResampler dimensions ({plane_w}x{plane_h} -> {out_w}x{out_h}) must be non-zero"
+        );
+        let across = Direction::new(plane_w, across, out_w);
+        let down = Direction::new(plane_h, down, out_h);
+        let (in_w, in_h) = (across.window, down.window);
+        let horizontal = across.taps.map(|taps| build_horizontal(taps, in_w));
+        let vertical = down.taps.map(|taps| build_vertical(taps, in_h, out_w));
+        let scratch_rows = match first {
+            FirstPass::Vertical { .. } if horizontal.is_some() => vec![0u8; in_w * out_h],
+            FirstPass::Horizontal if vertical.is_some() => vec![0u8; out_w * in_h],
+            _ => Vec::new(),
         };
         let scratch_padded = match &horizontal {
             Some(h) => vec![0u8; h.left_pad + in_w + h.right_pad],
             None => Vec::new(),
         };
         Self {
+            origin: (across.origin, down.origin),
             in_size: (in_w, in_h),
             out_size: (out_w, out_h),
             horizontal,
             vertical,
+            first,
             scratch_rows,
             scratch_padded,
         }
     }
 
-    /// Heap bytes of the plan's sample scratch: the horizontally resampled
-    /// rows awaiting the vertical pass (output width x input height, only
-    /// when the height changes) and one padded input row.
+    /// Heap bytes of the plan's sample scratch: the rows of the first pass
+    /// awaiting the second (the horizontally resampled ones: output width x input
+    /// height, only when the height changes) and one padded input row.
     #[must_use]
     pub fn scratch_bytes(&self) -> usize {
         self.scratch_rows.capacity() + self.scratch_padded.capacity()
+    }
+
+    /// Where the input lies in the plane: its first column and row.
+    #[must_use]
+    pub const fn origin(&self) -> (usize, usize) {
+        self.origin
+    }
+
+    /// Whether the output is the input itself, sample for sample.
+    #[must_use]
+    pub const fn is_copy(&self) -> bool {
+        self.horizontal.is_none() && self.vertical.is_none()
     }
 
     /// Input dimensions `(width, height)` this plan expects.
@@ -130,6 +225,55 @@ impl PlaneResampler {
     #[must_use]
     pub const fn out_size(&self) -> (usize, usize) {
         self.out_size
+    }
+
+    /// Whether the vertical pass goes first.
+    pub(crate) fn is_vertical_first(&self) -> bool {
+        self.first != FirstPass::Horizontal
+    }
+
+    /// Have the vertical taps' offsets for source rows `stride` apart, when the
+    /// vertical pass goes first.
+    pub(crate) fn set_source_stride(&mut self, stride: usize) {
+        let (FirstPass::Vertical { stride: held }, Some(vertical)) =
+            (&mut self.first, &mut self.vertical)
+        else {
+            return;
+        };
+        if *held != stride {
+            *held = stride;
+            for tap in vertical {
+                tap.pairs = tap.scalar.row_pairs(self.in_size.1, stride);
+            }
+        }
+    }
+
+    /// The scalar reference of
+    /// [`Dsp::resample_region`](crate::Dsp::resample_region) for a plan whose
+    /// vertical pass goes first.
+    pub(crate) fn scalar_vertical_first(
+        &mut self,
+        src: &PlaneView<'_>,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        let vertical = self.vertical.as_deref().unwrap_or(&[]);
+        let ((in_w, _), (out_w, _)) = (self.in_size, self.out_size);
+        for (y, tap) in vertical.iter().enumerate() {
+            let filtered = |x: usize| to_sample(tap.scalar.apply(src.height(), |i| src.row(i)[x]));
+            let out = &mut dst.row_mut(y)[..out_w];
+            match &self.horizontal {
+                None => (0..).zip(out).for_each(|(x, out)| *out = filtered(x)),
+                Some(horizontal) => {
+                    let row = &mut self.scratch_rows[..in_w];
+                    (0..)
+                        .zip(row.iter_mut())
+                        .for_each(|(x, out)| *out = filtered(x));
+                    for (out, taps) in out.iter_mut().zip(&horizontal.scalar) {
+                        *out = to_sample(taps.apply(in_w, |i| row[i]));
+                    }
+                }
+            }
+        }
     }
 
     /// The scalar reference of
@@ -189,8 +333,55 @@ impl PlaneResampler {
     }
 }
 
-fn build_horizontal(in_w: usize, out_w: usize) -> HorizontalPlan {
-    let scalar = direction_taps(in_w, out_w);
+/// How the output reads the input along one direction.
+struct Direction {
+    /// First input sample read, in the plane.
+    origin: usize,
+    /// Input samples read, from `origin` on.
+    window: usize,
+    /// The taps of every output sample, counted from `origin`; `None` when the
+    /// output is the window's samples as they are.
+    taps: Option<Vec<Taps>>,
+}
+
+impl Direction {
+    /// `span` of a direction of `plane` samples, to `output` samples.
+    #[allow(
+        clippy::float_cmp,
+        reason = "only a region of exactly the output's length is copied"
+    )]
+    fn new(plane: usize, span: Span, output: usize) -> Self {
+        let end = span.start + span.length;
+        assert!(
+            (0.0..plane as f64).contains(&span.start)
+                && span.length > 0.0
+                && end <= plane as f64 + span.length / output as f64,
+            "resampled region {span:?} leaves a plane of {plane} samples"
+        );
+        if span.start.fract() == 0.0 && span.length == output as f64 && end <= plane as f64 {
+            return Self {
+                origin: span.start as usize,
+                window: output,
+                taps: None,
+            };
+        }
+        let mut taps = direction_taps(span, output);
+        let end = |t: &Taps| t.first + t.weights.len() as isize;
+        // Both ends move right with the output sample.
+        let origin = taps[0].first.max(0);
+        let window = end(&taps[output - 1]).min(plane as isize) - origin;
+        for t in &mut taps {
+            t.first -= origin;
+        }
+        Self {
+            origin: origin as usize,
+            window: window as usize,
+            taps: Some(taps),
+        }
+    }
+}
+
+fn build_horizontal(scalar: Vec<Taps>, in_w: usize) -> HorizontalPlan {
     let max_len = scalar.iter().map(|t| t.weights.len()).max().unwrap_or(0);
     let groups = max_len.div_ceil(8).max(1);
     let stride = groups * 8;
@@ -205,7 +396,7 @@ fn build_horizontal(in_w: usize, out_w: usize) -> HorizontalPlan {
         .collect();
     let max_end = starts.iter().map(|&s| s + stride).max().unwrap_or(0);
     let right_pad = max_end.saturating_sub(left_pad + in_w);
-    let mut padded_weights = vec![[0i16; 8]; out_w * groups];
+    let mut padded_weights = vec![[0i16; 8]; scalar.len() * groups];
     for (x, t) in scalar.iter().enumerate() {
         let chunks = &mut padded_weights[x * groups..(x + 1) * groups];
         for (k, &w) in t.weights.iter().enumerate() {
@@ -222,29 +413,45 @@ fn build_horizontal(in_w: usize, out_w: usize) -> HorizontalPlan {
     }
 }
 
-fn build_vertical(in_h: usize, out_h: usize, out_w: usize) -> Vec<VerticalTap> {
-    let last = in_h as isize - 1;
-    direction_taps(in_h, out_h)
-        .into_iter()
-        .map(|scalar| {
-            let len = scalar.weights.len();
-            let mut pairs = Vec::with_capacity(len.div_ceil(2));
-            for k in (0..len).step_by(2) {
-                let ra = (scalar.first + k as isize).clamp(0, last) as usize;
-                let wa = i16::try_from(scalar.weights[k]).expect("Lanczos-3 Q14 tap fits in i16");
-                let (rb, wb) = if k + 1 < len {
-                    let r = (scalar.first + (k + 1) as isize).clamp(0, last) as usize;
-                    let w = i16::try_from(scalar.weights[k + 1])
-                        .expect("Lanczos-3 Q14 tap fits in i16");
-                    (r, w)
-                } else {
-                    (0, 0)
-                };
-                pairs.push((ra * out_w, wa, rb * out_w, wb));
-            }
-            VerticalTap { pairs, scalar }
+fn build_vertical(taps: Vec<Taps>, in_h: usize, stride: usize) -> Vec<VerticalTap> {
+    taps.into_iter()
+        .map(|scalar| VerticalTap {
+            pairs: scalar.row_pairs(in_h, stride),
+            scalar,
         })
         .collect()
+}
+
+impl Taps {
+    /// The taps as pairs of rows among `rows` that lie `stride` apart: each row's
+    /// offset and weight.
+    fn row_pairs(&self, rows: usize, stride: usize) -> Vec<(usize, i16, usize, i16)> {
+        let last = rows as isize - 1;
+        let tap = |k: usize| {
+            let row = (self.first + k as isize).clamp(0, last) as usize;
+            let weight = i16::try_from(self.weights[k]).expect("Lanczos-3 Q14 tap fits in i16");
+            (row * stride, weight)
+        };
+        let count = self.weights.len();
+        (0..count)
+            .step_by(2)
+            .map(|k| {
+                let (a, weight_a) = tap(k);
+                let (b, weight_b) = if k + 1 < count { tap(k + 1) } else { (0, 0) };
+                (a, weight_a, b, weight_b)
+            })
+            .collect()
+    }
+
+    /// Their sum over the samples `sample(i)` (`i` clamped to `0..len`).
+    fn apply(&self, len: usize, sample: impl Fn(usize) -> u8) -> i32 {
+        let last = len as isize - 1;
+        self.weights
+            .iter()
+            .enumerate()
+            .map(|(k, &w)| w * i32::from(sample((self.first + k as isize).clamp(0, last) as usize)))
+            .sum()
+    }
 }
 
 /// `sinc(x) * sinc(x / LOBES)` for `|x| < LOBES`.
@@ -259,17 +466,17 @@ fn lanczos(x: f64) -> f64 {
     LOBES * px.det_sin() * (px / LOBES).det_sin() / (px * px)
 }
 
-/// The taps of every output sample of a direction scaled from `input` to
-/// `output` samples.
-fn direction_taps(input: usize, output: usize) -> Vec<Taps> {
-    let ratio = input as f64 / output as f64;
+/// The taps of every output sample of a direction whose `input` span is scaled
+/// to `output` samples.
+fn direction_taps(input: Span, output: usize) -> Vec<Taps> {
+    let ratio = input.length / output as f64;
     // Stretch the kernel when downscaling so that it band-limits to the
     // output's Nyquist frequency.
     let stretch = ratio.max(1.0);
     let reach = LOBES * stretch;
     (0..output)
         .map(|out| {
-            let centre = (out as f64 + 0.5) * ratio - 0.5;
+            let centre = input.start + (out as f64 + 0.5) * ratio - 0.5;
             let first = (centre - reach).ceil() as isize;
             let last = (centre + reach).floor() as isize;
             let real: Vec<f64> = (first..=last)
@@ -287,16 +494,6 @@ fn direction_taps(input: usize, output: usize) -> Vec<Taps> {
             Taps { first, weights }
         })
         .collect()
-}
-
-/// Apply `taps` to the samples `sample(i)` (`i` clamped to `0..len`).
-fn filter(taps: &Taps, len: usize, sample: impl Fn(usize) -> i32) -> i32 {
-    let last = len as isize - 1;
-    taps.weights
-        .iter()
-        .enumerate()
-        .map(|(k, &w)| w * sample((taps.first + k as isize).clamp(0, last) as usize))
-        .sum()
 }
 
 /// Round a fixed-point filter sum back to a sample.
@@ -324,7 +521,7 @@ pub(crate) fn rows_scalar(
         match &plan.horizontal {
             Some(horiz) => {
                 for (out, t) in out_row.iter_mut().zip(&horiz.scalar) {
-                    *out = to_sample(filter(t, in_w, |i| i32::from(src_row[i])));
+                    *out = to_sample(t.apply(in_w, |i| src_row[i]));
                 }
             }
             None => out_row.copy_from_slice(src_row),
@@ -345,7 +542,7 @@ pub(crate) fn finish_scalar(plan: &PlaneResampler, dst: &mut PlaneViewMut<'_>) {
         let dst_row = &mut dst.row_mut(y)[..out_w];
         let t = &vtap.scalar;
         for (x, out) in dst_row.iter_mut().enumerate() {
-            *out = to_sample(filter(t, in_h, |i| i32::from(rows[i * out_w + x])));
+            *out = to_sample(t.apply(in_h, |i| rows[i * out_w + x]));
         }
     }
 }
@@ -378,7 +575,7 @@ mod tests {
     #[test]
     fn weights_sum_to_one() {
         for (input, output) in [(1280, 640), (1280, 854), (720, 360), (360, 720), (16, 16)] {
-            for taps in direction_taps(input, output) {
+            for taps in direction_taps(Span::whole(input), output) {
                 assert_eq!(taps.weights.iter().sum::<i32>(), WEIGHT_ONE);
             }
         }
@@ -403,6 +600,51 @@ mod tests {
                 .zip(dst.view().rows())
                 .all(|(a, b)| a == b)
         );
+    }
+
+    #[test]
+    fn a_region_is_that_part_of_the_scaled_plane() {
+        // Regions whose edges fall on whole output samples of the whole plane's
+        // scaling give those samples, from the window they need alone.
+        let scale = |src: &PlaneView<'_>, spans, output: (usize, usize)| {
+            let mut plan = PlaneResampler::of_region((120, 90), spans, output);
+            let ((left, top), (in_w, in_h)) = (plan.origin(), plan.in_size());
+            let window = src.sub_view(left, top, in_w, in_h).unwrap();
+            let mut dst = Plane::new(output.0, output.1, 0).unwrap();
+            crate::Dsp::new().resample_region(&mut plan, &window, &mut dst.view_mut());
+            (dst, (in_w, in_h))
+        };
+        let src = plane(120, 90, |x, y| (x * 7 + y * 13 + x * y / 5) as u8);
+        for (ratio_in, ratio_out) in [(3, 1), (3, 2), (1, 1), (2, 3)] {
+            let scaled = |n: usize| n * ratio_out / ratio_in;
+            let spans = [Span::whole(120), Span::whole(90)];
+            let (whole, _) = scale(&src.view(), spans, (scaled(120), scaled(90)));
+            let (x, y, w, h) = (36, 24, 48, 30);
+            let span = |start: usize, length: usize| Span {
+                start: start as f64,
+                length: length as f64,
+            };
+            let spans = [span(x, w), span(y, h)];
+            let (part, (in_w, in_h)) = scale(&src.view(), spans, (scaled(w), scaled(h)));
+            assert!(in_w < 120 && in_h < 90, "{in_w}x{in_h} read");
+            let expected = whole
+                .view()
+                .sub_view(scaled(x), scaled(y), scaled(w), scaled(h));
+            for (got, want) in part.view().rows().zip(expected.unwrap().rows()) {
+                assert_eq!(got, want, "{ratio_in} to {ratio_out}");
+            }
+        }
+    }
+
+    #[test]
+    fn extreme_ratios_build() {
+        let src = plane(4096, 1, |_, _| 200);
+        for (input, output) in [(4096, 1), (4096, 3), (1, 4096), (2, 1), (1, 1)] {
+            let mut dst = Plane::new(output, 1, 0).unwrap();
+            let window = src.view().sub_view(0, 0, input, 1).unwrap();
+            resample_plane(&window, &mut dst.view_mut());
+            assert!(dst.view().row(0).iter().all(|&s| s == 200));
+        }
     }
 
     #[test]

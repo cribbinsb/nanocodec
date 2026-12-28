@@ -15,7 +15,8 @@
 //! reference is younger than the HQ frame carries it as
 //! [`FrameReferences::secondary`]. Mode decision then chooses the reference
 //! per block (`encoder.rs`, `decide_inter_leaf`). Flat structures only so far,
-//! and not beside a long-term reference with feedback or intra refresh.
+//! and not beside a long-term reference with feedback or intra refresh. Beside
+//! anchors (`ltr.rs`) the held frame is the key, whatever HQ frames follow it.
 //!
 //! [`TierPlan`] (`structure.unified`, off by default) is the unified
 //! structure's reference plan (`docs/handoff/unified-structure.md` §3): the
@@ -26,6 +27,7 @@
 
 use nc_analysis::link::{ReferenceLink, SlotMask};
 
+use crate::ltr::anchors_requested;
 use crate::params::{
     LtrParams, ParamOverrides, RefParams, RefreshParams, SpatialParams, StructureParams,
 };
@@ -154,16 +156,19 @@ pub(crate) const MAX_DISTANCE: u64 = 64;
 /// from it.
 #[must_use]
 pub fn uses_long_term_slot(params: &ParamOverrides) -> bool {
-    LtrParams::from_overrides(params).interval > 0.0 || second_reference_enabled(params)
+    LtrParams::from_overrides(params).interval > 0.0
+        || anchors_requested(params)
+        || second_reference_enabled(params)
 }
 
-/// Whether the stream `params` configure holds its second reference for
-/// longer than the last high-quality frame (`refs.second_hold`): backends
-/// whose picture-order syntax is sized for [`MAX_DISTANCE`] widen it then
-/// (`CodecBackend::SECOND_REFERENCE_REACH`).
+/// Whether the stream `params` configure holds a reference for longer than the last
+/// high-quality frame: the second one (`refs.second_hold`), or the key, which anchors
+/// (`ltr.rs`) read. Backends whose picture-order syntax is sized for [`MAX_DISTANCE`]
+/// widen it then (`CodecBackend::SECOND_REFERENCE_REACH`).
 #[must_use]
 pub fn holds_second_reference(params: &ParamOverrides) -> bool {
-    second_reference_enabled(params) && RefParams::from_overrides(params).second_hold > 0.0
+    anchors_requested(params)
+        || (second_reference_enabled(params) && RefParams::from_overrides(params).second_hold > 0.0)
 }
 
 /// The second-reference state between frames.
@@ -190,6 +195,8 @@ pub(crate) struct SecondReference {
     reach: u64,
     /// How long the held frame stays (`refs.second_hold*`).
     hold: Hold,
+    /// Only a key frame replaces the held frame: anchors (`ltr.rs`) read it.
+    keys_only: bool,
 }
 
 /// When a held second reference (`refs.second_hold`) is replaced.
@@ -242,6 +249,17 @@ impl SecondReference {
                 released: false,
                 held_error: None,
             },
+            keys_only: false,
+        }
+    }
+
+    /// This second reference as the last key frame alone, for up to `reach`
+    /// frames: the long-term reference of a stream with anchors.
+    pub(crate) fn of_keys(self, reach: u64) -> Self {
+        Self {
+            keys_only: true,
+            reach,
+            ..self
         }
     }
 
@@ -275,6 +293,9 @@ impl SecondReference {
         let Some(held) = self.held else {
             return high_quality;
         };
+        if self.keys_only {
+            return false;
+        }
         let age = index - held;
         let at_reach = age >= self.reach && layer == 0;
         let hq = if self.hold.frames > 0 {

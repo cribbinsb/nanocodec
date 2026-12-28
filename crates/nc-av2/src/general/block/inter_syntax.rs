@@ -258,8 +258,8 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
     /// read them.
     fn reference_counts(&self, neighbours: Neighbours) -> ([i32; 9], i32) {
         let mut counts = [0; 9];
-        for n in 0..neighbours.count {
-            for reference in self.neighbour_motion(neighbours.at[n]) {
+        for &at in neighbours.at.iter().take(neighbours.count) {
+            for reference in self.neighbour_motion(at) {
                 counts[(i32::from(reference) + 1) as usize] += 1;
             }
         }
@@ -286,8 +286,8 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         let range = self.reader.range();
         trace!(self, depth, "Post-drl[{drl},{drl}]: r={range}");
         inter.references = self.references.skip_mode;
-        for n in 0..neighbours.count {
-            let motion = self.neighbour_motion(neighbours.at[n]);
+        for &at in neighbours.at.iter().take(neighbours.count) {
+            let motion = self.neighbour_motion(at);
             if motion[0] == TIP_FRAME {
                 let [a, b] = self.frame.tip.references.map(|r| r as Reference);
                 inter.references = [a.min(b), a.max(b)];

@@ -163,7 +163,7 @@ pub use pixel::{
     HadamardPeaks, HadamardTile8x8, MacroblockSad,
 };
 pub use prefetch::prefetch_block;
-pub use resample::PlaneResampler;
+pub use resample::{PlaneResampler, Span};
 pub use sample::Moments;
 pub use sao::{
     MAX_BAND_SAMPLES, SAO_BANDS, SAO_EO_NEIGHBOURS, SaoBandStats, SaoCtb, SaoLimits, SaoStats,

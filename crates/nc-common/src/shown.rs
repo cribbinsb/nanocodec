@@ -63,6 +63,21 @@ impl<'a, T: Sample> ShownPicture<'a, T> {
         })
     }
 
+    /// The picture whose planes (Y, Cb, Cr) are `planes`, such as one a caller
+    /// keeps in memory of its own; `None` if they are empty or the chroma planes
+    /// do not have the size `format` gives them.
+    #[must_use]
+    pub fn from_planes(planes: [PlaneView<'a, T>; 3], format: ChromaFormat) -> Option<Self> {
+        let luma = (planes[0].width(), planes[0].height());
+        let chroma = format.chroma_size(luma);
+        let fits = luma.0 > 0
+            && luma.1 > 0
+            && planes[1..]
+                .iter()
+                .all(|p| (p.width(), p.height()) == chroma);
+        fits.then_some(Self { planes, format })
+    }
+
     /// Luma width.
     #[must_use]
     pub fn width(&self) -> usize {

@@ -56,7 +56,7 @@ mod warp_motion;
 use crate::general::sample::{Av2Sample, Coefficient};
 use std::fmt;
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::cdfs::Cdfs;
 use super::filters::{FilterMaps, UNITS64_LOG2};
@@ -234,7 +234,7 @@ pub struct DecodedTile<T: Av2Sample> {
     /// The loop filters' maps.
     pub filters: FilterMaps,
     /// The models after the tile.
-    pub cdfs: Rc<Cdfs>,
+    pub cdfs: Arc<Cdfs>,
     /// The frame's temporal motion field, kept with the picture for later
     /// frames (inter frames of sequences with motion fields).
     pub motion_field: Option<TemporalField>,
@@ -271,7 +271,7 @@ pub struct FrameInputs<'a, T: Av2Sample> {
 pub fn decode_tiles<T: Av2Sample>(
     sequence: &SequenceHeader,
     frame: &FrameHeader,
-    mut cdfs: Rc<Cdfs>,
+    mut cdfs: Arc<Cdfs>,
     tiles: &[&[u8]],
     inputs: FrameInputs<'_, T>,
     trace: Option<BlockTrace<'_>>,
@@ -288,7 +288,7 @@ pub fn decode_tiles<T: Av2Sample>(
     let mut final_models = FinalModels::new(sequence, frame, count);
     // The tiles borrow their unique working models for the entire decode.
     // A TIP frame has no symbols and keeps the inherited models.
-    let models = coded.then(|| Rc::make_mut(&mut cdfs));
+    let models = coded.then(|| Arc::make_mut(&mut cdfs));
     let units = |size: u32| ((size + 7) >> 3) << 1;
     let root = BlockSize::superblock(frame.superblock_log2);
     let geometry = Geometry {
@@ -370,7 +370,7 @@ pub fn decode_tiles<T: Av2Sample>(
         .and_then(|motion| motion.frame.into_field());
     let (planes, filters) = (tile.planes, tile.filters);
     if let Some(models) = final_models.into_models() {
-        *Rc::make_mut(&mut cdfs) = models;
+        *Arc::make_mut(&mut cdfs) = models;
     }
     Ok(DecodedTile {
         planes,

@@ -17,7 +17,7 @@ use nc_encoder::Mv as EngineMv;
 use nc_encoder::{
     Block, MAX_REFERENCE_SLOTS, MAX_SPATIAL_LAYERS, ReferenceChoice, SpatialLayerFrame,
 };
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Coding state that depends on the coded frame size: its size, mode-info and
 /// context grids, and segmentation state. Spatial SVC keeps one per layer and
@@ -64,14 +64,14 @@ impl LayerGrids {
 /// upscaled proxy for motion estimation.
 #[derive(Debug, Clone)]
 pub(super) struct HeldReference {
-    picture: Rc<Picture>,
+    picture: Arc<Picture>,
     width: usize,
     height: usize,
     spatial_id: u8,
 }
 
 impl HeldReference {
-    pub(super) fn new(picture: Rc<Picture>, width: usize, height: usize, spatial_id: u8) -> Self {
+    pub(super) fn new(picture: Arc<Picture>, width: usize, height: usize, spatial_id: u8) -> Self {
         Self {
             picture,
             width,
@@ -147,7 +147,7 @@ impl Vp9Backend {
     /// spatial layer's slot referenced by an upper layer) and
     /// `(RefFrameWidth, RefFrameHeight)` for the active reference (`LAST_FRAME`
     /// or `GOLDEN_FRAME`).
-    pub(super) fn active_reference(&self) -> (Option<Rc<Picture>>, (usize, usize)) {
+    pub(super) fn active_reference(&self) -> (Option<Arc<Picture>>, (usize, usize)) {
         let own_size = (self.grids.width, self.grids.height);
         if let Some(sp) = &self.spatial
             && sp.active_spatial_id > 0
@@ -160,7 +160,7 @@ impl Vp9Backend {
             if let Some(held) = self.store.held(slot)
                 && held.spatial_id != sp.active_spatial_id
             {
-                return (Some(Rc::clone(&held.picture)), held.size());
+                return (Some(Arc::clone(&held.picture)), held.size());
             }
         }
         (None, own_size)

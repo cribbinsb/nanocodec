@@ -13,16 +13,12 @@
 //!
 //! Container framing (`framing.rs`) is bounded independently of the codec
 //! parsers.
-use std::borrow::Cow;
 use std::io::{BufRead, IoSlice, Read, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Instant;
 
-use nc_common::{
-    ChromaFormat, DecodedPicture, OutputPicture, Picture, PlaneIndex, PlaneView, Sample,
-    ShownFrame, ShownPicture, decode::DecodeError,
-};
+use nc_common::{Picture, PlaneIndex, Sample, ShownFrame, decode::DecodeError};
+use nc_decoder::{DecodeLimits, Decoder};
 use nc_encoder::Codec;
 
 use crate::framing::{ivf_fourcc, read_ivf, read_nal_units};
@@ -308,285 +304,72 @@ fn bench(args: &DecodeArgs, passes: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// A decoded picture and its visible size (odd sizes crop the even
-/// picture; 4:2:0 chroma covers `(size + 1) / 2`).
+/// A decoded picture as it is written: the first `planes` planes of what the
+/// decoder lends.
 pub(crate) struct Shown<'a> {
+    frame: ShownFrame<'a>,
     planes: usize,
-    /// A monochrome picture whose chroma planes are the decoder's mid-grey
-    /// fill (AV1), written unless `--monochrome-chroma 0`.
-    grey_chroma: bool,
-    samples: Samples<'a>,
-    width: usize,
-    height: usize,
 }
 
-/// Where a shown picture's samples are.
-#[allow(
-    clippy::large_enum_variant,
-    reason = "one short-lived value per shown frame; boxing would allocate per frame"
-)]
-enum Samples<'a> {
-    /// A picture of its own, visible from (0, 0).
-    Owned(Picture),
-    /// The decoder's own picture, visible from (0, 0), lent until the
-    /// decoder's next call (no copy).
-    Borrowed(&'a Picture),
-    /// The decoder's picture, still shared with its reference buffers
-    /// (no copy), visible from the luma sample `origin` (even).
-    Shared {
-        picture: Arc<Picture>,
-        origin: (usize, usize),
-    },
-    /// The visible window the decoder shows until its next call (no copy).
-    View(ShownPicture<'a>),
-    /// Borrowed `u16` plane views of a deep picture shown in decoding order;
-    /// converted row-by-row to 16-bit little-endian bytes only when written or
-    /// hashed, so `--discard 1` performs no copy or allocation.
-    HighViews([PlaneView<'a, u16>; 3]),
-    /// Shared `u16` picture in output order; converted row-by-row only when
-    /// written or hashed.
-    HighShared(OutputPicture<u16>),
-}
+/// Planes of a picture written with its chroma.
+const ALL_PLANES: usize = PlaneIndex::ALL.len();
 
 impl<'a> Shown<'a> {
-    pub(crate) fn whole(picture: Picture) -> Self {
+    /// Every plane of `frame`.
+    pub(crate) fn whole(frame: ShownFrame<'a>) -> Self {
         Self {
-            planes: 3,
-            grey_chroma: false,
-            width: picture.width(),
-            height: picture.height(),
-            samples: Samples::Owned(picture),
+            frame,
+            planes: ALL_PLANES,
         }
     }
 
-    /// The picture a decoder shows (its first `planes` planes), written
-    /// straight from the decoder's reconstruction.
-    fn view(shown: ShownPicture<'a>, planes: usize) -> Self {
-        Self {
-            planes,
-            grey_chroma: false,
-            width: shown.width(),
-            height: shown.height(),
-            samples: Samples::View(shown),
-        }
-    }
-
-    /// A frame of either depth a decoder shows, borrowed without copying.
-    fn frame(shown: ShownFrame<'a>) -> Self {
-        let (width, height) = shown.size();
-        let samples = match shown {
-            ShownFrame::Eight(view) => Samples::View(view),
-            ShownFrame::High(view, _) => {
-                Samples::HighViews(PlaneIndex::ALL.map(|plane| view.plane(plane)))
-            }
+    /// A copy of an 8-bit picture, to keep past the decoder's next call.
+    pub(crate) fn to_picture(&self) -> Result<Picture, String> {
+        let ShownFrame::Eight(shown) = &self.frame else {
+            return Err("8-bit copy of a picture of more than 8 bits".into());
         };
-        Self {
-            planes: 3,
-            grey_chroma: false,
-            width,
-            height,
-            samples,
-        }
-    }
-
-    /// A VP9 frame of either depth, of any parity, borrowed without copying.
-    fn vp9(shown: nc_vp9::ShownVp9Frame<'a>) -> Self {
-        let (samples, (width, height)) = match shown {
-            nc_vp9::ShownVp9Frame::Eight(picture, size) => (Samples::Borrowed(picture), size),
-            nc_vp9::ShownVp9Frame::High(picture, (width, height), _) => {
-                let format = picture.chroma_format();
-                let planes = PlaneIndex::ALL.map(|plane| {
-                    let (w, h) = format.plane_size(plane, (width, height));
-                    picture
-                        .plane(plane)
-                        .view()
-                        .sub_view(0, 0, w, h)
-                        .expect("the visible size lies inside the picture")
-                });
-                (Samples::HighViews(planes), (width, height))
-            }
-        };
-        Self {
-            planes: 3,
-            grey_chroma: false,
-            width,
-            height,
-            samples,
-        }
-    }
-
-    /// A picture in output order, its first `planes` planes, shared with the
-    /// decoder without copying.
-    #[allow(clippy::unnecessary_wraps, reason = "uniform signature at call sites")]
-    fn decoded(frame: DecodedPicture, planes: usize) -> Result<Self, String> {
-        let (width, height) = frame.size();
-        let samples = match frame {
-            DecodedPicture::Eight(frame) => Samples::Shared {
-                picture: frame.picture,
-                origin: frame.origin,
-            },
-            DecodedPicture::High(frame) => Samples::HighShared(frame),
-        };
-        Ok(Self {
-            planes,
-            grey_chroma: false,
-            samples,
-            width,
-            height,
-        })
-    }
-
-    /// Mark a picture `monochrome`: its chroma planes are mid-grey fill.
-    fn monochrome(mut self, monochrome: bool) -> Self {
-        self.grey_chroma = monochrome;
-        self
-    }
-
-    /// Leave out a monochrome picture's grey chroma planes: luma only, as
-    /// `aomdec --rawvideo` and dav1d write it.
-    fn drop_grey_chroma(&mut self) {
-        if self.grey_chroma {
-            self.planes = 1;
-        }
-    }
-
-    /// The owned picture, to give back to its decoder for reuse; a shared
-    /// or borrowed one stays with its decoder.
-    fn into_owned(self) -> Option<Picture> {
-        match self.samples {
-            Samples::Owned(picture) => Some(picture),
-            Samples::Borrowed(_)
-            | Samples::Shared { .. }
-            | Samples::View(_)
-            | Samples::HighViews(_)
-            | Samples::HighShared(_) => None,
-        }
-    }
-
-    /// The shown samples as a picture of the shown size: the owned picture,
-    /// or a copy of a decoder's (for callers that keep it past the
-    /// decoder's next call).
-    pub(crate) fn to_picture(&self) -> Result<Cow<'_, Picture>, String> {
-        match &self.samples {
-            Samples::Owned(picture) => return Ok(Cow::Borrowed(picture)),
-            Samples::HighViews(_) | Samples::HighShared(_) => {
-                return Err("8-bit copy of a picture of more than 8 bits".into());
-            }
-            _ => {}
-        }
-        let format = match &self.samples {
-            Samples::Borrowed(picture) => picture.chroma_format(),
-            Samples::Shared { picture, .. } => picture.chroma_format(),
-            Samples::View(shown) => shown.chroma_format(),
-            _ => ChromaFormat::Yuv420,
-        };
-        let mut copy =
-            Picture::with_format(self.width, self.height, format, 0).map_err(|e| e.to_string())?;
-        for plane in PlaneIndex::ALL.into_iter().take(self.planes) {
-            let mut target = copy.plane_mut(plane).view_mut();
-            self.plane_rows(plane, |y, row| {
-                target.row_mut(y).copy_from_slice(row);
-                Ok::<(), ()>(())
-            })
-            .expect("copying cannot fail");
-        }
-        Ok(Cow::Owned(copy))
+        let (width, height) = self.frame.size();
+        let mut copy = Picture::with_format(width, height, shown.chroma_format(), 0)
+            .map_err(|e| e.to_string())?;
+        shown.copy_to(&mut copy);
+        Ok(copy)
     }
 
     /// Every visible row, planes in order (raw I420 or monochrome luma);
     /// deep pictures convert one row at a time into a reusable scratch buffer.
     fn visit_rows<E>(&self, mut visit: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
-        match &self.samples {
-            Samples::HighViews(planes) => {
-                let mut scratch = Vec::new();
-                for plane in &planes[..self.planes] {
-                    for row in plane.rows() {
+        let mut scratch = Vec::new();
+        for plane in PlaneIndex::ALL.into_iter().take(self.planes) {
+            match &self.frame {
+                ShownFrame::Eight(shown) => shown.plane(plane).rows().try_for_each(&mut visit)?,
+                ShownFrame::High(shown, _) => {
+                    for row in shown.plane(plane).rows() {
                         visit(u16::le_bytes(row, &mut scratch))?;
                     }
                 }
-                Ok(())
             }
-            Samples::HighShared(frame) => {
-                let view = frame.view();
-                let mut scratch = Vec::new();
-                for plane in PlaneIndex::ALL.into_iter().take(self.planes) {
-                    for row in view.plane(plane).rows() {
-                        visit(u16::le_bytes(row, &mut scratch))?;
-                    }
-                }
-                Ok(())
-            }
-            _ => {
-                for plane in PlaneIndex::ALL.into_iter().take(self.planes) {
-                    self.plane_rows(plane, |_, row| visit(row))?;
-                }
-                Ok(())
-            }
-        }
-    }
-
-    /// Every visible row of an 8-bit `plane` with its index, top to bottom.
-    fn plane_rows<'s, E>(
-        &'s self,
-        plane: PlaneIndex,
-        mut visit: impl FnMut(usize, &'s [u8]) -> Result<(), E>,
-    ) -> Result<(), E> {
-        let (picture, (x0, y0)) = match &self.samples {
-            Samples::Owned(picture) => (picture, (0, 0)),
-            Samples::Borrowed(picture) => (*picture, (0, 0)),
-            Samples::Shared { picture, origin } => (&**picture, *origin),
-            Samples::View(shown) => {
-                let view = shown.plane(plane);
-                return (0..view.height()).try_for_each(|y| visit(y, view.row(y)));
-            }
-            Samples::HighViews(_) | Samples::HighShared(_) => {
-                unreachable!("deep pictures are visited in visit_rows / write_rows")
-            }
-        };
-        let format = picture.chroma_format();
-        let (sx, sy) = format.plane_subsampling(plane);
-        let (w, h) = format.plane_size(plane, (self.width, self.height));
-        let view = picture.plane(plane).view();
-        for y in 0..h {
-            let row = view.row(y + (y0 >> sy));
-            visit(y, &row[x0 >> sx..(x0 >> sx) + w])?;
         }
         Ok(())
     }
 
     /// Write every visible row, planes in order: 8-bit pictures as one vectored
-    /// write sequence (no copy into a buffered writer), deep pictures through
-    /// [`nc_common::yuv::write_planes`] with a single reusable row buffer.
+    /// write sequence (no copy into a buffered writer), deep pictures with a
+    /// single reusable row buffer.
     fn write_rows(&self, out: &mut impl Write) -> std::io::Result<()> {
-        match &self.samples {
-            Samples::HighViews(planes) => {
-                return nc_common::yuv::write_planes(out, planes[..self.planes].iter().copied())
-                    .map_err(|err| match err {
-                        nc_common::Error::Io(io) => io,
-                        other => std::io::Error::other(other.to_string()),
-                    });
-            }
-            Samples::HighShared(frame) => {
-                let view = frame.view();
-                let planes = PlaneIndex::ALL
-                    .into_iter()
-                    .take(self.planes)
-                    .map(|p| view.plane(p));
-                return nc_common::yuv::write_planes(out, planes).map_err(|err| match err {
+        let ShownFrame::Eight(shown) = &self.frame else {
+            return self
+                .frame
+                .write_yuv(out, self.planes)
+                .map_err(|err| match err {
                     nc_common::Error::Io(io) => io,
                     other => std::io::Error::other(other.to_string()),
                 });
-            }
-            _ => {}
-        }
-        let mut rows = Vec::new();
-        for plane in PlaneIndex::ALL.into_iter().take(self.planes) {
-            self.plane_rows::<()>(plane, |_, row| {
-                rows.push(IoSlice::new(row));
-                Ok(())
-            })
-            .expect("collecting rows cannot fail");
-        }
+        };
+        let planes = PlaneIndex::ALL.map(|plane| shown.plane(plane));
+        let mut rows: Vec<IoSlice> = planes[..self.planes]
+            .iter()
+            .flat_map(|plane| plane.rows().map(IoSlice::new))
+            .collect();
         nc_common::yuv::write_vectored_all(out, &mut rows)
     }
 
@@ -601,153 +384,62 @@ impl<'a> Shown<'a> {
     }
 }
 
-pub(crate) enum Decoder {
-    Av1(Box<nc_av1::Decoder>),
-    Vp9(Box<nc_vp9::stream::Decoder>),
-    Av2(Box<nc_av2::Decoder>),
-    H264(Box<nc_h264::Decoder>),
-    Hevc(Box<nc_hevc::Decoder>),
-    Vvc(Box<nc_vvc::Decoder>),
+/// Decode a `packet` that shows one picture, if any (VP9 packets may hold only
+/// hidden frames).
+pub(crate) fn decode_one<'a>(
+    decoder: &'a mut Decoder,
+    packet: &[u8],
+) -> Result<Option<Shown<'a>>, DecodeError> {
+    decoder.push(packet, UNTIMED)?;
+    let shown = decoder.next_picture();
+    Ok(shown.map(|picture| Shown::whole(picture.frame)))
 }
-impl Decoder {
-    pub(crate) fn new(codec: Codec) -> Self {
-        match codec {
-            Codec::Av1 => Self::Av1(Box::default()),
-            Codec::Vp9 => Self::Vp9(Box::default()),
-            Codec::Av2 => Self::Av2(Box::default()),
-            Codec::H264 => Self::H264(Box::default()),
-            Codec::Hevc => Self::Hevc(Box::default()),
-            Codec::Vvc => Self::Vvc(Box::default()),
-        }
-    }
-    /// Hand a written picture back to decoders that reuse picture buffers
-    /// (as the browser player does); others drop it.
-    fn recycle(&mut self, picture: Picture) {
-        match self {
-            Self::Av1(decoder) => decoder.recycle(picture),
-            Self::Vp9(decoder) => decoder.recycle(picture),
-            Self::Hevc(decoder) => decoder.recycle(picture),
-            _ => {}
-        }
-    }
-    /// The picture a packet shows, if any (VP9 packets may hold only
-    /// hidden frames).
-    pub(crate) fn decode(&mut self, packet: &[u8]) -> Result<Option<Shown<'_>>, DecodeError> {
-        match self {
-            Self::Av1(decoder) => {
-                // Written straight from the decoder's picture (no output copy;
-                // deeper pictures packed as 16-bit samples). A unit whose
-                // frames the operating point drops shows nothing.
-                if !decoder.decode_any_depth(packet)? {
-                    return Ok(None);
-                }
-                let shown = decoder.shown_frame().expect("a decoded picture is shown");
-                Ok(Some(
-                    Shown::frame(shown).monochrome(decoder.is_monochrome()),
-                ))
-            }
-            Self::Vp9(decoder) => {
-                // 8-bit frames written straight from the decoder's picture,
-                // deeper ones packed.
-                if !decoder.decode_kept(packet)? {
-                    return Ok(None);
-                }
-                let shown = decoder.shown_vp9_frame().expect("a kept frame is shown");
-                Ok(Some(Shown::vp9(shown)))
-            }
-            Self::Av2(decoder) => {
-                // Written straight from the decoder's picture. A unit may
-                // show nothing (hidden frames) or more ([`Decoder::more`]).
-                decoder.decode_unit(packet)?;
-                Ok(Self::next_av2(decoder))
-            }
-            Self::H264(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
-            Self::Hevc(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
-            Self::Vvc(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
+
+/// The time of packets whose pictures are written in order, times unused.
+const UNTIMED: i64 = 0;
+
+/// Where decoded pictures go: counted, and passed to `output`.
+struct Sink<'a, F> {
+    codec: Codec,
+    monochrome_chroma: bool,
+    shown: u64,
+    output: &'a mut F,
+}
+
+impl<F: FnMut(&Shown) -> Result<(), String>> Sink<'_, F> {
+    /// The planes written of a picture, as each codec's reference decoder
+    /// writes a `monochrome` one: luma alone, but in H.264 with grey chroma
+    /// (JM), and in AV1 as asked (`--monochrome-chroma`).
+    fn planes(&self, monochrome: bool) -> usize {
+        let grey_chroma = match self.codec {
+            Codec::H264 => true,
+            Codec::Av1 => self.monochrome_chroma,
+            Codec::Hevc | Codec::Vvc | Codec::Vp9 | Codec::Av2 => false,
+        };
+        if monochrome && !grey_chroma {
+            1
+        } else {
+            ALL_PLANES
         }
     }
 
-    /// The next picture of the AV2 output queue: luma alone for a
-    /// monochrome sequence, as avmdec writes it.
-    fn next_av2(decoder: &mut nc_av2::Decoder) -> Option<Shown<'_>> {
-        if !decoder.next_output() {
-            return None;
-        }
-        let planes = if decoder.is_monochrome() { 1 } else { 3 };
-        let shown = decoder.shown_frame().expect("a decoded picture is shown");
-        Some(Shown {
-            planes,
-            ..Shown::frame(shown)
-        })
-    }
-
-    /// A further picture the last packet shows (AV2 temporal units may
-    /// release several), or after [`Decoder::finish`] one still due.
-    pub(crate) fn more(&mut self) -> Option<Shown<'_>> {
-        match self {
-            Self::Av2(decoder) => Self::next_av2(decoder),
-            _ => None,
-        }
-    }
-
-    /// End of stream: AV2 queues the hidden frames still due for output.
-    pub(crate) fn finish(&mut self) {
-        if let Self::Av2(decoder) = self {
-            decoder.flush();
-        }
-    }
-
-    /// Every shown layer picture in `packet` in OBU/superframe order (AV1 and
-    /// VP9 `--all-layers 1`, or the single shown frame on other codecs).
-    pub(crate) fn decode_all(&mut self, packet: &[u8]) -> Result<Vec<Shown<'_>>, DecodeError> {
-        match self {
-            Self::Av1(decoder) => decoder.decode_all_layers(packet).map(|layers| {
-                layers
-                    .into_iter()
-                    .map(|(pic, _)| Shown::whole(pic).monochrome(decoder.is_monochrome()))
-                    .collect()
-            }),
-            Self::Vp9(decoder) => decoder.decode_all_layers(packet).map(|layers| {
-                layers
-                    .into_iter()
-                    .map(|frame| Shown {
-                        planes: 3,
-                        grey_chroma: false,
-                        samples: Samples::Owned(frame.picture),
-                        width: frame.width,
-                        height: frame.height,
-                    })
-                    .collect()
-            }),
-            _ => self.decode(packet).map(|opt| opt.into_iter().collect()),
-        }
-    }
-
-    /// Show AV1 frames grain-free, as the reconstruction is.
-    pub(crate) fn skip_film_grain(&mut self) {
-        if let Self::Av1(decoder) = self {
-            decoder.set_film_grain(false);
-        }
-    }
-
-    /// Decode AV1 frames beyond the level 6.3 size bound.
-    pub(crate) fn lift_size_limit(&mut self) {
-        if let Self::Av1(decoder) = self {
-            decoder.set_size_limit(false);
-        }
-    }
-
-    /// Select the operating point (`0..=31` on AV1, `0..=2` on VP9).
-    pub(crate) fn set_operating_point(
-        &mut self,
-        operating_point: Option<u8>,
-    ) -> Result<(), DecodeError> {
-        match (self, operating_point) {
-            (Self::Av1(decoder), Some(op)) => decoder.set_operating_point(op)?,
-            (Self::Vp9(decoder), Some(op)) => decoder.set_operating_point(op)?,
-            _ => {}
+    /// Write the pictures now due, straight from the decoder.
+    fn write_due(&mut self, decoder: &mut Decoder) -> Result<(), String> {
+        while let Some(picture) = decoder.next_picture() {
+            self.shown += 1;
+            let planes = self.planes(picture.monochrome);
+            (self.output)(&Shown {
+                frame: picture.frame,
+                planes,
+            })?;
         }
         Ok(())
+    }
+
+    /// Decode `packet` and write its pictures.
+    fn decode(&mut self, decoder: &mut Decoder, packet: &[u8]) -> Result<(), String> {
+        decoder.push(packet, UNTIMED).map_err(|e| e.to_string())?;
+        self.write_due(decoder)
     }
 }
 
@@ -771,107 +463,52 @@ fn decode_stream_with_op<R: BufRead>(
     input: &mut R,
     output: &mut impl FnMut(&Shown) -> Result<(), String>,
 ) -> Result<u64, String> {
-    let mut decoder = Decoder::new(codec);
-    if options.film_grain == FilmGrain::Skip {
-        decoder.skip_film_grain();
-    }
+    let mut decoder = Decoder::new(codec).map_err(|e| e.to_string())?;
+    decoder.set_film_grain(options.film_grain == FilmGrain::Apply);
     if options.unbounded {
-        decoder.lift_size_limit();
+        decoder.set_limits(DecodeLimits {
+            picture_samples: Some(u64::MAX),
+            ..DecodeLimits::default()
+        });
     }
-    decoder
-        .set_operating_point(options.operating_point)
-        .map_err(|e| e.to_string())?;
-    let mut shown = 0;
+    decoder.set_all_layers(options.all_layers);
+    if let Some(operating_point) = options.operating_point {
+        decoder
+            .set_operating_point(operating_point)
+            .map_err(|e| e.to_string())?;
+    }
+    let mut sink = Sink {
+        codec,
+        monochrome_chroma: options.monochrome_chroma,
+        shown: 0,
+        output,
+    };
     match codec {
         Codec::Av2 => {
             let (head, ivf) = read_signature(input)?;
             let mut input = std::io::Cursor::new(head).chain(input);
             if ivf {
-                decode_ivf_stream(&mut decoder, codec, options, &mut input, &mut shown, output)?;
+                decode_ivf_stream(&mut decoder, &mut input, &mut sink)?;
             } else {
-                decode_av2_obu_stream(&mut decoder, &mut input, &mut shown, output)?;
+                decode_av2_obu_stream(&mut decoder, &mut input, &mut sink)?;
             }
-            decoder.finish();
-            write_more(&mut decoder, &mut shown, output)?;
         }
-        Codec::Av1 | Codec::Vp9 => {
-            decode_ivf_stream(&mut decoder, codec, options, input, &mut shown, output)?;
-            decoder.finish();
-            write_more(&mut decoder, &mut shown, output)?;
-        }
-        Codec::Hevc => {
-            let Decoder::Hevc(hevc) = &mut decoder else {
-                unreachable!("HEVC decoder for HEVC input");
-            };
-            let mut write = |hevc: &mut nc_hevc::Decoder| -> Result<(), String> {
-                // 4:0:0 is written as luma alone, as HM writes it.
-                let planes = if hevc.is_monochrome() { 1 } else { 3 };
-                while let Some(picture) = hevc.next_output() {
-                    shown += 1;
-                    // Dropped after writing, the buffer returns to the decoder.
-                    output(&Shown::decoded(picture, planes)?)?;
-                }
-                Ok(())
-            };
+        Codec::Av1 | Codec::Vp9 => decode_ivf_stream(&mut decoder, input, &mut sink)?,
+        // Raw files are not split into access units: a picture is written once
+        // the NAL unit that completes it is read.
+        Codec::H264 | Codec::Hevc | Codec::Vvc => {
             read_nal_units(input, |nal| {
-                hevc.push_nal(nal).map_err(|error| error.to_string())?;
-                write(hevc)
+                decoder.push_nal(nal, UNTIMED).map_err(|e| e.to_string())?;
+                sink.write_due(&mut decoder)
             })?;
-            hevc.flush().map_err(|error| error.to_string())?;
-            write(hevc)?;
-        }
-        Codec::H264 => {
-            let Decoder::H264(h264) = &mut decoder else {
-                unreachable!("H.264 decoder for H.264 input");
-            };
-            // Written straight from the decoder's pictures, which it reuses
-            // once they are dropped.
-            let mut write = |h264: &mut nc_h264::Decoder| -> Result<(), String> {
-                while let Some(picture) = h264.next_output() {
-                    shown += 1;
-                    output(&Shown::decoded(picture, 3)?)?;
-                }
-                Ok(())
-            };
-            read_nal_units(input, |nal| {
-                h264.push_nal(nal).map_err(|error| error.to_string())?;
-                write(h264)
-            })?;
-            h264.flush();
-            write(h264)?;
-        }
-        Codec::Vvc => {
-            let Decoder::Vvc(vvc) = &mut decoder else {
-                unreachable!("VVC decoder for VVC input");
-            };
-            let mut write = |frame: Shown| {
-                shown += 1;
-                output(&frame)
-            };
-            let planes = |vvc: &nc_vvc::Decoder| if vvc.is_monochrome() { 1 } else { 3 };
-            read_nal_units(input, |nal| {
-                // Our own streams show in decoding order, written straight
-                // from the decoder's picture; general streams are reordered
-                // (deeper than 8 bits: 16-bit little-endian samples).
-                if vvc.push_nal_shown(nal).map_err(|error| error.to_string())? {
-                    let picture = vvc.shown().expect("a decoded picture is shown");
-                    write(Shown::view(picture, planes(vvc)))?;
-                }
-                while let Some(picture) = vvc.next_output() {
-                    write(Shown::decoded(picture, planes(vvc))?)?;
-                }
-                Ok(())
-            })?;
-            vvc.flush().map_err(|error| error.to_string())?;
-            while let Some(picture) = vvc.next_output() {
-                write(Shown::decoded(picture, planes(vvc))?)?;
-            }
         }
     }
-    if shown == 0 {
+    decoder.flush().map_err(|e| e.to_string())?;
+    sink.write_due(&mut decoder)?;
+    if sink.shown == 0 {
         return Err("input contains no decoded pictures".into());
     }
-    Ok(shown)
+    Ok(sink.shown)
 }
 
 /// The four bytes that open an IVF file.
@@ -892,13 +529,16 @@ fn read_signature<R: Read>(input: &mut R) -> Result<(Vec<u8>, bool), String> {
     Ok((head, ivf))
 }
 
+/// Most bytes of a raw OBU stream read into memory (IVF is streamed packet
+/// by packet; a raw stream has no packet framing to stream by).
+const MAX_OBU_STREAM_BYTES: u64 = 1 << 31;
+
 /// Decode a raw AV2 OBU stream (size-prefixed OBUs back to back, AVM's
 /// `--obu` output), one temporal unit at a time.
-fn decode_av2_obu_stream<R: BufRead>(
+fn decode_av2_obu_stream<R: BufRead, F: FnMut(&Shown) -> Result<(), String>>(
     decoder: &mut Decoder,
     input: &mut R,
-    shown: &mut u64,
-    output: &mut impl FnMut(&Shown) -> Result<(), String>,
+    sink: &mut Sink<'_, F>,
 ) -> Result<(), String> {
     let mut stream = Vec::new();
     input
@@ -907,74 +547,24 @@ fn decode_av2_obu_stream<R: BufRead>(
         .read_to_end(&mut stream)
         .map_err(|e| e.to_string())?;
     for unit in nc_av2::obu::temporal_units(&stream).map_err(|e| e.to_string())? {
-        if let Some(frame) = decoder.decode(unit).map_err(|e| e.to_string())? {
-            *shown += 1;
-            output(&frame)?;
-        }
-        write_more(decoder, shown, output)?;
+        sink.decode(decoder, unit)?;
     }
     Ok(())
 }
 
-/// Write the further pictures the last packet released (AV2).
-fn write_more(
+/// Decode an IVF file. Its header carries the first picture size only: a stream
+/// may change size at a key frame (`--resize`), each picture is written at its
+/// own size.
+fn decode_ivf_stream<R: BufRead, F: FnMut(&Shown) -> Result<(), String>>(
     decoder: &mut Decoder,
-    shown: &mut u64,
-    output: &mut impl FnMut(&Shown) -> Result<(), String>,
-) -> Result<(), String> {
-    while let Some(frame) = decoder.more() {
-        *shown += 1;
-        output(&frame)?;
-    }
-    Ok(())
-}
-
-/// Most bytes of a raw OBU stream read into memory (IVF is streamed packet
-/// by packet; a raw stream has no packet framing to stream by).
-const MAX_OBU_STREAM_BYTES: u64 = 1 << 31;
-
-fn decode_ivf_stream<R: BufRead>(
-    decoder: &mut Decoder,
-    codec: Codec,
-    options: StreamOptions,
     input: &mut R,
-    shown: &mut u64,
-    output: &mut impl FnMut(&Shown) -> Result<(), String>,
+    sink: &mut Sink<'_, F>,
 ) -> Result<(), String> {
     read_ivf(input, |header, frame| {
-        if ivf_fourcc(codec).is_none_or(|fourcc| header.fourcc() != fourcc) {
+        if ivf_fourcc(sink.codec).is_none_or(|fourcc| header.fourcc() != fourcc) {
             return Err("IVF codec identifier disagrees with --codec".into());
         }
-        // The IVF header carries the first picture size only: a stream
-        // may change size at a key frame (`--resize`), each picture is
-        // written at its own size.
-        // Written buffers serve later pictures.
-        let mut spare = Vec::new();
-        if options.all_layers {
-            for mut layer in decoder
-                .decode_all(frame.packet)
-                .map_err(|e| e.to_string())?
-            {
-                if !options.monochrome_chroma {
-                    layer.drop_grey_chroma();
-                }
-                *shown += 1;
-                output(&layer)?;
-                spare.extend(layer.into_owned());
-            }
-        } else if let Some(mut frame) = decoder.decode(frame.packet).map_err(|e| e.to_string())? {
-            if !options.monochrome_chroma {
-                frame.drop_grey_chroma();
-            }
-            *shown += 1;
-            output(&frame)?;
-            spare.extend(frame.into_owned());
-        }
-        write_more(decoder, shown, output)?;
-        for picture in spare {
-            decoder.recycle(picture);
-        }
-        Ok(())
+        sink.decode(decoder, frame.packet)
     })?;
     Ok(())
 }

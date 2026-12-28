@@ -11,9 +11,8 @@ use super::references::{BSchedule, PredictorCache};
 use super::residual::TrellisQuant;
 use super::{
     Alternate, BlockSettings, CTU_SAMPLES, CachedLuma, CodingTools, DEFAULT_PARAMS, FastForward,
-    HevcBackend, InterIntraSearch, ItemPricing, KEY_QP_OFFSET_AT_REFERENCE, MAX_BLOCK_LOG2, QP_MAX,
-    QP_MIN, SUPERBLOCK_PARAMS, coded_picture_size, cost, cu_trial, final_cost, inter_slice_of,
-    sao_components_of, stream_info,
+    HevcBackend, InterIntraSearch, ItemPricing, MAX_BLOCK_LOG2, QP_MAX, QP_MIN, SUPERBLOCK_PARAMS,
+    coded_picture_size, cost, cu_trial, final_cost, inter_slice_of, sao_components_of, stream_info,
 };
 use crate::backend::HevcParams;
 use crate::collocated::MotionStore;
@@ -37,7 +36,7 @@ use nc_encoder::{
     ReferenceChoice, ShapeSet, configured_long_term_slot, luma_level, reference_slots,
 };
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 impl CodecBackend for HevcBackend {
     /// A B picture between its two references: list 1 is the following one,
@@ -282,7 +281,7 @@ impl CodecBackend for HevcBackend {
         let info = stream_info(config, &params);
         let (width, height) = (info.width, info.height);
         let rounding = rounding_of(&params);
-        let default_scaling = info.scaling_list.then(|| Rc::new(DefaultScaling::new()));
+        let default_scaling = info.scaling_list.then(|| Arc::new(DefaultScaling::new()));
         let frame_quantization = Box::new(FrameQuantization::without_headroom(
             qp,
             info.chroma_qp_offset,
@@ -336,9 +335,9 @@ impl CodecBackend for HevcBackend {
             next_tu: 0,
             current: PredictorCache::default(),
             rate_control_enabled: false,
-            key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
-                nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)
-            }),
+            key_qp_offset: config
+                .key_qp_offset
+                .unwrap_or_else(|| super::interval_key_qp_offset(config.intra_period)),
             rounding,
             chroma: ChromaAllocation {
                 qp_offset: info.chroma_qp_offset,
@@ -1028,6 +1027,10 @@ impl CodecBackend for HevcBackend {
         self.psy_rd = *psy_rd;
         self.refresh.clone_from(refresh);
         self.sao_usage = filter_effort.usage;
+    }
+
+    fn set_key_interval(&mut self, frames: u32) {
+        self.key_qp_offset = super::interval_key_qp_offset(frames);
     }
 
     /// A `user_data_unregistered` SEI (§D.2.7) after the IRAP pictures'

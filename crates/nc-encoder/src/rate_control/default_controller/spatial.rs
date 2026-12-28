@@ -73,7 +73,7 @@ pub use unit_drop::{EnhancementClock, LayerDropFacts, SpatialUnitDrop, decide_un
 
 use super::layer::Layer;
 use super::structure_features::EnteringState;
-use super::{changed_settings, nominal_interval};
+use super::{change_key_period, changed_settings, nominal_interval};
 use crate::config::{Codec, FrameRate};
 use crate::loss_rate::HISTORY_LEN;
 use crate::params::RateParams;
@@ -714,6 +714,10 @@ impl RateControl for DefaultSpatialController {
         if let (Some(structure), Some(requested)) = (&mut self.structure, &config.requested) {
             structure.set_compute_weight(requested.compute_weight);
         }
+        // What a restart below builds the layers' controllers with.
+        if let Some(period) = config.key_period {
+            self.setup.intra_period = period;
+        }
         // The geometry, not its area: a rotation to the same area is a new
         // picture to every layer's controller.
         let sizes = layer_sizes(config, self.layers.len());
@@ -747,10 +751,13 @@ impl RateControl for DefaultSpatialController {
             // Every layer, at its own picture rate, not the active layer
             // alone (module doc).
             for (sid, layer) in self.layers.iter_mut().enumerate() {
-                let period = config
-                    .key_period
-                    .map_or(u32::MAX, |p| p.div_ceil(self.setup.decimation(sid)));
-                layer.rc.set_key_period(period);
+                let decimation = self.setup.decimation(sid);
+                let own = |period: Option<u32>| period.map(|p| p.div_ceil(decimation));
+                change_key_period(
+                    &mut layer.rc,
+                    own(previous.key_period),
+                    own(config.key_period),
+                );
             }
         }
         if previous.frame_rate != config.frame_rate {

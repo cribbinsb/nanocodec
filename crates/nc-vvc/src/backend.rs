@@ -325,6 +325,12 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
 /// 300: 9 -19.8%, 12 -20.4%, 15 -19.5% (docs/handoff/vvc.md, qp-cascade).
 const KEY_QP_OFFSET_AT_REFERENCE: f64 = 9.0;
 
+/// The fixed-QP key offset of a stream keyed every `period` frames, with
+/// `vvc.key_qp_offset_delta`.
+fn interval_key_qp_offset(period: u32, delta: i32) -> i32 {
+    nc_encoder::fixed_qp_key_offset(period, KEY_QP_OFFSET_AT_REFERENCE) + delta
+}
+
 /// The 16- and 32-point forward DCT: `vvc.fast_forward`'s staged rows, or
 /// exact (fully so under the trellis, which may raise a level the
 /// zero-column skip would have left zero).
@@ -403,6 +409,8 @@ pub struct VvcBackend {
     /// The nominal frame rate, which the level covers.
     frame_rate: nc_encoder::FrameRate,
     key_qp_offset: i32,
+    /// `vvc.key_qp_offset_delta`, part of the offset the key interval gives.
+    key_qp_offset_delta: i32,
     rate_control: bool,
     /// The intra-refresh window of the current frame (`nc_encoder::FrameContext::refresh`), if
     /// any: then it uses no temporal candidates.

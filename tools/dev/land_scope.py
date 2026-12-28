@@ -133,9 +133,9 @@ ENCODER_DIR = "crates/nc-cli/"
 CODEC_CRATES = {"nanocodec-h264": "h264", "nanocodec-hevc": "hevc", "nanocodec-vvc": "vvc", "nanocodec-av1": "av1",
                 "nanocodec-vp9": "vp9", "nanocodec-av2": "av2"}
 #: Crates that reach nc-cli without coding any stream (their changes cannot
-#: alter one): only the browser module, the C API, the kernel tests and the
-#: front-door crate (re-exports).
-NON_STREAM_CRATES = {"nanocodec-web", "nanocodec-capi", "nc-checkasm", "nanocodec"}
+#: alter one): only the browser module, the C API, the kernel tests, the
+#: decoder interface and the front-door crate (re-exports).
+NON_STREAM_CRATES = {"nanocodec-web", "nanocodec-capi", "nc-checkasm", "nanocodec-decoder", "nanocodec"}
 #: Eval test files that test the landing, queue and scheduling machinery, and
 #: the paths whose change runs each: at load 60 they timed out and refused
 #: unrelated landings (a VVC preset change, twice, 2026-11-15).

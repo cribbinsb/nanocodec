@@ -23,6 +23,7 @@
 //! beside the loop.
 
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::pyramid::Pyramid;
 use nc_analysis::still::StillMap;
 use nc_analysis::{Analyzer, MotionAnalysis};
 use nc_common::{FrameSource, Picture, PlaneView, PlaneViewMut, RawFrame, Source, SourceFetch};
@@ -73,6 +74,7 @@ use crate::timeline::{FrameTime, Timeline};
 use crate::transplant::Transplant;
 use decision_replay::DecisionReplay;
 
+mod anchor_choice;
 mod block_plan;
 mod block_walk;
 mod construct;
@@ -191,6 +193,10 @@ pub struct FrameMetadata {
     /// discardable for that layer, although nothing predicts from its
     /// picture.
     pub context_saved: bool,
+    /// The frame is an anchor (`ltr.anchor_interval`, `ltr.rs` "Anchors"): it reads
+    /// the last key frame alone, and nothing after it reads anything between the
+    /// two. A reader may decode that key and go on here.
+    pub anchor: bool,
     /// Rate control coded the frame far from its own prediction
     /// (`rate_control/misprediction.rs`): a loud diagnostic, `None` within
     /// the band, without rate control, and on spatial units (whose layers'
@@ -445,6 +451,8 @@ pub struct Encoder<B: CodecBackend> {
     transplant: Option<Transplant>,
     /// Long-term reference with feedback (`ltr.interval`), when enabled.
     ltr: Option<LongTermReference>,
+    /// The levels of a picture measured for the anchors, and their size (`anchor_choice.rs`).
+    anchor_levels: Option<((usize, usize), Pyramid)>,
     /// Receiver feedback: slot contents and repairs (`feedback.rs`).
     feedback: LossFeedback,
     /// The transport's packet loss hint for loss-aware CBR, kept for rate
@@ -603,6 +611,8 @@ struct FrameDecision {
     frame_type: FrameType,
     key: bool,
     recovery: bool,
+    /// The recovery is an anchor (`ltr.anchor_interval`).
+    anchor: bool,
     references: FrameReferences,
     /// The cadence depth of an analysed frame (`block_plan.rs`).
     depth: Option<f64>,
@@ -704,6 +714,9 @@ impl<B: CodecBackend> Encoder<B> {
             Ok(start) => start,
             Err(not_coded) => return *not_coded,
         };
+        if !(self.delay.is_on() || self.force_keyframe || self.periodic_key()) {
+            self.consider_anchor(frame, start.index);
+        }
         // Frame decisions on structure, around the frame-level pre-pass. The
         // analyzer is moved out of `self` for the frame so its results can be
         // borrowed while the partition walk mutates the encoder.

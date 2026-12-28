@@ -9,7 +9,7 @@
 //! `src/obu.c` `parse_fgm_hdr`, `src/lib.c` `has_grain`, `src/fg_apply_tmpl.c`
 //! `dav2d_apply_grain`. Where dav2d and AVM v1.0.0 differ (dav2d ignores
 //! `mc_identity`), AVM's `avm_dsp/grain_synthesis.c` is followed.
-use std::rc::Rc;
+use std::sync::Arc;
 
 use nc_common::decode::{BitReader, DecodeError, Result};
 use nc_common::{BitDepth, Picture, PlaneIndex};
@@ -22,7 +22,7 @@ use super::sample::Av2Sample;
 pub const MAX_MODELS: usize = 8;
 
 /// The models an FGM OBU may set, by id.
-pub type Models = [Option<Rc<GrainModel>>; MAX_MODELS];
+pub type Models = [Option<Arc<GrainModel>>; MAX_MODELS];
 
 /// Bits of the OBU's model mask.
 const MASK_BITS: u32 = 8;
@@ -77,7 +77,7 @@ impl GrainModel {
 /// The grain a picture takes when output: a model and the frame's seed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputGrain {
-    model: Rc<GrainModel>,
+    model: Arc<GrainModel>,
     seed: u16,
 }
 
@@ -143,7 +143,7 @@ pub fn parse(payload: &[u8], monochrome: bool, models: &mut Models) -> Result<()
     }
     for (id, model) in models.iter_mut().enumerate() {
         if mask & (1 << id) != 0 {
-            *model = Some(Rc::new(parse_model(&mut bits, monochrome)?));
+            *model = Some(Arc::new(parse_model(&mut bits, monochrome)?));
         }
     }
     bits.trailing_bits()

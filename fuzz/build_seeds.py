@@ -9,6 +9,9 @@ AV1/VP9/AV2. Every stream named on the command line yields one seed of each
 form, holding as many leading frames as fit in --max-len (at most
 --max-frames); --headers adds header-only seeds (parameter sets, sequence
 headers, a VP9 superframe index, IVF headers, truncated first packets).
+Every seed comes a second time with small decode limits (configuration
+bit 0x40), and those of the browser path a third time with work left out
+(bit 0x80).
 
     fuzz/build_seeds.py --codec vvc --out DIR STREAM...
 
@@ -26,6 +29,10 @@ from pathlib import Path
 
 SEPARATOR = b"NCPK"
 CONFIG_BROWSER, CONFIG_CAPI, CONFIG_CLI, CONFIG_CLI_ALL_LAYERS = 0, 1, 2, 3
+# Added to a configuration: the decoder gets small limits.
+CONFIG_SMALL_LIMITS = 0x40
+# Added to a configuration: no film grain, and every other picture unwanted.
+CONFIG_LEAVE_OUT = 0x80
 IVF_HEADER, IVF_FRAME_HEADER = 32, 12
 IVF_CODECS = {"av1": b"AV01", "vp9": b"VP90", "av2": b"AV02"}
 ANNEX_B_CODECS = ("h264", "hevc", "vvc")
@@ -195,6 +202,10 @@ def seeds_for(codec: str, path: Path, max_len: int, max_frames: int,
             seeds.append(bytes([CONFIG_CLI]) + ivf_file(fourcc, container))
             if codec in ("av1", "vp9"):
                 seeds.append(bytes([CONFIG_CLI_ALL_LAYERS]) + ivf_file(fourcc, container))
+    left_out = [bytes([seed[0] | CONFIG_LEAVE_OUT]) + seed[1:] for seed in seeds
+                if seed[0] == CONFIG_BROWSER]
+    seeds += [bytes([seed[0] | CONFIG_SMALL_LIMITS]) + seed[1:] for seed in seeds]
+    seeds += left_out
     if headers:
         for packet in header_packets(codec, frames):
             seeds.append(bytes([CONFIG_BROWSER]) + packet)

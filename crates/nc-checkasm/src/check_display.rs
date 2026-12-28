@@ -1,5 +1,5 @@
 //! The browser demo's pixel kernels against the scalar ones: I420 to RGBA
-//! (canvas path), RGBA to I420 (encoder input) and plane SSE (PSNR), with
+//! (canvas path), RGBA to RGB, RGBA to I420 (encoder input) and plane SSE (PSNR), with
 //! odd sizes, strides and extreme samples.
 use crate::check::{CheckReport, MAX_EXTRA_STRIDE};
 use crate::rng::Rng;
@@ -18,6 +18,7 @@ pub(crate) fn check(
     for _ in 0..iterations {
         check_i420_to_rgba(candidate, reference, rng, report);
         check_rgba_to_i420(candidate, reference, rng, report);
+        check_rgba_to_rgb(candidate, reference, rng, report);
         check_sse(candidate, reference, rng, report);
         check_reconstruction(candidate, reference, rng, report);
     }
@@ -170,6 +171,24 @@ fn check_rgba_to_i420(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &
     if run(candidate) != run(reference) {
         report.failures.push(format!(
             "{} rgba_to_i420 {w}x{h} stride={stride} chroma_stride={chroma_stride}: outputs differ",
+            candidate.isa()
+        ));
+    }
+}
+
+fn check_rgba_to_rgb(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let pixels = rng.below(MAX_RGBA_WIDTH);
+    let rgba: Vec<u8> = (0..4 * pixels).map(|_| rng.byte()).collect();
+    let run = |dsp: &Dsp| {
+        // The bytes after the last pixel must stay as they are.
+        let mut rgb = vec![0xA5u8; 3 * pixels + 32];
+        dsp.rgba_to_rgb(&rgba, &mut rgb[..3 * pixels]);
+        rgb
+    };
+    report.cases += 1;
+    if run(candidate) != run(reference) {
+        report.failures.push(format!(
+            "{} rgba_to_rgb {pixels} pixels: outputs differ",
             candidate.isa()
         ));
     }

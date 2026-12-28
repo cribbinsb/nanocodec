@@ -52,7 +52,48 @@ fn number(args: &[String], flag: &str) -> Result<Option<u32>, String> {
         .transpose()
 }
 
+/// Flags that shape a quality-led stream (`--quality`).
+const CEILING_FLAGS: &[&str] = &["--max-bitrate", "--max-bitrate-seconds"];
+/// The window `--max-bitrate` holds over unless `--max-bitrate-seconds` says another.
+const DEFAULT_CEILING_SECONDS: u32 = 10;
+
+/// `--quality Q --max-bitrate KBPS [--max-bitrate-seconds S]`.
+fn parse_quality(args: &[String]) -> Result<Option<RateControlConfig>, String> {
+    let Some(quality) = number(args, "--quality")? else {
+        return match CEILING_FLAGS.iter().find(|f| args.iter().any(|a| a == **f)) {
+            Some(flag) => Err(format!("{flag} requires --quality")),
+            None => Ok(None),
+        };
+    };
+    // The buffer is the ceiling's own.
+    let excluded = [
+        "--bitrate",
+        "--qp",
+        "--buffer-ms",
+        "--peak-bitrate",
+        "--rate-change",
+    ];
+    if let Some(flag) = excluded.iter().find(|f| args.iter().any(|a| a == **f)) {
+        return Err(format!("--quality and {flag} cannot be combined"));
+    }
+    let ceiling = value(args, "--max-bitrate")?.ok_or("--quality requires --max-bitrate")?;
+    let seconds = number(args, "--max-bitrate-seconds")?.unwrap_or(DEFAULT_CEILING_SECONDS);
+    let window_ms = seconds
+        .checked_mul(1000)
+        .ok_or("bad --max-bitrate-seconds")?;
+    let ceiling_bps = bitrate(ceiling, "--max-bitrate")?;
+    let mut config = RateControlConfig::for_quality(quality, ceiling_bps, window_ms);
+    config.min_quantizer = number(args, "--min-qp")?;
+    config.max_quantizer = number(args, "--max-qp")?;
+    config.max_step = number(args, "--max-qp-step")?;
+    config.frame_drop = args.iter().any(|arg| arg == "--frame-drop");
+    Ok(Some(config))
+}
+
 pub(super) fn parse(args: &[String]) -> Result<Option<RateControlConfig>, String> {
+    if let Some(config) = parse_quality(args)? {
+        return Ok(Some(config));
+    }
     let Some(target) = value(args, "--bitrate")? else {
         if let Some(flag) = RATE_FLAGS
             .iter()

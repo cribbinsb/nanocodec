@@ -11,8 +11,8 @@ use crate::{
     headers::IDR_N_LP,
 };
 use nc_common::{
-    ChromaFormat, DisplayQueue, OutputPicture, Picture, PictureRecycler, PlaneIndex, Sample,
-    ShownPicture,
+    ChromaFormat, DisplayQueue, MemoryAccount, OutputPicture, PacketTag, Picture, PictureRecycler,
+    PlaneIndex, Sample, ShownPicture,
     decode::{DecodeError, Result},
 };
 
@@ -35,10 +35,19 @@ pub(crate) struct References<T: Sample = u8> {
     reorder: usize,
     motion: Vec<crate::decoder_blocks::MotionField>,
     recycler: PictureRecycler<T>,
+    /// A picture of the sequence was left out (`packet::leaves_nothing`).
+    pub skipped: bool,
 }
 
 impl<T: Sample> Default for References<T> {
     fn default() -> Self {
+        Self::charging(&MemoryAccount::default())
+    }
+}
+
+impl<T: Sample> References<T> {
+    /// An empty DPB whose pictures are charged to `account`.
+    pub fn charging(account: &MemoryAccount) -> Self {
         Self {
             pictures: Vec::new(),
             current: None,
@@ -50,8 +59,21 @@ impl<T: Sample> Default for References<T> {
             output_enabled: false,
             reorder: 0,
             motion: Vec::new(),
-            recycler: PictureRecycler::default(),
+            recycler: PictureRecycler::charging(account),
+            skipped: false,
         }
+    }
+
+    /// Earlier frames held, for reference or waiting for output.
+    pub fn kept_frames(&self) -> usize {
+        let waiting = self.pending_output.iter().map(|(output, _)| output);
+        let mut buffers: Vec<_> = (self.pictures.iter())
+            .map(|(_, picture, _)| Arc::as_ptr(picture))
+            .chain(waiting.map(|output| Arc::as_ptr(&output.picture)))
+            .collect();
+        buffers.sort_unstable();
+        buffers.dedup();
+        buffers.len()
     }
 }
 
@@ -91,7 +113,7 @@ impl<T: Sample> References<T> {
         }
         self.recycler
             .take_with_format(width, height, format, REFERENCE_BORDER)
-            .map_err(|_| DecodeError::Malformed("VVC picture dimensions"))
+            .map_err(DecodeError::from)
     }
 
     fn clear_pictures(&mut self) {
@@ -150,7 +172,7 @@ impl<T: Sample> References<T> {
         if let (Some(poc), Some((picture, geometry))) = (self.current, previous) {
             self.pictures.push((poc, picture, geometry));
         }
-        self.leave_for_sequence((kind, starts_sequence), header.no_prior_output);
+        self.leave_for_sequence((kind, starts_sequence), header.no_prior_output)?;
         // An IDR picture, or an IRAP picture that starts a sequence
         // (`NoOutputBeforeRecoveryFlag`), marks every reference unused
         // (H.266 §8.3.2) and restarts the POC (§8.3.1).
@@ -194,17 +216,24 @@ impl<T: Sample> References<T> {
     /// The pictures waiting leave, or are discarded, before the first picture of a
     /// sequence, and before no other (H.266 §C.5.2.2): at a CRA or GDR picture inside
     /// one, pictures still to come may be shown before those waiting.
-    fn leave_for_sequence(&mut self, (kind, starts_sequence): (u8, bool), discard: bool) {
+    fn leave_for_sequence(
+        &mut self,
+        (kind, starts_sequence): (u8, bool),
+        discard: bool,
+    ) -> Result<()> {
         if !(matches!(kind, 7 | 8) || starts_sequence) {
-            return;
+            return Ok(());
         }
-        if discard {
+        // Where pictures were skipped, those waiting have waited longer than in a
+        // full decode, which might have shown them by now: they are given out.
+        if discard && !std::mem::take(&mut self.skipped) {
             self.pending_output.clear();
             self.pending_field = None;
         } else {
-            self.flush_output();
+            self.flush_output()?;
         }
         self.pending_output.start_sequence(kind == IDR_N_LP);
+        Ok(())
     }
 
     fn derive_poc(&self, sequence: &Sequence, header: &SliceHeader) -> Result<i32> {
@@ -298,7 +327,11 @@ impl<T: Sample> References<T> {
         self.output_enabled = false;
     }
 
-    pub fn queue_output(&mut self, output: OutputPicture<T>, field: Option<FieldParity>) {
+    pub fn queue_output(
+        &mut self,
+        output: OutputPicture<T>,
+        field: Option<FieldParity>,
+    ) -> Result<()> {
         if self.output_enabled {
             let order = i64::from(self.current.unwrap());
             self.pending_output
@@ -307,17 +340,18 @@ impl<T: Sample> References<T> {
             self.pending_output.set_depth(self.reorder);
         }
         while let Some((output, field)) = self.pending_output.next_due() {
-            self.output(output, field);
+            self.output(output, field)?;
         }
+        Ok(())
     }
 
     /// `output`, a frame or a `field` of one, takes its turn: a field waits for
     /// the other one of its frame.
-    fn output(&mut self, output: OutputPicture<T>, field: Option<FieldParity>) {
+    fn output(&mut self, output: OutputPicture<T>, field: Option<FieldParity>) -> Result<()> {
         let Some(parity) = field else {
             self.pending_field = None;
             self.ready_output.push_back(output);
-            return;
+            return Ok(());
         };
         match self.pending_field.take() {
             Some((prev_parity, prev_pic))
@@ -325,28 +359,32 @@ impl<T: Sample> References<T> {
                     && prev_pic.size == output.size
                     && prev_pic.depths == output.depths =>
             {
+                if !prev_pic.tag.wanted && !output.tag.wanted {
+                    return Ok(());
+                }
                 let (top, bottom) = match parity {
                     FieldParity::Bottom => (&prev_pic, &output),
                     FieldParity::Top => (&output, &prev_pic),
                 };
-                if let Some(interleaved) = interleave_fields(top, bottom) {
-                    self.ready_output.push_back(interleaved);
-                }
+                let interleaved = interleave_fields(top, bottom, &mut self.recycler)?;
+                self.ready_output.extend(interleaved);
             }
             _ => {
                 self.pending_field = Some((parity, output));
             }
         }
+        Ok(())
     }
 
     pub fn next_output(&mut self) -> Option<OutputPicture<T>> {
         self.ready_output.pop_front()
     }
 
-    pub fn flush_output(&mut self) {
+    pub fn flush_output(&mut self) -> Result<()> {
         for (output, field) in self.pending_output.release() {
-            self.output(output, field);
+            self.output(output, field)?;
         }
+        Ok(())
     }
 
     /// Pictures waiting for their turn.
@@ -416,12 +454,17 @@ impl<T: Sample> References<T> {
 fn interleave_fields<T: Sample>(
     top: &OutputPicture<T>,
     bottom: &OutputPicture<T>,
-) -> Option<OutputPicture<T>> {
+    pictures: &mut PictureRecycler<T>,
+) -> Result<Option<OutputPicture<T>>> {
     let (w, h) = top.size;
-    let full_h = h.checked_mul(2)?;
-    let top_view = ShownPicture::window(&top.picture, top.origin, top.size)?;
-    let bot_view = ShownPicture::window(&bottom.picture, bottom.origin, bottom.size)?;
-    let mut frame = Picture::with_format(w, full_h, top.picture.chroma_format(), 0).ok()?;
+    let full_h = 2 * h;
+    let (Some(top_view), Some(bot_view)) = (
+        ShownPicture::window(&top.picture, top.origin, top.size),
+        ShownPicture::window(&bottom.picture, bottom.origin, bottom.size),
+    ) else {
+        return Ok(None);
+    };
+    let mut frame = pictures.take_with_format(w, full_h, top.picture.chroma_format(), 0)?;
     for plane in PlaneIndex::ALL {
         let t_plane = top_view.plane(plane);
         let b_plane = bot_view.plane(plane);
@@ -432,12 +475,20 @@ fn interleave_fields<T: Sample>(
             dst.row_mut(2 * y + 1)[..pw].copy_from_slice(b_plane.row(y));
         }
     }
-    Some(OutputPicture {
+    Ok(Some(OutputPicture {
         picture: Arc::new(frame),
         origin: (0, 0),
         size: (w, full_h),
         depths: top.depths,
-    })
+        // Their packets need not come in output order.
+        tag: if top.tag.time <= bottom.tag.time {
+            PacketTag::of_fields(top.tag, bottom.tag)
+        } else {
+            PacketTag::of_fields(bottom.tag, top.tag)
+        },
+        colour: top.colour,
+        monochrome: top.monochrome,
+    }))
 }
 
 #[cfg(test)]
@@ -457,8 +508,11 @@ mod tests {
             size: (2, 2),
             picture: Arc::new(picture),
             depths: BitDepths::EIGHT,
+            tag: PacketTag::default(),
+            colour: nc_common::ColourInfo::default(),
+            monochrome: false,
         };
-        references.queue_output(output, None);
+        references.queue_output(output, None).unwrap();
     }
 
     /// The pictures given out so far.
@@ -496,17 +550,21 @@ mod tests {
         for poc in [0, 4, 8] {
             decoded(&mut references, poc);
         }
-        references.leave_for_sequence((CRA_NUT, false), false);
+        references
+            .leave_for_sequence((CRA_NUT, false), false)
+            .unwrap();
         for poc in [12, 6] {
             decoded(&mut references, poc);
         }
-        references.flush_output();
+        references.flush_output().unwrap();
         assert_eq!(shown(&mut references), [0, 4, 6, 8, 12]);
         // One that starts a sequence is preceded by everything waiting.
         decoded(&mut references, 20);
-        references.leave_for_sequence((CRA_NUT, true), false);
+        references
+            .leave_for_sequence((CRA_NUT, true), false)
+            .unwrap();
         decoded(&mut references, 3);
-        references.flush_output();
+        references.flush_output().unwrap();
         assert_eq!(shown(&mut references), [20, 3]);
     }
 }

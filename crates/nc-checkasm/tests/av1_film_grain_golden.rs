@@ -80,18 +80,18 @@ fn film_grain_matches_libaom() {
         let positions = 2 * usize::from(p.ar_coeff_lag) * (usize::from(p.ar_coeff_lag) + 1);
         let chroma_positions = positions + usize::from(p.y_points.count > 0);
         if p.y_points.count > 0 {
-            for k in 0..positions {
-                p.ar_coeffs_y_plus_128[k] = d.coefficient();
+            for coefficient in p.ar_coeffs_y_plus_128.iter_mut().take(positions) {
+                *coefficient = d.coefficient();
             }
         }
         if p.chroma_scaling_from_luma || p.cb_points.count > 0 {
-            for k in 0..chroma_positions {
-                p.ar_coeffs_cb_plus_128[k] = d.coefficient();
+            for coefficient in p.ar_coeffs_cb_plus_128.iter_mut().take(chroma_positions) {
+                *coefficient = d.coefficient();
             }
         }
         if p.chroma_scaling_from_luma || p.cr_points.count > 0 {
-            for k in 0..chroma_positions {
-                p.ar_coeffs_cr_plus_128[k] = d.coefficient();
+            for coefficient in p.ar_coeffs_cr_plus_128.iter_mut().take(chroma_positions) {
+                *coefficient = d.coefficient();
             }
         }
         p.ar_coeff_shift_minus_6 = d.below(4) as u8;

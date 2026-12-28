@@ -25,8 +25,8 @@ use crate::tables::BandProbs;
 
 const FRAME_MARKER: u32 = 2;
 const SYNC_CODE: u32 = 0x49_83_42;
-/// `color_space` codes (VP9 §7.2, Table 7-1) of the colour matrices the
-/// encoder signals.
+/// `color_space` codes (VP9 §7.2, Table 7-1): the encoder signals the first
+/// three; 0 is unknown and 6 reserved.
 mod color_space {
     /// `CS_BT_601` (BT.470 B/G; matrix code point 5), the default.
     pub(super) const BT_601: u32 = 1;
@@ -34,6 +34,12 @@ mod color_space {
     pub(super) const BT_709: u32 = 2;
     /// `CS_SMPTE_170` (BT.601 525-line; matrix code point 6).
     pub(super) const SMPTE_170: u32 = 3;
+    /// `CS_SMPTE_240`.
+    pub(super) const SMPTE_240: u32 = 4;
+    /// `CS_BT_2020`.
+    pub(super) const BT_2020: u32 = 5;
+    /// `CS_RGB`: 4:4:4 sRGB, whose range is full (no `color_range`).
+    pub(super) const RGB: u32 = 7;
 }
 
 /// A key frame's `color_space` and `color_range` (VP9 §6.2, profile 0):
@@ -41,7 +47,7 @@ mod color_space {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ColourSpace {
     space: u32,
-    full_range: bool,
+    pub(crate) full_range: bool,
 }
 
 impl Default for ColourSpace {
@@ -70,6 +76,46 @@ impl ColourSpace {
             space,
             full_range: colour.full_range,
         })
+    }
+
+    /// The signalled `color_space` (its 3 bits) and `color_range`.
+    pub(crate) fn coded(space: u32, full_range: bool) -> Self {
+        Self { space, full_range }
+    }
+
+    /// Whether the samples are sRGB, which has its own `color_config` syntax.
+    pub(crate) fn is_rgb(self) -> bool {
+        self.space == color_space::RGB
+    }
+
+    /// What the header says of the colour, as code points.
+    pub(crate) fn info(self) -> nc_common::ColourInfo {
+        use nc_common::colour::{ColourDescription, matrix, primaries, transfer};
+        let description = match self.space {
+            color_space::BT_601 => Some(ColourDescription::BT601_625),
+            color_space::BT_709 => Some(ColourDescription::BT709),
+            color_space::SMPTE_170 => Some(ColourDescription::BT601_525),
+            color_space::SMPTE_240 => Some(ColourDescription {
+                primaries: primaries::SMPTE_240,
+                transfer: transfer::SMPTE_240,
+                matrix: matrix::SMPTE_240,
+            }),
+            color_space::BT_2020 => Some(ColourDescription {
+                primaries: primaries::BT2020,
+                transfer: transfer::BT2020,
+                matrix: matrix::BT2020,
+            }),
+            color_space::RGB => Some(ColourDescription {
+                primaries: primaries::BT709,
+                transfer: transfer::SRGB,
+                matrix: matrix::IDENTITY,
+            }),
+            _ => None,
+        };
+        nc_common::ColourInfo {
+            description,
+            full_range: self.full_range || self.is_rgb(),
+        }
     }
 }
 /// Logical references of an inter frame (LAST, GOLDEN, ALTREF).

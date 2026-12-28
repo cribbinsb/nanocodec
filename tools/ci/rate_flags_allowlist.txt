@@ -34,3 +34,4 @@ tools/web/bench.py demo: the browser demo's product settings by design
 tools/web/ffmpeg_wasm_yardstick.py demo: the WASM build's product settings (its runner's --kbps/--buffer-ms options)
 tools/web/make-warmup.sh demo: the page's warm-up stream
 tools/web/replay-debug-report.py demo: replays a browser session's own settings
+tools/bench/stored/run.py the recording use case (long buffers, --quality), not the CBR benchmark conditions

@@ -6,6 +6,7 @@
 //! [`Picture::chroma_format`] (`docs/handoff/chroma-formats.md`).
 
 use crate::error::Result;
+use crate::limits::{Charge, MemoryAccount};
 use crate::plane::Plane;
 use crate::sample::Sample;
 
@@ -126,6 +127,8 @@ impl PlaneIndex {
 pub struct Picture<T: Sample = u8> {
     planes: [Plane<T>; 3],
     format: ChromaFormat,
+    /// Its bytes on the account of the decoder it was allocated for.
+    charge: Option<Charge>,
 }
 
 impl<T: Sample> Picture<T> {
@@ -177,11 +180,7 @@ impl<T: Sample> Picture<T> {
         format: ChromaFormat,
         luma_border: usize,
     ) -> Result<Self> {
-        let chroma_border = if format == ChromaFormat::Yuv420 {
-            luma_border.div_ceil(2)
-        } else {
-            luma_border
-        };
+        let chroma_border = Self::chroma_border(format, luma_border);
         Self::allocate((width, height), format, luma_border, chroma_border)
     }
 
@@ -199,7 +198,38 @@ impl<T: Sample> Picture<T> {
                 Plane::new(chroma_w, chroma_h, chroma_border)?,
             ],
             format,
+            charge: None,
         })
+    }
+
+    /// The luma border's counterpart in the chroma planes of `format`.
+    const fn chroma_border(format: ChromaFormat, luma_border: usize) -> usize {
+        match format {
+            ChromaFormat::Yuv420 => luma_border.div_ceil(2),
+            _ => luma_border,
+        }
+    }
+
+    /// Heap bytes [`Picture::with_format`] of the same arguments allocates.
+    ///
+    /// # Errors
+    ///
+    /// As [`Picture::with_format`].
+    pub(crate) fn bytes_of(
+        (width, height): (usize, usize),
+        format: ChromaFormat,
+        luma_border: usize,
+    ) -> Result<usize> {
+        let (chroma_w, chroma_h) = format.chroma_size((width, height));
+        let chroma_border = Self::chroma_border(format, luma_border);
+        Ok(Plane::<T>::bytes_of(width, height, luma_border)?
+            + 2 * Plane::<T>::bytes_of(chroma_w, chroma_h, chroma_border)?)
+    }
+
+    /// This picture, its bytes counted in `account` until it is dropped.
+    pub(crate) fn charged_to(mut self, account: &MemoryAccount) -> Self {
+        self.charge = Some(account.charge(self.allocated_bytes() as u64));
+        self
     }
 
     /// Heap bytes this picture holds ([`Plane::allocated_bytes`] of its

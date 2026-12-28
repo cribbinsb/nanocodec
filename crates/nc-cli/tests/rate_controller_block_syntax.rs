@@ -11,8 +11,7 @@ use nc_encoder::{
     FrameParams, FrameRate, ParamOverrides, QP_PER_OCTAVE, RateConfig, RateControl,
     RateControlConfig, Retry, StreamSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const WIDTH: usize = 128;
@@ -313,7 +312,7 @@ enum Heard {
 /// [`Fixed`], recording what it hears.
 struct Recorded {
     fixed: Fixed,
-    heard: Rc<RefCell<Vec<Heard>>>,
+    heard: Arc<Mutex<Vec<Heard>>>,
 }
 
 impl RateControl for Recorded {
@@ -339,7 +338,7 @@ impl RateControl for Recorded {
                 flat: stats.flat_coding,
             },
         };
-        self.heard.borrow_mut().push(heard);
+        self.heard.lock().unwrap().push(heard);
         self.fixed.feedback(event)
     }
 
@@ -355,11 +354,11 @@ impl RateControl for Recorded {
 /// unit block ratio, not at the discarded map's).
 #[test]
 fn a_flat_strict_retry_reports_the_discarded_coding_and_the_flat_one() {
-    let heard = Rc::new(RefCell::new(Vec::new()));
+    let heard = Arc::new(Mutex::new(Vec::new()));
     let mut encoder = encoder::<nc_vp9::Vp9Backend>(Codec::Vp9, ParamOverrides::default());
     let control = Recorded {
         fixed: Fixed::at(true, PAST_COARSEST, FINER),
-        heard: Rc::clone(&heard),
+        heard: Arc::clone(&heard),
     };
     encoder
         .set_rate_controller(Box::new(control), starved_rate())
@@ -367,7 +366,7 @@ fn a_flat_strict_retry_reports_the_discarded_coding_and_the_flat_one() {
     for index in 0..FRAMES {
         encoder.encode(&frame(index, WIDTH));
     }
-    let heard = heard.borrow();
+    let heard = heard.lock().unwrap();
     let pictures = [
         Heard::Trial { finer: true },
         Heard::Kept {

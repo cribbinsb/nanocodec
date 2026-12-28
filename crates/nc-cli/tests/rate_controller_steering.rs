@@ -11,8 +11,7 @@ use nc_encoder::{
     CodeDecision, Codec, Decision, Encoder, EncoderConfig, Feedback, FrameKind, FrameParams,
     FrameRate, ParamOverrides, RateConfig, RateControl, RateControlConfig, Retry, StreamSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// 16 x 4 superblocks of 64: enough watched units to be steered.
@@ -61,7 +60,7 @@ struct Heard {
 /// any trial at twice the step.
 struct OverForecast {
     room: Option<f64>,
-    heard: Rc<RefCell<Heard>>,
+    heard: Arc<Mutex<Heard>>,
     inter: bool,
 }
 
@@ -84,7 +83,7 @@ impl RateControl for OverForecast {
         if !self.inter {
             return None;
         }
-        let mut heard = self.heard.borrow_mut();
+        let mut heard = self.heard.lock().unwrap();
         match event {
             Feedback::Trial(attempt) => {
                 heard.trials += 1;
@@ -115,7 +114,7 @@ fn code(room: Option<f64>) -> Heard {
     for index in 0..2 {
         encoder.encode(&frame(index));
     }
-    heard.take()
+    std::mem::take(&mut *heard.lock().unwrap())
 }
 
 /// An AV1 encoder with `params` under [`OverForecast`] with `room`, and what
@@ -123,7 +122,7 @@ fn code(room: Option<f64>) -> Heard {
 fn steering_encoder(
     room: Option<f64>,
     params: ParamOverrides,
-) -> (Encoder<nc_av1::Av1Backend>, Rc<RefCell<Heard>>) {
+) -> (Encoder<nc_av1::Av1Backend>, Arc<Mutex<Heard>>) {
     let mut encoder = Encoder::<nc_av1::Av1Backend>::new(EncoderConfig {
         codec: Codec::Av1,
         width: WIDTH,
@@ -138,10 +137,10 @@ fn steering_encoder(
         params,
     })
     .unwrap();
-    let heard = Rc::new(RefCell::new(Heard::default()));
+    let heard = Arc::new(Mutex::new(Heard::default()));
     let control = OverForecast {
         room,
-        heard: Rc::clone(&heard),
+        heard: Arc::clone(&heard),
         inter: false,
     };
     encoder
@@ -188,7 +187,7 @@ fn code_with_repeat(room: Option<f64>) -> (Heard, bool) {
             .metadata
             .repeat;
     }
-    (heard.take(), repeat)
+    (std::mem::take(&mut *heard.lock().unwrap()), repeat)
 }
 
 /// A steered picture followed by a coded repeat of it: the repeat bypasses

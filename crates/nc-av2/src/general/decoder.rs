@@ -14,12 +14,13 @@
 //! frames take the subset tile decoder ([`super::subset`]); every other
 //! frame the general block layer.
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::block::motion::frame::{ReferenceMotion, TemporalField};
 use super::block::segmentation::SegmentMap;
 use super::block::{self, BlockTrace};
 use super::cdfs::Cdfs;
+use super::content;
 use super::film_grain::{self, OutputGrain};
 use super::filters;
 use super::frame_header::restoration::kind;
@@ -37,7 +38,7 @@ use crate::cdf_models::TileCdfs;
 use crate::obu;
 use crate::tile_decoder::{self, InterReference};
 use nc_common::decode::{BitReader, DecodeError, Result};
-use nc_common::{BitDepth, Picture, ShownPicture};
+use nc_common::{BitDepth, ColourInfo, DecodeLimits, FrameNeeds, PacketTag, Picture, ShownPicture};
 use nc_dsp::av2_dec::wedge::InterMasks;
 
 /// OBU types other than frames that the decoder reads or skips (AV2 §6.2).
@@ -59,17 +60,38 @@ pub(super) mod other_obu {
 /// Frames are decoded in whole blocks of this many samples a side.
 const CODED_BLOCK: usize = 8;
 
+/// Samples of a 16x16 luma block and its 4:2:0 chroma.
+const BLOCK_SAMPLES: usize = 384;
+/// 4x4 and 8x8 units of a 16x16 luma block.
+const UNITS_4X4: usize = 16;
+const UNITS_8X8: usize = 4;
+/// Most bytes of state per 16x16 luma block of the frame being decoded: its
+/// planes before the loop filters, copies of the deblocked picture, of the
+/// one before restoration and of a tile, the projected motion, and the loop
+/// filters' maps (per 4x4 unit two edge sets, two flags and a segment; per
+/// 64x64 block, taken here as if per 16x16 so that a frame's rounding up is
+/// covered, the restoration units).
+const fn working_bytes<T>() -> usize {
+    4 * BLOCK_SAMPLES * size_of::<T>()
+        + UNITS_8X8 * TemporalField::UNIT_BYTES
+        + 2 * 5 * UNITS_4X4
+        + 3 * size_of::<filters::RestorationUnit>()
+}
+/// The same of each frame: its temporal motion field, segment map and CCSO flags.
+const FRAME_BYTES: usize =
+    UNITS_8X8 * TemporalField::UNIT_BYTES + UNITS_4X4 + size_of::<[bool; 3]>();
+
 /// A frame's CCSO flags per 64x64 filter block and plane.
-type CcsoFlags = Rc<Vec<[bool; 3]>>;
+type CcsoFlags = Arc<Vec<[bool; 3]>>;
 /// A frame's segment ids per luma 4x4 unit.
-type Segments = Rc<SegmentMap>;
+type Segments = Arc<SegmentMap>;
 
 /// What a general-path frame leaves in its slots beside its picture and
 /// models.
 #[derive(Debug, Default)]
 struct SlotExtras {
     ccso_flags: Option<CcsoFlags>,
-    motion_field: Option<Rc<TemporalField>>,
+    motion_field: Option<Arc<TemporalField>>,
     segments: Option<Segments>,
 }
 
@@ -79,7 +101,7 @@ struct SlotData<T: Av2Sample> {
     /// The decoded picture at its coded size (dav2d's 8-aligned `bw * 4` x
     /// `bh * 4`): later frames' prediction reads the samples past the
     /// frame's edge up to it, as dav2d and AVM do.
-    picture: Rc<Picture<T>>,
+    picture: Arc<Picture<T>>,
     /// The frame's size (`frame_width`, `frame_height`): what is output.
     size: (usize, usize),
     /// The frame's final CDFs, adaptation restarted (AVM `frame_context`),
@@ -90,22 +112,24 @@ struct SlotData<T: Av2Sample> {
     ccso_flags: Option<CcsoFlags>,
     /// The frame's temporal motion field (general-path inter frames of
     /// sequences with motion fields), projected by later frames.
-    motion_field: Option<Rc<TemporalField>>,
+    motion_field: Option<Arc<TemporalField>>,
     /// The segment map later frames predict from (dav2d `refs[].segmap`):
     /// `None` without segmentation.
     segments: Option<Segments>,
     /// The film grain of the frame's own header, for its output when it is
     /// released later (`show_implicit`).
     grain: Option<OutputGrain>,
+    /// Its temporal unit's time and colour.
+    tag: OutputTag,
 }
 
 /// A frame's final models, of the block layer that decoded it.
 #[derive(Debug, Clone)]
 enum FrameContext {
     /// The subset tile decoder's.
-    Subset(Rc<TileCdfs>),
+    Subset(Arc<TileCdfs>),
     /// The general block layer's.
-    General(Rc<Cdfs>),
+    General(Arc<Cdfs>),
 }
 
 /// A frame whose tile groups have not all arrived: its header and the
@@ -121,11 +145,11 @@ struct PendingFrame {
 /// One picture in the output queue.
 #[derive(Debug)]
 struct Output<T: Av2Sample> {
-    picture: Rc<Picture<T>>,
+    picture: Arc<Picture<T>>,
     /// The frame's size inside the picture's coded size.
     size: (usize, usize),
-    /// The grain laid over it when it is shown.
-    grain: Option<OutputGrain>,
+    /// Those of the temporal unit that coded it, or showed it again.
+    tag: OutputTag,
 }
 
 /// What a temporal unit changes, restored when it fails: the sequence,
@@ -133,7 +157,7 @@ struct Output<T: Av2Sample> {
 #[derive(Debug, Clone, Default)]
 struct State<T: Av2Sample> {
     /// Shared with the saved state of a unit (cloning it allocates).
-    sequence: Option<Rc<SequenceHeader>>,
+    sequence: Option<Arc<SequenceHeader>>,
     /// The same sequence header as the subset block layer reads it, or why
     /// that layer cannot decode its frames.
     subset_sequence: Option<std::result::Result<crate::sequence::SequenceHeader, DecodeError>>,
@@ -149,6 +173,20 @@ struct State<T: Av2Sample> {
     frames: u32,
     /// Which pictures go out when.
     order: OutputOrder,
+    /// The colour the sequence's content interpretation signals.
+    colour: ColourInfo,
+}
+
+/// A frame shown at the output position of the last one.
+const REPEATED_OUTPUT: DecodeError = DecodeError::Malformed("AV2 output order repeats a frame");
+
+/// What a picture carries from its temporal unit to the output.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct OutputTag {
+    /// The packet's ([`Core::packet`]).
+    pub packet: PacketTag,
+    /// The colour signalled.
+    pub colour: ColourInfo,
 }
 
 /// The AV2 decoding process for samples of type `T`: sequence state,
@@ -160,15 +198,18 @@ pub(crate) struct Core<T: Av2Sample> {
     /// Pictures to show, in display order.
     output: VecDeque<Output<T>>,
     /// The picture [`Core::shown`] shows, and the frame's size in it.
-    current: Option<Rc<Picture<T>>>,
+    current: Option<Arc<Picture<T>>>,
     current_size: (usize, usize),
+    current_tag: OutputTag,
+    /// The tag of the temporal units from here on.
+    pub packet: PacketTag,
     /// [`Core::decode_ref`]'s copy of the shown picture's window when it
     /// crops anything.
     cropped: Option<Picture<T>>,
     /// Pictures the slots let go of during the current temporal unit,
     /// given to the workspace for reuse once the unit's saved state is gone
     /// (until then they are shared, and would be dropped instead).
-    retired: Vec<Rc<Picture<T>>>,
+    retired: Vec<Arc<Picture<T>>>,
     /// Buffers reused from picture to picture.
     workspace: tile_decoder::Workspace<T>,
     /// Where the general block layer's trace goes, if anywhere.
@@ -180,7 +221,7 @@ pub(crate) struct Core<T: Av2Sample> {
     /// dav2d's `--outputinvisible 1`).
     invisible: bool,
     /// Cached default CDF tables per AVM quantizer category (`0..4`).
-    default_cdfs: [std::cell::OnceCell<Rc<Cdfs>>; 4],
+    default_cdfs: [std::cell::OnceCell<Arc<Cdfs>>; 4],
     /// The frame whose later tile groups are still to come in this
     /// temporal unit.
     pending: Option<PendingFrame>,
@@ -194,7 +235,7 @@ pub(crate) struct Core<T: Av2Sample> {
 struct TraceSink(Option<BlockSink>);
 
 /// A boxed block-trace receiver.
-pub type BlockSink = Box<dyn FnMut(std::fmt::Arguments<'_>)>;
+pub type BlockSink = Box<dyn FnMut(std::fmt::Arguments<'_>) + Send>;
 
 impl std::fmt::Debug for TraceSink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -240,7 +281,41 @@ impl<T: Av2Sample> Core<T> {
             block_trace: std::mem::take(&mut self.block_trace),
             unfiltered: self.unfiltered,
             invisible: self.invisible,
+            packet: self.packet,
             ..Core::default()
+        }
+    }
+
+    /// Forget every frame and picture; the sequence stays.
+    pub fn restart(&mut self) {
+        self.output.clear();
+        self.current = None;
+        self.pending = None;
+        self.state.headers = Default::default();
+        for held in std::mem::take(&mut self.state.data).into_iter().flatten() {
+            self.workspace.release(held.picture);
+        }
+        if let Some(sequence) = &self.state.sequence {
+            self.state.order =
+                OutputOrder::new(sequence.inter.order_hint_bits, sequence.max_embedded_layer);
+        }
+    }
+
+    /// Keep to `limits` from the next frame on.
+    pub fn set_limits(&mut self, limits: DecodeLimits) {
+        self.workspace.allowance.set_limits(limits);
+    }
+
+    /// The packet tag and colour of the picture shown.
+    pub fn shown_tag(&self) -> OutputTag {
+        self.current_tag
+    }
+
+    /// The tag of the frames of this temporal unit.
+    fn tag(&self) -> OutputTag {
+        OutputTag {
+            packet: self.packet,
+            colour: self.state.colour,
         }
     }
 
@@ -302,12 +377,9 @@ impl<T: Av2Sample> Core<T> {
         let Some(next) = self.output.pop_front() else {
             return false;
         };
-        let picture = match &next.grain {
-            Some(grain) => Rc::new(self.grained(&next.picture, next.size, grain)),
-            None => next.picture,
-        };
         self.current_size = next.size;
-        if let Some(previous) = self.current.replace(picture) {
+        self.current_tag = next.tag;
+        if let Some(previous) = self.current.replace(next.picture) {
             self.workspace.release(previous);
         }
         true
@@ -322,23 +394,18 @@ impl<T: Av2Sample> Core<T> {
         picture: &Picture<T>,
         size: (usize, usize),
         grain: &OutputGrain,
-    ) -> Picture<T> {
+    ) -> Result<Picture<T>> {
         let even = (size.0.next_multiple_of(2), size.1.next_multiple_of(2));
-        let take = |pictures: &mut nc_common::PictureRecycler<T>| {
-            pictures
-                .take(even.0, even.1, 0)
-                .expect("the geometry of a frame already decoded")
-        };
-        let mut frame = take(&mut self.workspace.pictures);
+        let mut frame = self.workspace.pictures.take(even.0, even.1, 0)?;
         ShownPicture::window(picture, (0, 0), even)
             .expect("the coded size covers the frame")
             .copy_to(&mut frame);
-        let mut output = take(&mut self.workspace.pictures);
+        let mut output = self.workspace.pictures.take(even.0, even.1, 0)?;
         let depth = self.depth();
         let (dsp, ..) = self.workspace.filter_parts();
         grain.apply(dsp, &frame, &mut output, depth);
         self.workspace.pictures.give(frame);
-        output
+        Ok(output)
     }
 
     /// The current sequence's sample depth ([`BitDepth::of`] this instance:
@@ -356,8 +423,8 @@ impl<T: Av2Sample> Core<T> {
     /// slots it does not refresh (with several embedded layers it refreshes
     /// only some; AVM `read_uncompressed_header` and `flush_remaining_frames`,
     /// dav2d after 237229e `dav2d_parse_obus`).
-    fn restart_references(&mut self, refresh: u16) {
-        self.flush();
+    fn restart_references(&mut self, refresh: u16) -> Result<()> {
+        self.flush()?;
         self.state.order.restart();
         for slot in 0..MAX_SLOTS {
             if refresh & (1 << slot) == 0 {
@@ -367,6 +434,7 @@ impl<T: Av2Sample> Core<T> {
                 }
             }
         }
+        Ok(())
     }
 
     /// Whether the active sequence is monochrome (pictures carry mid-grey
@@ -379,10 +447,13 @@ impl<T: Av2Sample> Core<T> {
     }
 
     /// End of stream: queue the hidden frames still due for output.
-    pub fn flush(&mut self) {
+    /// # Errors
+    /// [`DecodeError::LimitExceeded`] without room for their film grain.
+    pub fn flush(&mut self) -> Result<()> {
         for slot in self.state.order.flush(&self.state.headers) {
-            self.queue_slot(slot);
+            self.queue_slot(slot)?;
         }
+        Ok(())
     }
 
     /// The visible samples (the sequence's conformance window) of the
@@ -427,7 +498,9 @@ impl<T: Av2Sample> Core<T> {
         self.cropped = if (shown.width(), shown.height()) == (current.width(), current.height()) {
             None
         } else {
-            let mut cropped = Picture::new(shown.width(), shown.height(), 0)?;
+            let size = (shown.width(), shown.height());
+            let mut cropped = self.workspace.pictures.take(size.0, size.1, 0)?;
+            let shown = self.shown().expect("shown above");
             shown.copy_to(&mut cropped);
             Some(cropped)
         };
@@ -465,10 +538,14 @@ impl<T: Av2Sample> Core<T> {
             other_obu::MULTI_FRAME_HEADER => {
                 multi_frame_header::parse(unit.payload, &mut self.state.multi_frame_headers)
             }
+            other_obu::CONTENT_INTERPRETATION => {
+                // For displays only: a damaged one stops no decoding.
+                self.state.colour = content::colour(unit.payload).unwrap_or_default();
+                Ok(())
+            }
             other_obu::TEMPORAL_DELIMITER
             | other_obu::METADATA
             | other_obu::METADATA_GROUP
-            | other_obu::CONTENT_INTERPRETATION
             | other_obu::PADDING
             // Layer and operating point descriptions and timing: what a
             // decoder would select or schedule; decoding every layer, as
@@ -505,12 +582,13 @@ impl<T: Av2Sample> Core<T> {
         self.state.subset_sequence = Some(crate::sequence::parse(payload));
         self.state.headers = Default::default();
         self.state.grain_models = Default::default();
+        self.state.colour = ColourInfo::default();
         for held in std::mem::take(&mut self.state.data).into_iter().flatten() {
             self.retired.push(held.picture);
         }
         self.state.order =
             OutputOrder::new(parsed.inter.order_hint_bits, parsed.max_embedded_layer);
-        self.state.sequence = Some(Rc::new(parsed));
+        self.state.sequence = Some(Arc::new(parsed));
         Ok(())
     }
 
@@ -548,7 +626,7 @@ impl<T: Av2Sample> Core<T> {
             Parsed::ShowExisting(shown) => self.show_existing(shown),
             Parsed::Frame(header) => {
                 if kind == obu_type::CLOSED_LOOP_KEY && first_in_unit {
-                    self.restart_references(header.refresh);
+                    self.restart_references(header.refresh)?;
                 }
                 if obu_type::is_header_only(kind) {
                     bits.trailing_bits()?;
@@ -629,6 +707,18 @@ impl<T: Av2Sample> Core<T> {
         Ok(())
     }
 
+    /// Earlier frames held, for reference or waiting for output.
+    fn kept_frames(&self) -> usize {
+        let slots = self.state.data.iter().flatten().map(|data| &data.picture);
+        let mut buffers: Vec<_> = slots
+            .chain(self.output.iter().map(|output| &output.picture))
+            .map(Arc::as_ptr)
+            .collect();
+        buffers.sort_unstable();
+        buffers.dedup();
+        buffers.len()
+    }
+
     /// Decode a frame's tiles (each one's data, in raster order), queue it
     /// if shown now, and refresh its slots.
     fn decode_frame(&mut self, header: FrameHeader, tiles: &[&[u8]]) -> Result<()> {
@@ -647,6 +737,16 @@ impl<T: Av2Sample> Core<T> {
                 "AV2 frame size outside sequence or conformance window",
             ));
         }
+        if !self.packet.wanted && header.refresh == 0 {
+            return self.skip_frame(&header);
+        }
+        self.workspace.allowance.admit(&FrameNeeds {
+            size: coded_size(&header),
+            default_samples: u64::MAX,
+            kept_frames: self.kept_frames(),
+            working_bytes: working_bytes::<T>(),
+            frame_bytes: FRAME_BYTES,
+        })?;
         let subset_sequence = self
             .state
             .subset_sequence
@@ -664,7 +764,7 @@ impl<T: Av2Sample> Core<T> {
             // symbols and pass on the models they started from as they are
             // (dav2d `in_cdf`, AVM `set_primary_ref_frame_and_ctx`).
             if header.codes_symbols() {
-                Rc::make_mut(&mut models).restart_adaptation();
+                Arc::make_mut(&mut models).restart_adaptation();
             }
             let context = FrameContext::General(models);
             return self.finish_frame(header, picture, Some(context), extras);
@@ -676,9 +776,24 @@ impl<T: Av2Sample> Core<T> {
         }
         let models = models.map(|mut models| {
             models.restart_adaptation();
-            FrameContext::Subset(Rc::from(models))
+            FrameContext::Subset(Arc::from(models))
         });
         self.finish_frame(header, picture, models, SlotExtras::default())
+    }
+
+    /// Leave out a frame that is not wanted and that no other can refer to, as it
+    /// refreshes no slot: only the output order takes note of it.
+    fn skip_frame(&mut self, header: &FrameHeader) -> Result<()> {
+        self.state.frames = self.state.frames.wrapping_add(1);
+        if !header.show_immediate {
+            return Ok(());
+        }
+        let released = self
+            .state
+            .order
+            .show(&self.state.headers, Position::of(header))
+            .ok_or(REPEATED_OUTPUT)?;
+        self.queue_released(released, None)
     }
 
     /// Decode one of our encoder's frames through the subset tile decoder
@@ -760,17 +875,14 @@ impl<T: Av2Sample> Core<T> {
         context: Option<FrameContext>,
         extras: SlotExtras,
     ) -> Result<()> {
-        let picture = Rc::new(picture);
+        let picture = Arc::new(picture);
         let size = (header.width as usize, header.height as usize);
         let grain = self.output_grain(header.film_grain)?;
         if header.show_immediate {
             self.queue_output((&picture, size), grain.as_ref(), Position::of(&header))?;
         } else if self.invisible {
-            self.output.push_back(Output {
-                picture: Rc::clone(&picture),
-                size,
-                grain: grain.clone(),
-            });
+            let output = self.output(&picture, size, grain.as_ref(), self.tag())?;
+            self.output.push_back(output);
         }
         let refresh = header.refresh;
         // The key frame that starts a sequence flushed them already
@@ -778,7 +890,7 @@ impl<T: Av2Sample> Core<T> {
         if header.obu_type != obu_type::CLOSED_LOOP_KEY {
             for slot in (0..MAX_SLOTS).filter(|slot| refresh & (1 << slot) != 0) {
                 let released = self.state.order.overwrite(&self.state.headers, slot);
-                self.queue_released(released, None);
+                self.queue_released(released, None)?;
             }
         }
         // A key or switch frame refreshing several slots is held in the
@@ -793,7 +905,7 @@ impl<T: Av2Sample> Core<T> {
             refresh
         };
         let held = SlotHeader {
-            header: Rc::new(header),
+            header: Arc::new(header),
             frame: self.state.frames,
         };
         self.state.frames = self.state.frames.wrapping_add(1);
@@ -805,6 +917,7 @@ impl<T: Av2Sample> Core<T> {
             motion_field: extras.motion_field,
             segments: extras.segments,
             grain,
+            tag: self.tag(),
         };
         for slot in 0..MAX_SLOTS {
             if refresh & (1 << slot) == 0 {
@@ -858,7 +971,7 @@ impl<T: Av2Sample> Core<T> {
         &mut self,
         header: &FrameHeader,
         tiles: &[&[u8]],
-    ) -> Result<(Picture<T>, Rc<Cdfs>, SlotExtras)> {
+    ) -> Result<(Picture<T>, Arc<Cdfs>, SlotExtras)> {
         let sequence = self.state.sequence.clone().ok_or(DecodeError::MissingKey)?;
         // The coded size: the frame rounded up to whole 8x8 blocks (dav2d
         // `bw * 4`, `bh * 4`). It is decoded, filtered and kept whole.
@@ -899,12 +1012,12 @@ impl<T: Av2Sample> Core<T> {
         let ccso_flags = header
             .ccso
             .enabled
-            .then(|| Rc::new(decoded.filters.ccso_flags.clone()));
+            .then(|| Arc::new(decoded.filters.ccso_flags.clone()));
         // A frame that does not update its map keeps its reference's.
         let segments = header.segmentation.and_then(|segmentation| {
             let maps = decoded.filters.segments.as_ref()?;
             if segmentation.update_map {
-                Some(Rc::new(maps.luma.clone()))
+                Some(Arc::new(maps.luma.clone()))
             } else {
                 previous_segments.filter(|previous| previous.same_size(&maps.luma))
             }
@@ -912,7 +1025,7 @@ impl<T: Av2Sample> Core<T> {
         let picture = self.filter_decoded_planes(&mut decoded, filtered, (header, &sequence))?;
         let extras = SlotExtras {
             ccso_flags,
-            motion_field: decoded.motion_field.map(Rc::new),
+            motion_field: decoded.motion_field.map(Arc::new),
             segments,
         };
         Ok((picture, decoded.cdfs, extras))
@@ -1031,7 +1144,7 @@ impl<T: Av2Sample> Core<T> {
     /// The models a general frame starts from (dav2d
     /// `dav2d_decode_frame_init`'s entropy setup): the defaults at its
     /// quantizer, or its primary reference's final models.
-    fn initial_models(&self, header: &FrameHeader, sequence: &SequenceHeader) -> Result<Rc<Cdfs>> {
+    fn initial_models(&self, header: &FrameHeader, sequence: &SequenceHeader) -> Result<Arc<Cdfs>> {
         let Some(rank) = header
             .primary_reference
             .filter(|_| !header.no_cross_frame_context)
@@ -1043,8 +1156,8 @@ impl<T: Av2Sample> Core<T> {
                 141..=190 => 2,
                 _ => 3,
             };
-            let defaults = self.default_cdfs[cat].get_or_init(|| Rc::new(Cdfs::new(qindex)));
-            return Ok(Rc::clone(defaults));
+            let defaults = self.default_cdfs[cat].get_or_init(|| Arc::new(Cdfs::new(qindex)));
+            return Ok(Arc::clone(defaults));
         };
         // dav2d `use_pri_sec_cdf`: the primary's models with the
         // secondary's weighed in at one eighth.
@@ -1053,20 +1166,20 @@ impl<T: Av2Sample> Core<T> {
             && sequence.transform.average_cdf
             && !sequence.transform.average_cdf_type
             && header.codes_symbols();
-        let mut models = Rc::clone(self.general_models_rc(header, rank)?);
+        let mut models = Arc::clone(self.general_models_rc(header, rank)?);
         if averaged {
             let secondary = header
                 .secondary_reference
                 .ok_or(DecodeError::Malformed("AV2 secondary reference"))?;
             let secondary_cdfs = &**self.general_models_rc(header, secondary)?;
-            Rc::make_mut(&mut models).average_with(secondary_cdfs);
+            Arc::make_mut(&mut models).average_with(secondary_cdfs);
         }
         Ok(models)
     }
 
     /// The final models of the frame at reference rank `rank`, which the
     /// general block layer decoded.
-    fn general_models_rc(&self, header: &FrameHeader, rank: u8) -> Result<&Rc<Cdfs>> {
+    fn general_models_rc(&self, header: &FrameHeader, rank: u8) -> Result<&Arc<Cdfs>> {
         let slot = usize::from(header.references[usize::from(rank)]);
         let data = self.state.data[slot]
             .as_ref()
@@ -1190,7 +1303,7 @@ impl<T: Av2Sample> Core<T> {
     /// Rejects a repeat of the last output's position.
     fn queue_output(
         &mut self,
-        (picture, size): (&Rc<Picture<T>>, (usize, usize)),
+        (picture, size): (&Arc<Picture<T>>, (usize, usize)),
         grain: Option<&OutputGrain>,
         position: Position,
     ) -> Result<()> {
@@ -1198,35 +1311,56 @@ impl<T: Av2Sample> Core<T> {
             .state
             .order
             .show(&self.state.headers, position)
-            .ok_or(DecodeError::Malformed("AV2 output order repeats a frame"))?;
-        let current = Output {
-            picture: Rc::clone(picture),
-            size,
-            grain: grain.cloned(),
+            .ok_or(REPEATED_OUTPUT)?;
+        let current = if self.packet.wanted {
+            Some(self.output(picture, size, grain, self.tag())?)
+        } else {
+            None
         };
-        self.queue_released(released, Some(current));
-        Ok(())
+        self.queue_released(released, current)
     }
 
-    /// Queue the pictures `released`, `current` as the one being shown.
-    fn queue_released(&mut self, released: Vec<Release>, mut current: Option<Output<T>>) {
+    /// The frame of `size` in `picture` as it is shown: with its `grain`.
+    fn output(
+        &mut self,
+        picture: &Arc<Picture<T>>,
+        size: (usize, usize),
+        grain: Option<&OutputGrain>,
+        tag: OutputTag,
+    ) -> Result<Output<T>> {
+        let picture = match grain {
+            Some(grain) => Arc::new(self.grained(picture, size, grain)?),
+            None => Arc::clone(picture),
+        };
+        Ok(Output { picture, size, tag })
+    }
+
+    /// Queue the pictures `released`, `current` as the one being shown (`None`
+    /// for one that is not wanted).
+    fn queue_released(
+        &mut self,
+        released: Vec<Release>,
+        mut current: Option<Output<T>>,
+    ) -> Result<()> {
         for release in released {
             match release {
                 Release::Current => self.output.extend(current.take()),
-                Release::Slot(slot) => self.queue_slot(slot),
+                Release::Slot(slot) => self.queue_slot(slot)?,
             }
         }
+        Ok(())
     }
 
-    /// Queue the picture of `slot`, with its frame's grain.
-    fn queue_slot(&mut self, slot: usize) {
-        if let Some(data) = &self.state.data[slot] {
-            self.output.push_back(Output {
-                picture: Rc::clone(&data.picture),
-                size: data.size,
-                grain: data.grain.clone(),
-            });
+    /// Queue the picture of `slot`, with its frame's grain, if it is wanted.
+    fn queue_slot(&mut self, slot: usize) -> Result<()> {
+        if let Some(data) = &self.state.data[slot]
+            && data.tag.packet.wanted
+        {
+            let (picture, grain) = (Arc::clone(&data.picture), data.grain.clone());
+            let output = self.output(&picture, data.size, grain.as_ref(), data.tag)?;
+            self.output.push_back(output);
         }
+        Ok(())
     }
 }
 

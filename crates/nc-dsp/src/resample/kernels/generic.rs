@@ -65,6 +65,38 @@ where
     vertical_pass::<V4, V8, VWide>(vert, rows, out_w, out_h, dst);
 }
 
+/// Both passes over all of `src`, the vertical one first: into the plan's
+/// intermediate rows when a horizontal pass follows, else straight into `dst`.
+///
+/// # Safety
+///
+/// The caller must enable the target ISA of `V4`, `V8`, and `VWide`.
+#[inline(always)]
+pub(super) unsafe fn vertical_first<V4, V8, VWide>(
+    plan: &mut PlaneResampler,
+    src: &PlaneView<'_>,
+    dst: &mut PlaneViewMut<'_>,
+) where
+    V4: I16Lanes,
+    V8: I16Lanes + I16x8Shuffles + I16Pairs<Pairs = <V8 as I16x8Shuffles>::Wide>,
+    VWide: I16Lanes,
+{
+    plan.set_source_stride(src.stride());
+    let ((in_w, _), (out_w, out_h)) = (plan.in_size(), plan.out_size());
+    let vert = plan.vertical.as_deref().unwrap_or(&[]);
+    let Some(horiz) = &plan.horizontal else {
+        return vertical_pass::<V4, V8, VWide>(vert, src.data(), out_w, out_h, dst);
+    };
+    let mut rows = PlaneViewMut::new(&mut plan.scratch_rows, in_w, in_w, out_h)
+        .expect("the plan's scratch holds its first pass");
+    vertical_pass::<V4, V8, VWide>(vert, src.data(), in_w, out_h, &mut rows);
+    let padded = &mut plan.scratch_padded[..horiz.left_pad + in_w + horiz.right_pad];
+    for (y, row) in rows.as_view().rows().enumerate() {
+        let out_row = &mut dst.row_mut(y)[..out_w];
+        horizontal_row::<V8>(horiz, row, in_w, out_w, padded, out_row);
+    }
+}
+
 #[inline(always)]
 fn horizontal_row<V8>(
     horiz: &HorizontalPlan,
@@ -336,14 +368,16 @@ unsafe fn vertical_acc<V: I16Lanes>(
 ) -> V::Acc {
     let mut acc = V::acc_zero();
     for &(off_a, wa, off_b, wb) in pairs {
-        // SAFETY: `build_vertical` precomputes `off = row * out_w` with `row < in_h`,
-        // `rows.len() == out_w * in_h`, and the caller guarantees `x0 + V::LANES <= out_w`.
+        // SAFETY: `Taps::row_pairs` precomputes `off = row * stride` with `row < in_h`,
+        // `rows` covers `in_h` rows of `out_w` samples that far apart, and the caller
+        // guarantees `x0 + V::LANES <= out_w`.
         let (a, b) = unsafe {
             debug_assert!(off_a + x0 + V::LANES <= rows.len());
             debug_assert!(off_b + x0 + V::LANES <= rows.len());
             (
-                V::load_u8(rows.get_unchecked(off_a + x0..)),
-                V::load_u8(rows.get_unchecked(off_b + x0..)),
+                // Of a known length, so that the loads check nothing.
+                V::load_u8(rows.get_unchecked(off_a + x0..off_a + x0 + V::LANES)),
+                V::load_u8(rows.get_unchecked(off_b + x0..off_b + x0 + V::LANES)),
             )
         };
         acc = V::acc_mul_add2(acc, a, wa, b, wb);

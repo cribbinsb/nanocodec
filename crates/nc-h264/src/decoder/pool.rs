@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use nc_common::{ChromaFormat, Picture, PictureRecycler, Sample};
+use nc_common::{ChromaFormat, MemoryAccount, Picture, PictureRecycler, Sample};
 
 use super::Result;
 
@@ -21,14 +21,19 @@ pub(super) struct PicturePool<T: Sample = u8> {
 
 impl<T: Sample> Default for PicturePool<T> {
     fn default() -> Self {
-        Self {
-            recycler: PictureRecycler::default(),
-            shared: Vec::new(),
-        }
+        Self::charging(&MemoryAccount::default())
     }
 }
 
 impl<T: Sample> PicturePool<T> {
+    /// An empty pool whose pictures are charged to `account`.
+    pub fn charging(account: &MemoryAccount) -> Self {
+        Self {
+            recycler: PictureRecycler::charging(account),
+            shared: Vec::new(),
+        }
+    }
+
     /// A `width` x `height` picture of chroma format `format` with
     /// `border`; its samples are stale when it is reused.
     pub fn take_with_format(

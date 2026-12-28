@@ -9,7 +9,7 @@ use crate::quant::{chroma_qp, largest_zero_coefficient};
 use nc_common::detmath::DetMath;
 use nc_dsp::{Dsp, HevcQuantizer, HevcScaling};
 use nc_encoder::chroma_policy::ChromaPolicy;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Frame-constant quantisation and decision weights. A plane has one QP;
 /// intra/inter dead zones and four transform sizes are prepared once.
@@ -35,7 +35,7 @@ pub(super) struct TransformQuantization {
     pub(super) quantizer: HevcQuantizer,
     /// The default scaling list's steps (`hevc.scaling_list`), `None` while
     /// flat (also for 4x4 blocks, whose default list is flat, Table 7-5).
-    pub(super) scaling: Option<Rc<HevcScaling>>,
+    pub(super) scaling: Option<Arc<HevcScaling>>,
     pub(super) zero_limit: u64,
     pub(super) pre_transform_sad_limit: u32,
     pub(super) column_zero_limit: u32,
@@ -153,7 +153,7 @@ impl FrameQuantization {
 pub(super) struct DefaultScaling {
     /// By `qP % 6`, intra (0 inter, 1 intra) and `log2 − 2`; `None` where
     /// the list is flat (4x4, Table 7-5).
-    steps: [[[Option<Rc<HevcScaling>>; 4]; 2]; QP_PERIOD],
+    steps: [[[Option<Arc<HevcScaling>>; 4]; 2]; QP_PERIOD],
 }
 
 /// QPs over which the quantiser step doubles (§8.6.3: `levelScale[qP % 6]`).
@@ -172,7 +172,7 @@ impl DefaultScaling {
                             // Only `qP % 6` matters to the steps; the
                             // rounding is the caller's.
                             let q = HevcQuantizer::new(rem as u8, log2, intra != 0);
-                            Rc::new(HevcScaling::new(&q, weights))
+                            Arc::new(HevcScaling::new(&q, weights))
                         })
                     })
                 })
@@ -181,7 +181,7 @@ impl DefaultScaling {
     }
 
     /// The steps at `qp` of a `2^log2` block, if its list is not flat.
-    fn at(&self, qp: i32, intra: bool, log2: u8) -> Option<Rc<HevcScaling>> {
+    fn at(&self, qp: i32, intra: bool, log2: u8) -> Option<Arc<HevcScaling>> {
         self.steps[qp as usize % QP_PERIOD][usize::from(intra)][usize::from(log2 - 2)].clone()
     }
 }
