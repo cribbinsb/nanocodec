@@ -11,8 +11,8 @@
 //!   and the frame to report lost);
 //! - [`rtp`]: RTP packetizing of a session's packets and depacketizing for
 //!   a decoder (`nanocodec-rtp`);
-//! - [`ffi`] and [`ffi_rtp`]: the `extern "C"` functions, which only check
-//!   pointers, build borrowed views of caller memory and call the session,
+//! - [`ffi`], [`ffi_decoder`], [`ffi_packet`], [`ffi_rtp`] and [`ffi_scaler`]: the `extern "C"`
+//!   functions, which only check pointers, build borrowed views of caller memory and call the session,
 //!   receiver or RTP objects. They are the only modules allowed `unsafe`
 //!   (besides nc-dsp, `CLAUDE.md`), and every block carries a `SAFETY:`
 //!   comment.
@@ -25,7 +25,10 @@
 //! (`panic = "abort"`) a panic aborts the process instead.
 
 pub mod ffi;
+pub mod ffi_decoder;
+pub mod ffi_packet;
 pub mod ffi_rtp;
+pub mod ffi_scaler;
 pub mod receiver;
 pub mod rtp;
 pub mod session;

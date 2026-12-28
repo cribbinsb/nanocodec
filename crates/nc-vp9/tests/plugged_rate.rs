@@ -8,8 +8,7 @@ use nc_encoder::{
     RateControlConfig, Retry, StreamSignal,
 };
 use nc_vp9::Vp9Backend;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// What the recording controller was told.
@@ -30,38 +29,42 @@ struct Seen {
 }
 
 /// Codes every picture at the finest step it is allowed.
-struct Recorder(Rc<RefCell<Seen>>);
+struct Recorder(Arc<Mutex<Seen>>);
 
 impl RateControl for Recorder {
     fn configure(&mut self, config: &RateConfig) {
-        self.0.borrow_mut().configs.push(config.clone());
+        self.0.lock().unwrap().configs.push(config.clone());
     }
     fn advance(&mut self, _: Duration) {}
     fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
         self.0
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .frames
             .push((frame.kind, frame.complexity.values()));
         self.0
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .keys
             .push((frame.key_cause, frame.frames_to_next_key, frame.repeat));
         self.0
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .reference_steps
             .push(frame.reference_step);
         self.0
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .cadence
             .push((frame.temporal, frame.cadence));
-        let seen = self.0.borrow();
+        let seen = self.0.lock().unwrap();
         let range = seen.configs.last().unwrap().step_range;
         let step = if seen.coarsest { range.1 } else { range.0 };
         Decision::code(step)
     }
     fn feedback(&mut self, event: Feedback<'_>) -> Option<Retry> {
         if let Feedback::Kept(attempt, stats) = event {
-            let mut seen = self.0.borrow_mut();
+            let mut seen = self.0.lock().unwrap();
             seen.kept_mse.push(stats.luma_mse);
             seen.kept_steps.push(attempt.step);
         }
@@ -135,10 +138,10 @@ fn record_requesting(
     picture: fn(usize) -> Picture,
     request: Option<usize>,
 ) -> Seen {
-    let seen = Rc::new(RefCell::new(Seen::default()));
+    let seen = Arc::new(Mutex::new(Seen::default()));
     let mut encoder = Encoder::<Vp9Backend>::new(config(params)).unwrap();
     encoder
-        .set_rate_controller(Box::new(Recorder(Rc::clone(&seen))), rate)
+        .set_rate_controller(Box::new(Recorder(Arc::clone(&seen))), rate)
         .unwrap();
     for frame in 0..frames {
         if request == Some(frame) {
@@ -147,7 +150,7 @@ fn record_requesting(
         encoder.encode(&picture(frame));
     }
     drop(encoder);
-    Rc::try_unwrap(seen).ok().unwrap().into_inner()
+    Arc::try_unwrap(seen).ok().unwrap().into_inner().unwrap()
 }
 
 #[test]
@@ -264,9 +267,9 @@ fn keys_carry_their_cause_and_pictures_the_next_keys_distance() {
 /// `rate.controller` selects), and either entry refuses the same settings.
 #[test]
 fn an_installed_controller_takes_rate_updates_and_both_entries_validate() {
-    let seen = Rc::new(RefCell::new(Seen::default()));
+    let seen = Arc::new(Mutex::new(Seen::default()));
     let mut encoder = Encoder::<Vp9Backend>::new(config(ParamOverrides::default())).unwrap();
-    let recorder = || Box::new(Recorder(Rc::clone(&seen)));
+    let recorder = || Box::new(Recorder(Arc::clone(&seen)));
     let mut bad = RateControlConfig::new(0);
     assert!(encoder.set_rate_controller(recorder(), bad).is_err());
     bad = RateControlConfig::new(500_000);
@@ -280,9 +283,12 @@ fn an_installed_controller_takes_rate_updates_and_both_entries_validate() {
         .set_rate_control(RateControlConfig::new(750_000))
         .unwrap();
     encoder.encode(&moving(1));
-    assert_eq!(seen.borrow().configs.last().unwrap().target_bps, 750_000);
     assert_eq!(
-        seen.borrow().frames.len(),
+        seen.lock().unwrap().configs.last().unwrap().target_bps,
+        750_000
+    );
+    assert_eq!(
+        seen.lock().unwrap().frames.len(),
         2,
         "the installed one coded both"
     );
@@ -290,7 +296,10 @@ fn an_installed_controller_takes_rate_updates_and_both_entries_validate() {
     let mut no_buffer = RateControlConfig::new(500_000);
     no_buffer.buffer_ms = 0;
     assert!(encoder.set_rate_control(no_buffer).is_err());
-    assert_eq!(seen.borrow().configs.last().unwrap().target_bps, 750_000);
+    assert_eq!(
+        seen.lock().unwrap().configs.last().unwrap().target_bps,
+        750_000
+    );
 }
 
 /// Past the codec's coarsest quantizer the engine's planning headroom
@@ -306,21 +315,21 @@ fn the_reported_step_is_the_one_coded_at_the_coarsest_quantizer() {
             .step_range
             .1
     };
-    let seen = Rc::new(RefCell::new(Seen {
+    let seen = Arc::new(Mutex::new(Seen {
         coarsest: true,
         ..Seen::default()
     }));
     let mut encoder = Encoder::<Vp9Backend>::new(config(ParamOverrides::default())).unwrap();
     encoder
         .set_rate_controller(
-            Box::new(Recorder(Rc::clone(&seen))),
+            Box::new(Recorder(Arc::clone(&seen))),
             RateControlConfig::new(100_000),
         )
         .unwrap();
     for frame in 0..3 {
         encoder.encode(&moving(frame));
     }
-    let seen = seen.borrow();
+    let seen = seen.lock().unwrap();
     assert!(seen.configs[0].step_range.1 > coarsest_native, "headroom");
     assert_eq!(seen.kept_steps, [coarsest_native; 3]);
     assert_eq!(&seen.reference_steps[1..], [Some(coarsest_native); 2]);
@@ -334,7 +343,7 @@ fn the_reported_step_is_the_one_coded_at_the_coarsest_quantizer() {
 #[test]
 fn pictures_carry_the_encoders_cadence_place() {
     let cadence = |layers: u8| {
-        let seen = Rc::new(RefCell::new(Seen::default()));
+        let seen = Arc::new(Mutex::new(Seen::default()));
         let mut params = ParamOverrides::default();
         params.set("layers.adaptive", 0.);
         let mut settings = layered_config(params, layers);
@@ -342,7 +351,7 @@ fn pictures_carry_the_encoders_cadence_place() {
         let mut encoder = Encoder::<Vp9Backend>::new(settings).unwrap();
         encoder
             .set_rate_controller(
-                Box::new(Recorder(Rc::clone(&seen))),
+                Box::new(Recorder(Arc::clone(&seen))),
                 RateControlConfig::new(100_000),
             )
             .unwrap();
@@ -351,7 +360,12 @@ fn pictures_carry_the_encoders_cadence_place() {
         }
         // The encoder holds the recorder: release it before reading.
         drop(encoder);
-        Rc::try_unwrap(seen).ok().unwrap().into_inner().cadence
+        Arc::try_unwrap(seen)
+            .ok()
+            .unwrap()
+            .into_inner()
+            .unwrap()
+            .cadence
     };
     let flat = cadence(1);
     assert_eq!(flat[0].1, None, "a key");

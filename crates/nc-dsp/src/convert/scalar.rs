@@ -8,6 +8,16 @@ pub(crate) fn convert_fns() -> ConvertFns {
         deinterleave_uv,
         i420_to_rgba_rows,
         rgba_to_i420,
+        rgba_to_rgb,
+    }
+}
+
+/// `rgb.len() / 3` pixels. SIMD versions use it for the pixels that do not
+/// fill a register.
+pub(crate) fn rgba_to_rgb(rgba: &[u8], rgb: &mut [u8]) {
+    let pixels = rgba.as_chunks::<4>().0;
+    for (out, &[r, g, b, _]) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(pixels) {
+        *out = [r, g, b];
     }
 }
 

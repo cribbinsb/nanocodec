@@ -26,7 +26,10 @@ use crate::hold::{FrameHold, signalled_timing};
 use crate::in_frame_rate::InFrameRate;
 use crate::inheritance::Inheritance;
 use crate::key_clock::KeyClock;
-use crate::ltr::{LongTermReference, configured_long_term_slot, reference_reach};
+use crate::ltr::{
+    LongTermReference, anchors_requested, configured_long_term_slot, long_term_feedback_requested,
+    reference_reach,
+};
 use crate::moving_camera::MovingCamera;
 use crate::noise_skip::NoiseMap;
 use crate::params::{
@@ -131,7 +134,7 @@ impl<B: CodecBackend> Encoder<B> {
             multiple,
         };
         let ltr = long_term_reference(&config, &backend)?;
-        let second = second_reference(&config, &backend, ltr.is_some())?;
+        let second = second_reference(&config, &backend)?;
         let (quantizer_steps, rate_steps) = quantizer_step_tables(&backend, &config);
         let cadence = configured_cadence(&config);
         let (qp_log2, qp_offsets) = backend.block_qp_grid();
@@ -326,6 +329,7 @@ impl<B: CodecBackend> Encoder<B> {
             key_offsets: None,
             transplant: None,
             ltr,
+            anchor_levels: None,
             feedback: LossFeedback::default(),
             refresh: None,
             window: None,
@@ -586,16 +590,34 @@ pub(super) fn adaptive_resolution<B: CodecBackend>(
     Ok(Some(policy))
 }
 
-/// The long-term reference `ltr.interval` asks for, if the configuration
+/// The most frames between anchors, in `ltr.anchor_interval`s, unless
+/// `ltr.anchor_max_interval` says.
+const DEFAULT_ANCHOR_REACH: u32 = 4;
+
+/// The long-term reference `ltr.interval` or `ltr.anchor_interval` asks for, if the configuration
 /// and backend allow it (flat structures, backends that can reference any
 /// slot).
 pub(super) fn long_term_reference<B: CodecBackend>(
     config: &EncoderConfig,
     backend: &B,
 ) -> Result<Option<LongTermReference>, ConfigError> {
-    let interval = LtrParams::from_overrides(&config.params).interval.round() as u32;
-    if interval == 0 {
+    let params = LtrParams::from_overrides(&config.params);
+    let (interval, anchors) = (
+        params.interval.round() as u32,
+        params.anchor_interval.round() as u32,
+    );
+    if interval == 0 && anchors == 0 {
         return Ok(None);
+    }
+    if interval > 0 && anchors > 0 {
+        return Err(ConfigError::LongTermReference(
+            "one slot: receiver feedback or anchors, not both",
+        ));
+    }
+    if anchors > 0 && RefreshParams::from_overrides(&config.params).period > 0.0 {
+        return Err(ConfigError::LongTermReference(
+            "anchors need key frames, which intra refresh replaces",
+        ));
     }
     let slot = configured_long_term_slot(config);
     if slot >= MAX_REFERENCE_SLOTS {
@@ -608,7 +630,20 @@ pub(super) fn long_term_reference<B: CodecBackend>(
             "not supported by this codec yet",
         ));
     }
-    let ltr = LongTermReference::new(interval, slot, config.intra_period);
+    let longest = match params.anchor_max_interval.round() as u32 {
+        0 => anchors * DEFAULT_ANCHOR_REACH,
+        longest => longest,
+    };
+    if longest < anchors || (anchors == 0 && longest > 0) {
+        return Err(ConfigError::LongTermReference(
+            "ltr.anchor_max_interval is at least ltr.anchor_interval, which asks for anchors",
+        ));
+    }
+    let ltr = if anchors > 0 {
+        LongTermReference::with_anchors((anchors, longest), slot, config.intra_period)
+    } else {
+        LongTermReference::new(interval, slot, config.intra_period)
+    };
     Ok(Some(if delays_output(&config.params) {
         ltr.with_base_step(TemporalPattern::LayeredPairs.period())
     } else {
@@ -633,11 +668,10 @@ pub(super) fn pool_slots(
 
 /// The second reference `refs.second` asks for, if the configuration and
 /// backend allow it. It takes the long-term slot, so not beside a
-/// long-term reference (`ltr_active`) yet.
+/// long-term reference with feedback yet; beside anchors it is the key.
 pub(super) fn second_reference<B: CodecBackend>(
     config: &EncoderConfig,
     backend: &B,
-    ltr_active: bool,
 ) -> Result<Option<SecondReference>, ConfigError> {
     if !second_reference_enabled(&config.params) || !backend.supports_inter() {
         return Ok(None);
@@ -664,7 +698,7 @@ pub(super) fn second_reference<B: CodecBackend>(
             "not supported by this codec yet",
         ));
     }
-    if ltr_active {
+    if long_term_feedback_requested(config) {
         return Err(ConfigError::SecondReference(
             "not with a long-term reference yet",
         ));
@@ -675,11 +709,12 @@ pub(super) fn second_reference<B: CodecBackend>(
     let refs = RefParams::from_overrides(&config.params);
     let rate = config.frame_rate;
     let hold = (f64::from(refs.second_hold) * f64::from(rate.num) / f64::from(rate.den)).round();
-    Ok(Some(
-        SecondReference::new(slot, &refs)
-            .with_plan(TierPlan::new(&config.params))
-            .with_hold(hold as u64, B::SECOND_REFERENCE_REACH),
-    ))
+    let second = SecondReference::new(slot, &refs).with_plan(TierPlan::new(&config.params));
+    Ok(Some(if anchors_requested(&config.params) {
+        second.of_keys(B::SECOND_REFERENCE_REACH)
+    } else {
+        second.with_hold(hold as u64, B::SECOND_REFERENCE_REACH)
+    }))
 }
 
 /// The upper layers' entropy-context chain (`context_chain.rs`) of a

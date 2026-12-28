@@ -56,6 +56,13 @@ both standard decoders and our own (nceval.conformance.gate_stream):
     patterns  a frame of delay in three temporal layers whose pattern (flat, L1T2, L1T3,
              pairs, layered pairs) changes at random (`rate.structure_explore_seed`), medium,
              in the same codecs: CBR, keys every PATTERNS_KEY_PERIOD frames, over a freeze
+    delayedkeys  `patterns` with keys scheduled, requested (`--keyframe`) and by a changed
+             interval (`--key-interval-change`), medium, in the same codecs: every decoder
+             also starts at each key, with nothing before it, and shows the same pictures
+             (`key_start_fault`)
+    anchors  rare keys with anchors between them (`ltr.anchor_interval`), medium: every
+             decoder is also given each key with the stream from a later anchor on, all
+             between the two left out, and shows the same pictures (`anchor_start_fault`)
     refresh  intra refresh instead of periodic keys, in CBR (not VP9/AV2)
     refreshloss  `refresh` without frame holds, one coded unit left out: every
              standard decoder that decodes on past a lost reference shows the
@@ -138,7 +145,8 @@ from nceval.framestats import (  # noqa: E402
 )
 from nceval.metrics import StreamSpec  # noqa: E402
 from nceval.point import run_point  # noqa: E402
-from nceval.refresh_loss import check_recovery  # noqa: E402
+from nceval.refresh_loss import IVF_HEADER_BYTES, annexb_units, check_recovery  # noqa: E402
+from nceval.svcbase import ivf_frames, write_ivf  # noqa: E402
 from nceval.yuv import SwitchedFormat, YuvFormat  # noqa: E402
 
 CODECS = (Codec.H264, Codec.HEVC, Codec.VVC, Codec.AV1, Codec.VP9, Codec.AV2)
@@ -296,6 +304,15 @@ PATTERNS_KEY_PERIOD = 47
 # A new pattern at every decision point; this seed's draws are of all five.
 PATTERNS_EXPLORE = ("rate.structure_explore_seed=5", "rate.structure_explore_stay=0",
                     "rate.structure_explore_flat=0.2")
+# The `delayedkeys` case's keys: scheduled, requested on consecutive inputs too, and under
+# intervals changed to a longer one, to one already passed, and back.
+DELAYED_KEYS_PERIOD = 11
+DELAYED_KEYS = ("--keyframe", "5", "--keyframe", "6", "--keyframe", "40",
+                "--key-interval-change", "25:30", "--key-interval-change", "57:7",
+                "--key-interval-change", "72:25")
+# The `anchors` case: the furthest a picture that is no anchor reads its key from is the
+# LONGEST_STEP pictures of a layered mini-GOP.
+ANCHORS_KEY_PERIOD, ANCHOR_INTERVAL, LONGEST_STEP = 48, 10, 4
 # Pictures from one base-layer picture to the next in layered pairs, the longest pattern.
 LAYERED_PAIRS_PERIOD = 4
 # `refreshloss` with a frame of delay, by B pattern (`TemporalPattern`'s codes, or drawn).
@@ -338,7 +355,8 @@ class Case:
             return SPATIAL_SHAPES[clip_tag]
         if self.kind.startswith("switch"):
             return SWITCH
-        return {"large": LARGE, "patterns": PATTERNS, "delayed": PATTERNS, "still": STILL,
+        return {"large": LARGE, "patterns": PATTERNS, "delayed": PATTERNS,
+                "delayedkeys": PATTERNS, "anchors": PATTERNS, "still": STILL,
                 "stillqp": STILL, "farqp": FLICKER,
                 "widefarqp": FLICKER_WIDE}.get(self.kind, SMALL)
 
@@ -426,6 +444,13 @@ class Case:
             "patterns": ["--bitrate", kbps(MID_BPP), "--intra-period", str(PATTERNS_KEY_PERIOD),
                          "--param", "layers.count=3", "--param", "structure.delay_frames=1",
                          *(arg for pair in PATTERNS_EXPLORE for arg in ("--param", pair))],
+            "delayedkeys": ["--bitrate", kbps(MID_BPP), "--intra-period",
+                            str(DELAYED_KEYS_PERIOD), *DELAYED_KEYS, "--param", "layers.count=3",
+                            "--param", "structure.delay_frames=1",
+                            *(arg for pair in PATTERNS_EXPLORE for arg in ("--param", pair))],
+            "anchors": ["--bitrate", kbps(MID_BPP), "--intra-period", str(ANCHORS_KEY_PERIOD),
+                        "--param", f"ltr.anchor_interval={ANCHOR_INTERVAL}",
+                        "--param", f"ltr.anchor_max_interval={ANCHOR_INTERVAL}"],
             "refresh": ["--bitrate", kbps(MID_BPP), "--intra-refresh", str(REFRESH_PERIOD)],
             # Every input coded, so each coded unit is one reconstructed picture.
             "refreshloss": ["--bitrate", kbps(MID_BPP), "--intra-refresh", str(REFRESH_PERIOD),
@@ -495,13 +520,13 @@ def cases(codecs: list[Codec]) -> list[Case]:
             if spatial_layers(codec, preset) == 1
             for kind in kinds
             if not (kind.startswith("refresh") and codec in NO_INTRA_REFRESH)]
-    base += [Case(codec, MEDIUM, "timed") for codec in codecs]
+    base += [Case(codec, MEDIUM, kind) for codec in codecs for kind in ("timed", "anchors")]
     base += [Case(codec, MEDIUM, "layerssecond") for codec in codecs
              if codec in SECOND_REFERENCE_WITH_LAYERS_CODECS]
     base += [Case(codec, MEDIUM, f"contextchain{layers}") for codec in codecs
              if codec in CONTEXT_CHAIN_CODECS for layers in (2, 3)]
     base += [Case(codec, MEDIUM, kind) for codec in codecs if codec in OUTPUT_DELAY_CODECS
-             for kind in ("delayed", "pairs", "pairdrops", "patterns")]
+             for kind in ("delayed", "pairs", "pairdrops", "patterns", "delayedkeys")]
     base += [Case(codec, MEDIUM, kind) for codec in codecs
              if codec in OUTPUT_DELAY_CODECS and codec not in NO_INTRA_REFRESH
              for kind in DELAYED_REFRESH_LOSS]
@@ -691,6 +716,12 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
     # What the case is for: an automatic choice stuck on one pattern decodes too.
     if case.kind == "delayed" and len(set(choices)) < 2:
         return Outcome(case, False, f"the pattern never changed: {set(choices)}", repro)
+    if case.kind == "delayedkeys" and (fault := key_start_fault(
+            case, stream, rate_log, result.gate.frame_hashes, binary, paths)):
+        return Outcome(case, False, fault, repro)
+    if case.kind == "anchors" and (fault := anchor_start_fault(
+            case, stream, rate_log, result.gate.frame_hashes, binary, paths)):
+        return Outcome(case, False, fault, repro)
     if layer_md5 is not None:
         op_gate = gate_operating_points(case.codec, stream, layer_md5, paths, own_decoder=binary)
         if not op_gate.passed:
@@ -702,6 +733,70 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
         if t_gate:
             return Outcome(case, False, t_gate, repro)
     return Outcome(case, True, uncoded=uncoded)
+
+
+def key_start_fault(case: Case, stream: Path, rate_log: Path, hashes: list[str],
+                    binary: Path, paths: Paths) -> str:
+    """What is wrong where a decoder starts at a key of `stream`, whose decode as a whole
+    gave the per-frame `hashes` ("": nothing): the stream from each key's unit on must
+    decode to the same pictures, in every decoder."""
+    rows = coded_rows(rate_log)
+    keys = [at for at, row in enumerate(rows) if row["type"] == "Key"]
+    if len(keys) < len(DELAYED_KEYS) // 2:
+        return f"only {len(keys)} keys, so little was checked"
+    # Every picture coded before a key is shown before it: as many are left to show.
+    return parts_fault(case, stream, len(rows), hashes, [[*range(at, len(rows))] for at in keys[1:]],
+                       binary, paths)
+
+
+def anchor_start_fault(case: Case, stream: Path, rate_log: Path, hashes: list[str],
+                       binary: Path, paths: Paths) -> str:
+    """What is wrong where a decoder goes from a key of `stream` straight to an anchor after
+    it ("": nothing), as `key_start_fault`. An anchor is a picture that reads its key alone,
+    from further than any other does."""
+    rows = coded_rows(rate_log)
+    parts, key = [], 0
+    for at, row in enumerate(rows):
+        if row["type"] == "Key":
+            key = at
+        elif at - key > LONGEST_STEP and picture_references(row) == [picture_index(rows[key])]:
+            parts.append([key, *range(at, len(rows))])
+    if len(parts) < 2 * (ANCHORS_KEY_PERIOD // ANCHOR_INTERVAL - 1):
+        return f"only {len(parts)} anchors, so little was checked"
+    return parts_fault(case, stream, len(rows), hashes, parts, binary, paths)
+
+
+def coded_rows(rate_log: Path) -> list[dict[str, str]]:
+    """The rate log's rows of coded pictures."""
+    with rate_log.open(newline="") as log:
+        return [row for row in csv.DictReader(log) if row["type"] not in UNCODED_FRAME_TYPES]
+
+
+def parts_fault(case: Case, stream: Path, pictures: int, hashes: list[str],
+                parts: list[list[int]], binary: Path, paths: Paths) -> str:
+    """What is wrong in the decode of `parts` of `stream`, each the units of the pictures it
+    keeps ("": nothing): they must show what they do in the whole stream of `pictures`."""
+    if pictures != len(hashes):
+        return f"{pictures} pictures coded, {len(hashes)} decoded"
+    data = stream.read_bytes()
+    ivf = case.codec in QINDEX_CODECS
+    units = ivf_frames(data) if ivf else annexb_units(data, case.codec)
+    if len(units) != pictures:
+        return f"{len(units)} units of {pictures} pictures"
+    path = stream.with_name(f"{stream.stem}.part{stream.suffix}")
+    for kept in parts:
+        name = f"pictures {kept[0]}, {kept[1]}.." if len(kept) > 1 else f"picture {kept[0]}"
+        if ivf:
+            write_ivf(path, data[:IVF_HEADER_BYTES], [units[at] for at in kept])
+        else:
+            path.write_bytes(b"".join(units[at] for at in kept))
+        gate = gate_stream(path, case.codec, case.shape.fmt, len(kept), paths, own_decoder=binary)
+        if not gate.passed:
+            return f"{name} alone: {gate.reason}"
+        if gate.frame_hashes != [hashes[at] for at in kept]:
+            return f"{name} alone: other pictures than in the whole stream"
+    path.unlink(missing_ok=True)
+    return ""
 
 
 def switch_fault(case: Case, rate_log: Path) -> str:

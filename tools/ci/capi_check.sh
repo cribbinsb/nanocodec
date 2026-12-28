@@ -8,6 +8,10 @@
 # for every codec the C API has, and tests/panic_boundary.c: a panic inside
 # the library returns NC_ERROR_INTERNAL instead of aborting the caller, and
 # tests/argument_bounds.c: lengths no allocation can hold are rejected, and
+# tests/decode_limits.c: a packet beyond a decoder's limits is refused,
+# tests/packet_facts.c: what the packet parser says of a stream,
+# tests/unshown.c: one picture fetched past packets not shown,
+# tests/scaler.c: a region of a decoded picture at a wanted size, and
 # tests/delayed.c: streams with a frame of delay, whose pictures the C API's decoder
 # must show in order, one interval after capture, and as ffmpeg decodes them. The
 # library is built as shipped, in the `capi` profile (it unwinds), plus the
@@ -27,7 +31,7 @@ trap 'rm -rf "$WORK"' EXIT
 cargo build --profile capi --quiet -p nanocodec-capi --features panic-probe
 cargo build --release --quiet -p nanocodec-cli
 for program in examples/encode examples/roundtrip tests/panic_boundary tests/argument_bounds \
-  tests/delayed; do
+  tests/delayed tests/decode_limits tests/packet_facts tests/unshown tests/scaler; do
   cc -std=c99 -Wall -Wextra -Werror -I crates/nc-capi/include "crates/nc-capi/$program.c" \
     "$TARGET/capi/libnanocodec.a" -lpthread -ldl -lm -o "$WORK/$(basename "$program")"
 done
@@ -127,6 +131,16 @@ if result=$("$WORK/panic_boundary"); then status=PASS; else status=FAIL; failure
 printf 'panic boundary  %s  %s\n' "$status" "$result"
 if result=$("$WORK/argument_bounds"); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
 printf 'argument bounds  %s  %s\n' "$status" "$result"
+for codec in h264 hevc av1 vp9; do
+  if result=$("$WORK/decode_limits" "$codec"); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
+  printf '%-5s decode limits  %s  %s\n' "$codec" "$status" "$result"
+  if result=$("$WORK/packet_facts" "$codec"); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
+  printf '%-5s packet facts  %s  %s\n' "$codec" "$status" "$result"
+  if result=$("$WORK/unshown" "$codec"); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
+  printf '%-5s unshown packets  %s  %s\n' "$codec" "$status" "$result"
+  if result=$("$WORK/scaler" "$codec"); then status=PASS; else status=FAIL; failures=$((failures + 1)); fi
+  printf '%-5s scaler  %s  %s\n' "$codec" "$status" "$result"
+done
 if ((failures)); then
   echo "capi check: $failures failure(s)"
   exit 1

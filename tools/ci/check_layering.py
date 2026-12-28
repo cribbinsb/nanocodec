@@ -6,11 +6,12 @@ strictly lower layer, so codec crates can use the shared engine, but the
 engine can never reach a codec (and codecs never depend on each other).
 
     0  nc-common
-    1  nc-dsp, nc-rtp
+    1  nc-dsp, nc-rtp, nc-mux
     2  nc-analysis
     3  nc-encoder
-    4  nc-h264, nc-hevc, nc-av1, nc-vp9, nc-av2
-    5  nc-capi, nc-cli, nc-checkasm   (front ends and tools)
+    4  nc-h264, nc-hevc, nc-vvc, nc-av1, nc-vp9, nc-av2
+    5  nc-decoder                      (one decoder over every codec's)
+    6  nc-capi, nc-cli, nc-web, nanocodec, nc-checkasm   (front ends and tools)
 
 A new crate must be added to LAYERS, or this check fails, so the layering is
 always a deliberate decision.
@@ -24,6 +25,7 @@ LAYERS = {
     "nanocodec-common": 0,
     "nanocodec-dsp": 1,
     "nanocodec-rtp": 1,
+    "nanocodec-mux": 1,
     "nanocodec-analysis": 2,
     "nanocodec-encoder": 3,
     "nanocodec-h264": 4,
@@ -32,11 +34,12 @@ LAYERS = {
     "nanocodec-av1": 4,
     "nanocodec-vp9": 4,
     "nanocodec-av2": 4,
-    "nanocodec-capi": 5,
-    "nanocodec-cli": 5,
-    "nanocodec-web": 5,
-    "nc-checkasm": 5,
-    "nanocodec": 5,
+    "nanocodec-decoder": 5,
+    "nanocodec-capi": 6,
+    "nanocodec-cli": 6,
+    "nanocodec-web": 6,
+    "nc-checkasm": 6,
+    "nanocodec": 6,
 }
 
 

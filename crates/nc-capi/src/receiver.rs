@@ -1,5 +1,5 @@
-//! A codec-independent, entirely safe decoder session for the C API: our
-//! subset decoder plus the pictures ready to be shown, in display order. Every packet gets one
+//! An entirely safe decoder session for the C API: the common decoder
+//! ([`nc_decoder`]) plus the pictures ready to be shown, in display order. Every packet gets one
 //! [`FrameOutcome`] (`nc_common::outcome`): decoded, or frozen on the last
 //! good picture because a reference or the key frame is missing or the
 //! data is corrupt, with the frame to name in a loss report.
@@ -10,101 +10,38 @@ use std::collections::VecDeque;
 
 use nc_common::decode::DecodeError;
 use nc_common::outcome::{FrameOutcome, ReceivedFrames};
-use nc_common::{DisplayLabels, Picture, ShownPicture};
+use nc_common::{ChromaFormat, ColourInfo, Picture, ShownFrame};
+use nc_decoder::{DecodeLimits, Decoder};
 use nc_encoder::Codec;
 
-/// Our decoder for one codec.
-#[derive(Debug)]
-enum AnyDecoder {
-    H264(Box<nc_h264::Decoder>),
-    Hevc(Box<nc_hevc::Decoder>),
-    Av1(Box<nc_av1::Decoder>),
-    Vp9(Box<nc_vp9::Decoder>),
-}
+/// The C API's codecs.
+const CODECS: [Codec; 4] = [Codec::H264, Codec::Hevc, Codec::Av1, Codec::Vp9];
 
-fn copied(shown: ShownPicture<'_>) -> Option<Picture> {
-    let mut picture = Picture::new(shown.width(), shown.height(), 0).ok()?;
-    shown.copy_to(&mut picture);
-    Some(picture)
-}
-
-/// Copies of the pictures a decoder that orders them has to show now.
-macro_rules! due {
-    ($decoder:expr) => {{
-        let mut due = Vec::new();
-        while let Some(shown) = $decoder.shown() {
-            due.extend(copied(shown));
-            $decoder.next_shown();
+/// Copies of the pictures now due, each with the index of its packet.
+///
+/// # Errors
+/// [`DecodeError::Unsupported`] for samples the C API cannot give: it has 8-bit
+/// 4:2:0 only.
+fn due(decoder: &mut Decoder) -> Result<VecDeque<Shown>, DecodeError> {
+    let mut due = VecDeque::new();
+    while let Some(picture) = decoder.next_picture() {
+        let ShownFrame::Eight(shown) = picture.frame else {
+            return Err(DecodeError::Unsupported("more than 8 bits in the C API"));
+        };
+        if shown.chroma_format() != ChromaFormat::Yuv420 {
+            return Err(DecodeError::Unsupported("chroma format of the C API"));
         }
-        due
-    }};
-}
-
-impl AnyDecoder {
-    /// Decode `packet`: the pictures now to be shown.
-    fn decode(&mut self, packet: &[u8]) -> Result<Vec<Picture>, DecodeError> {
-        Ok(match self {
-            Self::H264(decoder) => {
-                decoder.decode_shown(packet)?;
-                due!(decoder)
-            }
-            Self::Hevc(decoder) => {
-                decoder.decode_shown(packet)?;
-                due!(decoder)
-            }
-            Self::Av1(decoder) => decoder.decode_optional(packet)?.into_iter().collect(),
-            Self::Vp9(decoder) => decoder.decode_optional(packet)?.into_iter().collect(),
-        })
+        let mut copy = Picture::new(shown.width(), shown.height(), 0)
+            .map_err(|e| DecodeError::InvalidData(e.to_string()))?;
+        shown.copy_to(&mut copy);
+        due.push_back(Shown {
+            picture: copy,
+            index: picture.time.cast_unsigned(),
+            colour: picture.colour,
+            spatial_id: picture.spatial_id,
+        });
     }
-
-    /// Pictures waiting for one shown before them. AV1 and VP9 packets come in
-    /// display order.
-    fn waiting(&self) -> usize {
-        match self {
-            Self::H264(decoder) => decoder.waiting(),
-            Self::Hevc(decoder) => decoder.waiting(),
-            Self::Av1(_) | Self::Vp9(_) => 0,
-        }
-    }
-
-    /// The waiting pictures, which are due.
-    fn release(&mut self) -> Vec<Picture> {
-        match self {
-            Self::H264(decoder) => {
-                decoder.flush();
-                decoder.next_shown();
-                due!(decoder)
-            }
-            Self::Hevc(decoder) => {
-                // An error is the last packet's, which its decode call reported.
-                let _ = decoder.flush();
-                decoder.next_shown();
-                due!(decoder)
-            }
-            Self::Av1(_) | Self::Vp9(_) => Vec::new(),
-        }
-    }
-
-    fn set_operating_point(&mut self, op: u8) -> Result<(), DecodeError> {
-        match self {
-            Self::Av1(decoder) => decoder.set_operating_point(op),
-            Self::Vp9(decoder) if op <= nc_vp9::MAX_VP9_OPERATING_POINT => {
-                decoder.set_operating_point(op)
-            }
-            _ if op == 0 => Ok(()),
-            _ => Err(DecodeError::Unsupported(
-                "operating points above 0 require AV1 (0..=31) or VP9 (0..=2)",
-            )),
-        }
-    }
-
-    fn spatial_id(&self) -> u8 {
-        match self {
-            Self::Av1(decoder) => decoder.shown_spatial_id().unwrap_or(0),
-            Self::Vp9(decoder) => decoder.shown_spatial_id().unwrap_or(0),
-            Self::H264(_) | Self::Hevc(_) => 0,
-        }
-    }
+    Ok(due)
 }
 
 /// A picture to show.
@@ -114,15 +51,17 @@ pub struct Shown {
     pub picture: Picture,
     /// The index its packet was decoded with.
     pub index: u64,
+    /// The colour its stream signals.
+    colour: ColourInfo,
+    /// Its spatial layer (0 without layers).
+    spatial_id: u8,
 }
 
 /// One receiver: decoder, the frames it decoded and the pictures to show.
 #[derive(Debug)]
 pub struct Receiver {
-    decoder: AnyDecoder,
+    decoder: Decoder,
     frames: ReceivedFrames,
-    /// The indices of the packets whose pictures the decoder holds.
-    labels: DisplayLabels,
     /// The pictures the last call made ready, in display order.
     ready: VecDeque<Shown>,
     /// The picture on screen once `ready` is empty.
@@ -133,17 +72,12 @@ impl Receiver {
     /// A receiver for `codec` (H.264, HEVC, AV1 or VP9, the C API's codecs).
     #[must_use]
     pub fn new(codec: Codec) -> Option<Self> {
-        let decoder = match codec {
-            Codec::H264 => AnyDecoder::H264(Box::default()),
-            Codec::Hevc => AnyDecoder::Hevc(Box::default()),
-            Codec::Av1 => AnyDecoder::Av1(Box::default()),
-            Codec::Vp9 => AnyDecoder::Vp9(Box::default()),
-            _ => return None,
-        };
+        if !CODECS.contains(&codec) {
+            return None;
+        }
         Some(Self {
-            decoder,
+            decoder: Decoder::new(codec).ok()?,
             frames: ReceivedFrames::default(),
-            labels: DisplayLabels::default(),
             ready: VecDeque::new(),
             shown: None,
         })
@@ -155,15 +89,30 @@ impl Receiver {
     /// AV1 streams with frame ids (`av1.frame_ids`, or a long-term
     /// reference) then reveal a missing reference themselves. The pictures it
     /// makes ready replace those not fetched.
-    pub fn decode(&mut self, packet: &[u8], index: u64, references: &[u64]) -> FrameOutcome {
+    ///
+    /// The packet's own picture is one of them only if it is `shown`; otherwise
+    /// the decoder does no more than later packets need
+    /// ([`Decoder::push_unshown`]).
+    pub fn decode(
+        &mut self,
+        packet: &[u8],
+        (index, shown): (u64, bool),
+        references: &[u64],
+    ) -> FrameOutcome {
         let decoder = &mut self.decoder;
-        let (outcome, pictures) = self
-            .frames
-            .receive(index, references, || decoder.decode(packet));
+        let (outcome, pictures) = self.frames.receive(index, references, || {
+            let holds_picture = if shown {
+                decoder.push(packet, index.cast_signed())?
+            } else {
+                decoder.push_unshown(packet)?
+            };
+            if !holds_picture {
+                return Err(DecodeError::Malformed("packet without a picture"));
+            }
+            due(decoder)
+        });
         if let Some(pictures) = pictures {
-            self.labels.decoded(index.cast_signed());
             self.make_ready(pictures);
-            self.labels.keep(self.decoder.waiting());
         }
         outcome
     }
@@ -171,18 +120,15 @@ impl Receiver {
     /// The pictures waiting for one shown before them are due: it was lost,
     /// or the stream has ended.
     pub fn release(&mut self) {
-        let due = self.decoder.release();
+        // An error is the last packet's, which its decode call reported.
+        let _ = self.decoder.flush();
+        let due = due(&mut self.decoder).unwrap_or_default();
         self.make_ready(due);
-        self.labels.keep(self.decoder.waiting());
     }
 
-    fn make_ready(&mut self, pictures: Vec<Picture>) {
+    fn make_ready(&mut self, pictures: VecDeque<Shown>) {
         self.shown = self.ready.pop_back().or(self.shown.take());
-        self.ready.clear();
-        for picture in pictures {
-            let index = self.labels.shown().unwrap_or_default().cast_unsigned();
-            self.ready.push_back(Shown { picture, index });
-        }
+        self.ready = pictures;
     }
 
     /// The next picture the last call made ready, in display order.
@@ -200,11 +146,25 @@ impl Receiver {
         self.decoder.set_operating_point(op)
     }
 
+    /// Keep to `limits` from the next packet on; one beyond them freezes with
+    /// [`nc_common::outcome::FreezeReason::LimitExceeded`].
+    pub fn set_limits(&mut self, limits: DecodeLimits) {
+        self.decoder.set_limits(limits);
+    }
+
+    /// The colour the stream of picture `index`, on screen or ready, signals.
+    #[must_use]
+    pub fn colour_of(&self, index: u64) -> Option<ColourInfo> {
+        let mut held = self.ready.iter().chain(&self.shown);
+        held.find(|shown| shown.index == index)
+            .map(|shown| shown.colour)
+    }
+
     /// Spatial layer id (`0..=2`) of the picture currently on screen (`0` on
     /// single-layer streams or before the first decoded picture).
     #[must_use]
     pub fn spatial_id(&self) -> u8 {
-        self.decoder.spatial_id()
+        self.picture().map_or(0, |shown| shown.spatial_id)
     }
 
     /// The picture on screen: the newest one shown (`None` before any).

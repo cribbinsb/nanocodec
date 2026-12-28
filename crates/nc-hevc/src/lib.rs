@@ -60,5 +60,6 @@ mod transform;
 pub use backend::HevcBackend;
 
 pub use dec::Decoder;
+pub use dec::packet::PacketParser;
 pub use headers::access_unit_layer;
 pub use nc_common::{DecodedPicture, OutputPicture};

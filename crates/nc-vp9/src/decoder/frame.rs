@@ -57,6 +57,9 @@ pub(super) struct FrameInputs<'a, T: Pixel> {
     pub depth: BitDepth,
     /// The frame's chroma format.
     pub format: ChromaFormat,
+    /// Nothing reads the frame's samples (it is not shown and refreshes no
+    /// slot): its blocks are parsed, not predicted, transformed or filtered.
+    pub syntax_only: bool,
 }
 
 /// One tile's column range and its left contexts.
@@ -195,9 +198,7 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
         // stays inside it. A reference is extended beyond its visible size
         // once it is complete (`extend_reference`).
         let (width, height) = (sb_cols * 64, sb_rows * 64);
-        let recon = pictures
-            .take_with_format(width, height, inputs.format, REFERENCE_BORDER)
-            .map_err(|_| DecodeError::Unsupported("VP9 frame size"))?;
+        let recon = pictures.take_with_format(width, height, inputs.format, REFERENCE_BORDER)?;
         let mut blocks = std::mem::take(&mut scratch.blocks);
         blocks.clear();
         let mut grid = std::mem::take(&mut scratch.grid);
@@ -317,6 +318,9 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
 
     /// Deblock the superblock row at 8x8 unit row `mi_row`.
     fn filter_row(&mut self, deblocker: &Deblocker, mi_row: usize) {
+        if self.inputs.syntax_only {
+            return;
+        }
         let blocks = BlockGrid {
             blocks: &self.blocks,
             grid: &self.grid,
@@ -464,7 +468,9 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
             self.reset_skip_context(tile, &position);
         }
         let coded = if info.is_inter() {
-            self.predict_inter_block(&info, &position)?;
+            if !self.inputs.syntax_only {
+                self.predict_inter_block(&info, &position)?;
+            }
             !info.skip && self.reconstruct_inter(reader, tile, &info, &position)
         } else {
             self.reconstruct_intra(reader, tile, &info, &position);

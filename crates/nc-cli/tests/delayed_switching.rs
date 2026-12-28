@@ -5,9 +5,9 @@
 //! length, every input is answered at most one input after its own, the
 //! decoder shows the encoder's reconstructions in display order, and under
 //! strict CBR the buffer holds with every unit leaving when it is returned.
-use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use nc_common::{RawFrame, SplitMix64};
@@ -32,7 +32,7 @@ const KEY_ONE_IN: u64 = 37;
 const KEY_PERIOD: u32 = 53;
 
 /// The changes of pattern a stream made.
-type Changes = Rc<RefCell<BTreeSet<(u8, u8)>>>;
+type Changes = Arc<Mutex<BTreeSet<(u8, u8)>>>;
 
 /// The channel's buffer at the target rate, drained between arrivals.
 #[derive(Default)]
@@ -120,7 +120,7 @@ impl RateControl for Switching {
         let drawn = self.draws.next_u64() as usize % options.options.len();
         let pattern = options.options[drawn].pattern;
         let change = (options.current.code(), pattern.code());
-        self.changes.borrow_mut().insert(change);
+        self.changes.lock().unwrap().insert(change);
         StructureChoice::Pattern {
             pattern,
             flat_cadence: None,
@@ -190,7 +190,7 @@ fn encoder<B: CodecBackend>(case: Case, seed: u32) -> (Encoder<B>, Changes) {
     let switching = Switching {
         inner: Constant,
         draws: SplitMix64::new(u64::from(seed)),
-        changes: Rc::clone(&changes),
+        changes: Arc::clone(&changes),
         drop_one_in: case.drops.unwrap_or(1),
     };
     let mut rate = RateControlConfig::new(1_000_000);
@@ -281,7 +281,11 @@ fn check<B: CodecBackend>(case: Case, seed: u32) -> Vec<(EncodedFrame, Vec<u8>)>
         let patterns = TemporalPattern::ALL
             .iter()
             .filter(|p| p.reorders() || p.layers() <= case.layers);
-        assert_eq!(changes.borrow().len(), patterns.count().pow(2), "{case:?}");
+        assert_eq!(
+            changes.lock().unwrap().len(),
+            patterns.count().pow(2),
+            "{case:?}"
+        );
     }
 
     if case.drops.is_some() {

@@ -23,9 +23,10 @@ mod layers;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
 
+use nc_common::Picture;
 use nc_common::decode::DecodeError;
 use nc_common::outcome::{FrameOutcome, ReceivedFrames};
-use nc_common::{DisplayLabels, Picture, ShownPicture};
+use nc_decoder::Decoder;
 use nc_encoder::{
     Codec, CodecBackend, EncodedFrame, Encoder, MAX_SPATIAL_LAYERS, OperatingPointSpec, SentUnit,
     SentUnits,
@@ -36,78 +37,34 @@ use super::{
     parse_receive,
 };
 use crate::EncodeArgs;
-use crate::decode::Decoder;
+use crate::decode::Shown;
 use crate::input::FrameReader;
 use crate::md5;
 
-/// The pictures now due of a decoder that puts them in order.
-macro_rules! due {
-    ($decoder:expr) => {{
-        let mut shown = Vec::new();
-        while let Some(picture) = $decoder.shown() {
-            shown.push(copied(&picture));
-            $decoder.next_shown();
-        }
-        shown
-    }};
+/// The pictures now due, with their inputs.
+fn due(decoder: &mut Decoder) -> Result<Vec<(i64, Picture)>, DecodeError> {
+    let mut shown = Vec::new();
+    while let Some(picture) = decoder.next_picture() {
+        let copy = Shown::whole(picture.frame).to_picture();
+        shown.push((picture.time, copy.map_err(DecodeError::InvalidData)?));
+    }
+    Ok(shown)
 }
 
-fn copied(shown: &ShownPicture<'_>) -> Picture {
-    let mut picture =
-        Picture::new(shown.width(), shown.height(), 0).expect("the size of a decoded picture");
-    shown.copy_to(&mut picture);
-    picture
-}
-
-/// Decode `unit`: the pictures now due, and how many still wait.
-fn decode(decoder: &mut Decoder, unit: &[u8]) -> Result<(Vec<Picture>, usize), DecodeError> {
-    Ok(match decoder {
-        Decoder::H264(decoder) => {
-            decoder.decode_shown(unit)?;
-            (due!(decoder), decoder.waiting())
-        }
-        Decoder::Hevc(decoder) => {
-            decoder.decode_shown(unit)?;
-            (due!(decoder), decoder.waiting())
-        }
-        Decoder::Vvc(decoder) => {
-            decoder.decode_shown(unit)?;
-            (due!(decoder), decoder.waiting())
-        }
-        Decoder::Av1(decoder) => (decoder.decode_optional(unit)?.into_iter().collect(), 0),
-        Decoder::Vp9(decoder) => (decoder.decode_optional(unit)?.into_iter().collect(), 0),
-        Decoder::Av2(decoder) => {
-            decoder.decode_unit(unit)?;
-            let mut shown = Vec::new();
-            while decoder.next_output() {
-                shown.extend(decoder.shown().as_ref().map(copied));
-            }
-            // It does not say what it holds.
-            (shown, usize::MAX)
-        }
-    })
+/// Decode `unit`, which shows `input`: the pictures now due.
+fn decode(
+    decoder: &mut Decoder,
+    unit: &[u8],
+    input: u64,
+) -> Result<Vec<(i64, Picture)>, DecodeError> {
+    decoder.push(unit, input.cast_signed())?;
+    due(decoder)
 }
 
 /// The pictures still waiting, whose time has come though one before them is missing.
-fn release(decoder: &mut Decoder) -> Result<Vec<Picture>, DecodeError> {
-    Ok(match decoder {
-        Decoder::H264(decoder) => {
-            decoder.flush();
-            decoder.next_shown();
-            due!(decoder)
-        }
-        Decoder::Hevc(decoder) => {
-            decoder.flush()?;
-            decoder.next_shown();
-            due!(decoder)
-        }
-        Decoder::Vvc(decoder) => {
-            decoder.flush()?;
-            decoder.next_shown();
-            due!(decoder)
-        }
-        Decoder::Av1(_) | Decoder::Vp9(_) | Decoder::Av2(_) => Vec::new(),
-    })
+fn release(decoder: &mut Decoder) -> Result<Vec<(i64, Picture)>, DecodeError> {
+    decoder.flush()?;
+    due(decoder)
 }
 
 /// Reconstruction hashes, by input and spatial layer (0 without layers).
@@ -121,7 +78,6 @@ struct Player {
     /// The units decoded exactly, or of spatial layers each layer's number
     /// ([`SentUnit::layers`]).
     good: ReceivedFrames,
-    labels: DisplayLabels,
     /// Decoded pictures not on screen yet, by input.
     ready: VecDeque<(i64, Picture)>,
     screen: Screen,
@@ -143,14 +99,12 @@ impl Player {
             return Ok(playable.status);
         };
         let data = layers::with_layers(codec, sent, &playable.layers)?;
-        let shown = match decode(&mut self.decoder, &data) {
-            Ok((shown, _)) => shown,
+        let shown = match decode(&mut self.decoder, &data, sent.shows.input) {
+            Ok(shown) => shown,
             Err(DecodeError::MissingReference) => return Ok("missing-reference"),
             Err(_) => return Ok("error"),
         };
-        self.labels.decoded(sent.shows.input.cast_signed());
         let exact = self.queue(shown, recon, top.spatial_id);
-        self.labels.keep(0);
         if !exact {
             return Ok("mismatch");
         }
@@ -168,16 +122,14 @@ impl Player {
             ReceiverMode::Bitstream => &[],
         };
         let decoder = &mut self.decoder;
-        let (outcome, decoded) = self
-            .good
-            .receive(name, references, || decode(decoder, &sent.data));
-        let (shown, waiting) = match (outcome, decoded) {
+        let (outcome, decoded) = self.good.receive(name, references, || {
+            decode(decoder, &sent.data, sent.shows.input)
+        });
+        let shown = match (outcome, decoded) {
             (FrameOutcome::Frozen { reason, .. }, _) => return reason.name(),
             (FrameOutcome::Decoded, decoded) => decoded.expect("a decoded unit"),
         };
-        self.labels.decoded(sent.shows.input.cast_signed());
         let exact = self.queue(shown, recon, 0);
-        self.labels.keep(waiting);
         if exact {
             "good"
         } else {
@@ -189,12 +141,9 @@ impl Player {
 
     /// `pictures`, of spatial layer `layer`, are due next; whether they are the
     /// encoder's.
-    fn queue(&mut self, pictures: Vec<Picture>, recon: &Reconstructions, layer: u8) -> bool {
+    fn queue(&mut self, pictures: Vec<(i64, Picture)>, recon: &Reconstructions, layer: u8) -> bool {
         let mut exact = true;
-        for picture in pictures {
-            let Some(input) = self.labels.shown() else {
-                return false;
-            };
+        for (input, picture) in pictures {
             // An input not coded has none: what stands in for it repeats another.
             let expected = recon.get(&(input.cast_unsigned(), layer));
             exact &= expected.is_none_or(|expected| *expected == md5::picture(&picture));
@@ -254,7 +203,6 @@ pub(super) fn serve<B: CodecBackend>(
         decoder,
         mode,
         good: ReceivedFrames::default(),
-        labels: DisplayLabels::default(),
         ready: VecDeque::new(),
         screen,
         shows: 0,

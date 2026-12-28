@@ -48,6 +48,8 @@ macro_rules! inert_hooks {
         const BLOCK_QP_OFFSETS: usize = usize::MAX;
         const INTRA_REFRESH: bool = false;
 
+        fn set_key_interval(&mut self, _: u32) {}
+
         fn intra_refresh_can_start(&self) -> bool {
             true
         }

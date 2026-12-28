@@ -9,7 +9,7 @@
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::mc::av1::convolve::{AV1_MAX_STEP, AV1_UNSCALED_STEP, Av1McAxis};
 use nc_dsp::mc::av1::filter::{Av1Filter, Av1Filters};
-use nc_dsp::{Dsp, PlaneResampler};
+use nc_dsp::{Dsp, PlaneResampler, Span};
 
 use crate::check::{CheckReport, MAX_EXTRA_STRIDE, PATTERNS, TestBlock, fill};
 use crate::rng::Rng;
@@ -84,6 +84,13 @@ const RESAMPLE_PAIRS: [((usize, usize), (usize, usize)); 8] = [
 /// Production 720p<->480p resampler sizes exercised once per `nc-checkasm` run.
 const FULL_RESAMPLE_PAIRS: [((usize, usize), (usize, usize)); 2] =
     [((1280, 720), (854, 480)), ((854, 480), (1280, 720))];
+
+/// Shrinks to a quarter and an eighth, as thumbnails are made.
+const REGION_SHRINKS: [((usize, usize), (usize, usize)); 3] = [
+    ((320, 180), (80, 45)),
+    ((320, 180), (40, 22)),
+    ((200, 300), (33, 21)),
+];
 
 pub(crate) fn check(
     candidate: &Dsp,
@@ -275,6 +282,67 @@ fn check_resample(
         let mut plan = PlaneResampler::new(in_size, out_size);
         let pattern = PATTERNS[i % PATTERNS.len()];
         check_one_resample(candidate, reference, &mut plan, pattern, rng, report);
+        check_one_region(
+            candidate,
+            reference,
+            (in_size, out_size),
+            pattern,
+            rng,
+            report,
+        );
+    }
+    for (in_size, out_size) in REGION_SHRINKS {
+        check_one_region(
+            candidate,
+            reference,
+            (in_size, out_size),
+            PATTERNS[0],
+            rng,
+            report,
+        );
+    }
+}
+
+/// A random region of a plane, which may begin and end inside samples, through
+/// one plan for two source strides.
+fn check_one_region(
+    candidate: &Dsp,
+    reference: &Dsp,
+    (plane, (out_w, out_h)): ((usize, usize), (usize, usize)),
+    pattern: crate::check::Pattern,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let mut span = |samples: usize| {
+        let halves = 1 + rng.below(2 * samples);
+        Span {
+            start: rng.below(2 * samples - halves + 1) as f64 / 2.0,
+            length: halves as f64 / 2.0,
+        }
+    };
+    let spans = [span(plane.0), span(plane.1)];
+    let mut plan = PlaneResampler::of_region(plane, spans, (out_w, out_h));
+    let (in_w, in_h) = plan.in_size();
+    for _ in 0..2 {
+        let src_block = TestBlock::new(in_w, in_h, 1, rng);
+        let dummy = TestBlock::new(in_w, in_h, 1, rng);
+        let (src_data, _) = fill(pattern, &src_block, &dummy, rng);
+        let src = src_block.view(&src_data, 0);
+        let mut run = |dsp: &Dsp| {
+            let mut out = vec![0xA5u8; out_h * (out_w + 1)];
+            let mut view =
+                PlaneViewMut::new(&mut out, out_w + 1, out_w, out_h).expect("destination fits");
+            dsp.resample_region(&mut plan, &src, &mut view);
+            out
+        };
+        let (got, want) = (run(candidate), run(reference));
+        report.cases += 1;
+        if got != want {
+            report.failures.push(format!(
+                "{} resample_region {spans:?} of {plane:?} -> {out_w}x{out_h} {pattern:?}: outputs differ",
+                candidate.isa()
+            ));
+        }
     }
 }
 

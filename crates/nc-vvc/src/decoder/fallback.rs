@@ -55,6 +55,17 @@ impl OwnRecord {
         }
     }
 
+    /// Decoding restarts at another IDR picture: only the parameter sets stay.
+    pub fn restart(&mut self) {
+        *self = Self {
+            sps: self.sps.take(),
+            pps: self.pps.take(),
+            aps: std::mem::take(&mut self.aps),
+            disabled: self.disabled,
+            ..Self::default()
+        };
+    }
+
     /// Whether the fast path is off for this stream.
     pub fn disabled(&self) -> bool {
         self.disabled

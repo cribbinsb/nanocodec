@@ -194,12 +194,12 @@ fn hidden_order(slots: &[Option<SlotHeader>], slot: usize, taken: u32) -> Option
 mod tests {
     use super::*;
     use crate::general::frame_header::FrameHeader;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     #[allow(clippy::unnecessary_wraps, reason = "an occupied slot")]
     fn hidden(order: u32) -> Option<SlotHeader> {
         Some(SlotHeader {
-            header: Rc::new(FrameHeader {
+            header: Arc::new(FrameHeader {
                 order,
                 show_implicit: true,
                 ..FrameHeader::default()

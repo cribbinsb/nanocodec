@@ -9,8 +9,7 @@ use nc_encoder::{
     KeyRequest, ParamOverrides, RateConfig, RateControl, RateControlConfig, ReceiverReport, Retry,
     StreamSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const WIDTH: usize = 320;
@@ -49,7 +48,7 @@ fn encoder(params: ParamOverrides) -> Encoder<nc_h264::H264Backend> {
 }
 
 /// Codes every picture at [`STEP`] and records the reports it hears.
-struct Recorder(Rc<RefCell<Vec<ReceiverReport>>>);
+struct Recorder(Arc<Mutex<Vec<ReceiverReport>>>);
 
 impl RateControl for Recorder {
     fn configure(&mut self, _: &RateConfig) {}
@@ -65,7 +64,7 @@ impl RateControl for Recorder {
     }
 
     fn receiver_report(&mut self, report: ReceiverReport) {
-        self.0.borrow_mut().push(report);
+        self.0.lock().unwrap().push(report);
     }
 }
 
@@ -73,14 +72,14 @@ impl RateControl for Recorder {
 /// what it heard.
 fn recorded() -> (
     Encoder<nc_h264::H264Backend>,
-    Rc<RefCell<Vec<ReceiverReport>>>,
+    Arc<Mutex<Vec<ReceiverReport>>>,
 ) {
     let mut encoder = encoder(ParamOverrides::default());
     encoder.set_packet_loss_rate(0.25);
-    let heard = Rc::new(RefCell::new(Vec::new()));
+    let heard = Arc::new(Mutex::new(Vec::new()));
     encoder
         .set_rate_controller(
-            Box::new(Recorder(Rc::clone(&heard))),
+            Box::new(Recorder(Arc::clone(&heard))),
             RateControlConfig::new(300_000),
         )
         .unwrap();
@@ -95,7 +94,10 @@ fn next_is_key(encoder: &mut Encoder<nc_h264::H264Backend>, index: usize) -> boo
 #[test]
 fn an_installed_controller_hears_the_loss_rate_given_before_it() {
     let (_, heard) = recorded();
-    assert_eq!(*heard.borrow(), [ReceiverReport::PacketLossRate(0.25)]);
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [ReceiverReport::PacketLossRate(0.25)]
+    );
 }
 
 #[test]
@@ -104,10 +106,10 @@ fn an_application_key_request_reaches_the_controller_as_the_receivers() {
     for index in 0..3 {
         encoder.encode(&frame(index));
     }
-    heard.borrow_mut().clear();
+    heard.lock().unwrap().clear();
     encoder.request_keyframe();
     assert_eq!(
-        *heard.borrow(),
+        *heard.lock().unwrap(),
         [ReceiverReport::KeyRequested(KeyRequest::Receiver)]
     );
     assert!(next_is_key(&mut encoder, 3));
@@ -119,11 +121,11 @@ fn a_lost_picture_repaired_by_a_key_is_a_loss_then_a_repair_not_a_request() {
     for index in 0..4 {
         encoder.encode(&frame(index));
     }
-    heard.borrow_mut().clear();
+    heard.lock().unwrap().clear();
     encoder.acknowledge(1);
     encoder.report_loss(2);
     assert_eq!(
-        *heard.borrow(),
+        *heard.lock().unwrap(),
         [
             ReceiverReport::Acknowledged { picture: 1 },
             ReceiverReport::Lost { picture: 2 },
@@ -141,11 +143,14 @@ fn a_repeated_loss_report_after_the_repair_is_a_loss_alone() {
     }
     encoder.report_loss(2);
     assert!(next_is_key(&mut encoder, 4));
-    heard.borrow_mut().clear();
+    heard.lock().unwrap().clear();
     // The receiver repeats its report while its picture stays frozen: the
     // key already repairs it.
     encoder.report_loss(2);
-    assert_eq!(*heard.borrow(), [ReceiverReport::Lost { picture: 2 }]);
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [ReceiverReport::Lost { picture: 2 }]
+    );
     assert!(!next_is_key(&mut encoder, 5));
 }
 

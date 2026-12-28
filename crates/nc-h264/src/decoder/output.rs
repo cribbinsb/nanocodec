@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use nc_common::ShownPicture;
-use nc_common::{BitDepths, DisplayQueue, Picture, Sample};
+use nc_common::{BitDepths, ColourInfo, DisplayQueue, PacketTag, Picture, Sample};
 
 /// One decoded frame with what its output order depends on. It shares the
 /// decoder's picture (no copy); the decoder reuses the buffer once every
@@ -26,13 +26,20 @@ pub(super) struct DecodedFrame<T: Sample = u8> {
     pub poc: i64,
     /// Whether the frame starts a new output sequence (IDR or MMCO 5).
     pub new_sequence: bool,
-    /// Whether it is an IDR frame.
-    pub idr: bool,
+    /// Whether it is shown first in its sequence: an IDR frame, or the I
+    /// frame decoding began at.
+    pub leads: bool,
     /// Frames that may precede this one in decoding order but follow it in
     /// output order (`max_num_reorder_frames`, or the DPB size).
     pub reorder_depth: usize,
     /// Luma and chroma bit depths.
     pub depths: BitDepths,
+    /// The tag of the packet that started the frame.
+    pub tag: PacketTag,
+    /// The colour the SPS signals.
+    pub colour: ColourInfo,
+    /// Whether the SPS codes luma only.
+    pub monochrome: bool,
 }
 
 impl<T: Sample> DecodedFrame<T> {
@@ -64,10 +71,11 @@ impl<T: Sample> OutputQueue<T> {
         let mut due = Vec::new();
         if frame.new_sequence {
             due = self.flush();
-            // An IDR picture has count 0 (§8.2.1) and leads its sequence;
+            // An IDR picture has count 0 (§8.2.1) and leads its sequence, as
+            // does the I picture decoding began at;
             // after memory management operation 5 pictures with negative
             // counts may still follow.
-            self.pending.start_sequence(frame.idr);
+            self.pending.start_sequence(frame.leads);
         }
         self.pending.push(frame.poc, frame.reorder_depth, frame);
         due.extend(std::iter::from_fn(|| self.pending.next_due()));
@@ -78,6 +86,11 @@ impl<T: Sample> OutputQueue<T> {
     /// caller's clock).
     pub fn flush(&mut self) -> Vec<DecodedFrame<T>> {
         self.pending.release()
+    }
+
+    /// The buffers of the frames pending.
+    pub fn pictures(&self) -> impl Iterator<Item = &Arc<Picture<T>>> {
+        self.pending.iter().map(|frame| &frame.picture)
     }
 
     /// Frames pending.
@@ -102,9 +115,12 @@ mod tests {
             size: (2, 2),
             poc,
             new_sequence,
-            idr: new_sequence,
+            leads: new_sequence,
             reorder_depth: 1,
             depths: BitDepths::EIGHT,
+            tag: PacketTag::default(),
+            colour: ColourInfo::default(),
+            monochrome: false,
         }
     }
 

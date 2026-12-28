@@ -28,7 +28,7 @@
   <p class="lede">The <code>nc-capi</code> crate builds nanocodec as a C library: an encoder for H.264, HEVC, AV1
     and VP9, and our decoders for the same four (the VVC and AV2 decoders are not in the C API; what each decoder does not decode yet: <a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/FAQ.md#conformance">FAQ: Conformance</a>). Every function returns an <code>nc_status</code>; nothing is
     thrown across the interface, and an internal panic returns <code>NC_ERROR_INTERNAL</code> instead of aborting
-    the host, in the <code>capi</code> build profile below (a <code>--release</code> build aborts on a panic). An encoder or decoder is not thread-safe: use one per thread.</p>
+    the host, in the <code>capi</code> build profile below (a <code>--release</code> build aborts on a panic). An encoder or decoder may be called from any thread, but only by one at a time.</p>
 
   <h2 id="build">Build and link</h2>
 <pre><code>cargo build --profile capi -p nanocodec-capi   # release code that unwinds, so panics are caught
@@ -57,6 +57,7 @@ LD_LIBRARY_PATH=target/capi ./app</code></pre>
       the next call; size 0 means the frame was dropped or held and nothing is sent. The encoder never buffers
       frames.</li>
     <li>Between frames: <code>nc_encoder_request_keyframe</code>, <code>nc_encoder_set_rate</code>,
+      <code>nc_encoder_set_key_interval</code>,
       <code>nc_encoder_set_intra_refresh</code>, <code>nc_encoder_set_resolution</code>, and the receiver's
       feedback, <code>nc_encoder_acknowledge</code> and <code>nc_encoder_report_loss</code>.</li>
     <li>On the receiving side, <code>nc_decoder_decode</code> gives each packet one outcome: decoded, or frozen on

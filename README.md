@@ -200,6 +200,23 @@ nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 \
   instructions only for the others: from 9% fewer (VVC) to 14% more (H.264).
 - **Formats:** all six in the CLI, Rust and the browser, and the C API's four (H.264, HEVC, AV1 and VP9). H.264 with B-frames does not play in Chrome's WebRTC.
 
+## Recordings that are read at any moment
+
+For stored video that people or programs look into later, as stills or short clips, *anchors* make key frames rare and keep
+every picture quick to reach. An anchor reads only the last key, so a reader decodes the key, one anchor and what follows it:
+
+```sh
+nanocodec encode --codec av1 --preset faster --input camera.yuv --width 1280 --height 720 --fps 5 --frames 9000 \
+  --quality 120 --max-bitrate 2000 --intra-period 80 --param ltr.anchor_interval=5 --anchor-log marks.csv --output camera.ivf
+```
+
+- **Adaptive:** anchors come often where little changes, further apart where the picture moves, and a new scene gets a new key.
+- **Gain:** on 24 camera clips at 5 pictures a second, AV1 `faster` took 19.0% fewer bits than with a key every 4 seconds
+  (PSNR; fixed cameras 30.7%, body-worn 1.1%), and decoded 5.8 pictures on average to show one instead of 10.4.
+- **Clips without coding again:** the Rust muxer picks the packets a clip needs and hides those that are only decoded.
+
+When to use it, how to read it back, what plays it and all the measurements: [the guide](docs/stored-video.md).
+
 ## Architecture
 
 The shared engine calls each format through the [`CodecBackend` trait](crates/nc-encoder/src/backend.rs).
@@ -222,6 +239,7 @@ implementations. See the [architecture notes](docs/ARCHITECTURE.md) for details.
 | Encoder | 8-bit 4:2:0, single-threaded. A choice of no lookahead (forward prediction only, the default) or [one frame of delay](#one-frame-of-delay) with B-frames |
 | Scalable video | AV1 and VP9 spatial and temporal layers, including K-SVC |
 | Transport | [RTP packetisation and depacketisation](crates/nc-rtp/src/lib.rs) for H.264, HEVC, VVC, AV1 and VP9. H.264 with a frame of delay (`structure.delay_frames=1`) does not play in Chrome's WebRTC: leave the delay off there (AV1 and VP9 play with it; HEVC is untested) |
+| Recordings | [Rare keys with adaptive anchors](docs/stored-video.md), a held quality in place of a bitrate, MP4, Matroska and WebM writing, and clips cut without coding again |
 | Loss recovery | Key frames on request and long-term references in all six formats. Intra refresh in H.264, HEVC, VVC and AV1 |
 | Interfaces | Rust, C, CLI and WebAssembly |
 

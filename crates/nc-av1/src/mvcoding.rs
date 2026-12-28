@@ -16,7 +16,7 @@
 //! ([`PricedCdf`]) from the first price after it adapts: a coded component
 //! adapts only the few CDFs its symbols use, and the others keep theirs.
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 use crate::cdf::{Cdf, CdfState, FromDefaults, ResetCounters};
 use crate::modeinfo::Av1Mv;
@@ -72,18 +72,19 @@ struct ComponentCdfs {
 }
 
 /// A CDF and its every symbol's [`Cdf::bits`] as it stands, computed on the
-/// first price after it adapts.
+/// first price after it adapts. (`OnceLock`, as saved contexts are shared by the
+/// reference slots of an encoder that may move to another thread.)
 #[derive(Debug, Clone)]
 struct PricedCdf<const N: usize> {
     cdf: Cdf<N>,
-    bits: OnceCell<[f32; N]>,
+    bits: OnceLock<[f32; N]>,
 }
 
 impl<const N: usize> PricedCdf<N> {
     fn new(cdf: Cdf<N>) -> Self {
         Self {
             cdf,
-            bits: OnceCell::new(),
+            bits: OnceLock::new(),
         }
     }
 

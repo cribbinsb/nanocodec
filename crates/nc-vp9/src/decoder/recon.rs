@@ -570,7 +570,9 @@ impl<T: Pixel> FrameDecoder<'_, T> {
                         left: col > 0 || position.left.is_some(),
                         right: col + step < n4w,
                     };
-                    self.predict_intra(plane, position, (col, row), tx, mode, edges);
+                    if !self.inputs.syntax_only {
+                        self.predict_intra(plane, position, (col, row), tx, mode, edges);
+                    }
                     if !info.skip {
                         let ty = tx_type(
                             index,
@@ -675,14 +677,16 @@ impl<T: Pixel> FrameDecoder<'_, T> {
                         offset_y: 0,
                         block_side: 0,
                     };
-                    add_residual(
-                        self.inputs.dsp.at(depth),
-                        &mut self.recon,
-                        &block,
-                        (ty, lossless),
-                        &scratch.coefficients,
-                        extent,
-                    );
+                    if !self.inputs.syntax_only {
+                        add_residual(
+                            self.inputs.dsp.at(depth),
+                            &mut self.recon,
+                            &block,
+                            (ty, lossless),
+                            &scratch.coefficients,
+                            extent,
+                        );
+                    }
                     setup.clear(&mut scratch.coefficients, extent.eob);
                     coded = true;
                 }
@@ -767,14 +771,16 @@ impl<T: Pixel> FrameDecoder<'_, T> {
                 block_side: 0,
             };
             let lossless = self.inputs.header.quantizer.lossless();
-            add_residual(
-                self.inputs.dsp.at(depth),
-                &mut self.recon,
-                &block,
-                (ty, lossless),
-                &self.scratch.coefficients[..],
-                extent,
-            );
+            if !self.inputs.syntax_only {
+                add_residual(
+                    self.inputs.dsp.at(depth),
+                    &mut self.recon,
+                    &block,
+                    (ty, lossless),
+                    &self.scratch.coefficients[..],
+                    extent,
+                );
+            }
             coeff::clear(&mut self.scratch.coefficients[..], model, eob);
         }
         eob > 0

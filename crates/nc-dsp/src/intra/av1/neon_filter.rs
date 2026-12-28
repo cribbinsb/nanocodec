@@ -100,10 +100,9 @@ pub(crate) fn try_predict(
     unsafe {
         if std::arch::is_aarch64_feature_detected!("i8mm") {
             predict::<true>(edges, shape, mode, dst)
-        } else if std::arch::is_aarch64_feature_detected!("dotprod") {
-            predict::<false>(edges, shape, mode, dst)
         } else {
-            false
+            std::arch::is_aarch64_feature_detected!("dotprod")
+                && predict::<false>(edges, shape, mode, dst)
         }
     }
 }

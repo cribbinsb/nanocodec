@@ -29,6 +29,8 @@ pub enum FreezeReason {
     /// The frame's data is malformed, truncated or outside the supported
     /// subset. Frames that predict from it are refused in turn.
     Corrupt,
+    /// The frame is beyond the caller's [`crate::DecodeLimits`].
+    LimitExceeded,
 }
 
 impl FreezeReason {
@@ -42,16 +44,19 @@ impl FreezeReason {
             | DecodeError::Malformed(_)
             | DecodeError::Unsupported(_)
             | DecodeError::InvalidData(_) => Self::Corrupt,
+            DecodeError::LimitExceeded(_) => Self::LimitExceeded,
         }
     }
 
-    /// A short stable name (`missing-reference`, `missing-key`, `corrupt`).
+    /// A short stable name (`missing-reference`, `missing-key`, `corrupt`,
+    /// `limit-exceeded`).
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::MissingReference => "missing-reference",
             Self::MissingKey => "missing-key",
             Self::Corrupt => "corrupt",
+            Self::LimitExceeded => "limit-exceeded",
         }
     }
 }

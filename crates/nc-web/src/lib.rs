@@ -571,6 +571,8 @@ fn signalled_colour(codec: Codec, matrix: DisplayMatrix) -> ColourInfo {
         DisplayMatrix::Bt709Limited => (ColourDescription::BT709, false),
         DisplayMatrix::Bt601Full => (ColourDescription::BT601_525, true),
         DisplayMatrix::Bt709Full => (ColourDescription::BT709, true),
+        DisplayMatrix::Bt2020Limited => (ColourDescription::BT2020, false),
+        DisplayMatrix::Bt2020Full => (ColourDescription::BT2020, true),
     };
     ColourInfo {
         description: Some(description),

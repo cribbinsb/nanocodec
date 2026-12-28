@@ -19,6 +19,7 @@ pub use display_order::shown_packets;
 mod extract;
 pub mod stream;
 pub mod superframe;
+pub use decoder::packet::PacketParser;
 pub use decoder::{DecodedFrame, Decoder, ShownVp9Frame};
 pub use extract::{
     ExtractedVp9Packet, MAX_VP9_OPERATING_POINT, Vp9ExtractTarget, Vp9StreamExtractor,

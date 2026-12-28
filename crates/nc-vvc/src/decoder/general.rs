@@ -9,14 +9,18 @@
 //! picture-level stages (inverse luma mapping, deblocking, SAO and ALF) run
 //! once the last CTU is covered, looking up each CU's or CTU's slice.
 use crate::{
-    decoder_blocks::{self as blocks, CtuFilters, Geometry, Scaling, Unit},
-    decoder_dpb::{REFERENCE_BORDER, References},
-    decoder_headers::{Adaptation, PictureHeader, PictureParameters, Sequence, SliceHeader},
+    decoder_blocks::{
+        self as blocks, CtuFilters, FRAME_BYTES, Geometry, Scaling, Unit, WORKING_BYTES,
+    },
+    decoder_dpb::References,
+    decoder_headers::{
+        Adaptation, MAX_PICTURE_SAMPLES, PictureHeader, PictureParameters, Sequence, SliceHeader,
+    },
     decoder_metadata::FieldParity,
 };
 use nc_common::{
-    BitDepth, BitDepths, ChromaFormat, DecodedPicture, OutputPicture, Picture, PlaneIndex,
-    ShownPicture,
+    Allowance, BitDepth, BitDepths, ColourInfo, DecodedPicture, FrameNeeds, OutputPicture,
+    PacketTag, Picture, PlaneIndex, ShownPicture,
     decode::{DecodeError, Result},
 };
 use nc_dsp::{DepthKernels, Dsp, Pixel};
@@ -27,7 +31,7 @@ const TRAIL_NUT: u8 = 0;
 /// `nal_unit_type` of RASL pictures.
 const RASL_NUT: u8 = 3;
 /// `nal_unit_type` of CRA pictures.
-const CRA_NUT: u8 = 9;
+pub(super) const CRA_NUT: u8 = 9;
 /// `sh_slice_type` of I slices (H.266 Table 9).
 const I_SLICE: u8 = 2;
 /// `nal_unit_type` of IRAP pictures (`IDR_W_RADL`, `IDR_N_LP`, `CRA`).
@@ -43,6 +47,7 @@ pub(super) struct Active<'a> {
     pub adaptation: &'a [[Option<Box<Adaptation>>; 8]; 3],
     pub field: Option<FieldParity>,
     pub dsp: &'a Dsp,
+    pub allowance: &'a mut Allowance,
     /// Where analysis records go, when they are collected.
     #[cfg(feature = "analysis")]
     pub stats: Option<&'a mut nc_common::stream_stats::StreamStats>,
@@ -90,6 +95,15 @@ struct PendingMotion {
     headers: Vec<SliceHeader>,
 }
 
+/// What a sequence says of its pictures' samples, for the output.
+#[derive(Debug, Clone, Copy)]
+struct SampleInfo {
+    depths: BitDepths,
+    colour: ColourInfo,
+    /// Only luma is coded.
+    monochrome: bool,
+}
+
 /// The general decoding process of one coded video sequence at samples
 /// `T`: its DPB, the picture being assembled and the latest picture.
 #[derive(Debug)]
@@ -110,8 +124,8 @@ pub(super) struct General<T: Pixel> {
     latest_field: Option<FieldParity>,
     /// The visible window of `latest`: its origin and size.
     window: ((usize, usize), (usize, usize)),
-    /// The depths of the sequence's pictures.
-    depths: BitDepths,
+    /// What the sequence of `latest` says of its samples.
+    samples: SampleInfo,
     /// Persistent scratch allocations reused across slices and pictures.
     scratch: blocks::DecodeScratch<T>,
     spare_units: Vec<Unit>,
@@ -140,7 +154,11 @@ impl<T: Pixel> Default for General<T> {
             latest_non_reference: false,
             latest_field: None,
             window: ((0, 0), (0, 0)),
-            depths: BitDepths::EIGHT,
+            samples: SampleInfo {
+                depths: BitDepths::EIGHT,
+                colour: ColourInfo::default(),
+                monochrome: false,
+            },
             scratch: blocks::DecodeScratch::default(),
             spare_units: Vec::new(),
             spare_slice_units: Vec::new(),
@@ -218,7 +236,7 @@ impl<T: Pixel> General<T> {
     /// an empty reconstruction.
     fn begin(
         &mut self,
-        active: &Active<'_>,
+        active: &mut Active<'_>,
         header: &SliceHeader,
         kind: u8,
         temporal_id: u8,
@@ -245,16 +263,19 @@ impl<T: Pixel> General<T> {
         }
         let [width, height] = active.parameters.dimensions.map(|v| v as usize);
         let geometry = Geometry::of(active.sequence, active.parameters);
+        (active.allowance).check_size((width, height), MAX_PICTURE_SAMPLES)?;
+        let references = self
+            .references
+            .get_or_insert_with(|| Box::new(References::charging(active.allowance.memory())));
         let filler = if starting_gdr || self.recovery.is_some() {
+            let picture = references.take_picture(width, height, active.sequence.format)?;
             Some(Arc::new(unavailable_picture(
-                (width, height),
-                active.sequence.format,
+                picture,
                 active.sequence.depth,
-            )?))
+            )))
         } else {
             None
         };
-        let references = self.references.get_or_insert_with(Default::default);
         let pending_motion = self.pending_motion.take();
         let prev_non_ref = self.latest_non_reference;
         let previous = match self.latest.take() {
@@ -286,6 +307,13 @@ impl<T: Pixel> General<T> {
             Some(point) if poc < point => references.withhold_output(),
             _ => self.recovery = None,
         }
+        active.allowance.admit(&FrameNeeds {
+            size: (width, height),
+            default_samples: MAX_PICTURE_SAMPLES,
+            kept_frames: references.kept_frames(),
+            working_bytes: WORKING_BYTES,
+            frame_bytes: FRAME_BYTES,
+        })?;
         let picture = references.take_picture(width, height, active.sequence.format)?;
         let tiles = &active.parameters.partitioning.tiles;
         let ctus = (tiles.ctus(0) * tiles.ctus(1)) as usize;
@@ -510,9 +538,13 @@ impl<T: Pixel> General<T> {
         let [width, height] = active.parameters.dimensions.map(|v| v as usize);
         self.window = ((left, top), (width - left - right, height - top - bottom));
         let depth = active.sequence.depth;
-        self.depths = BitDepths {
-            luma: depth,
-            chroma: depth,
+        self.samples = SampleInfo {
+            depths: BitDepths {
+                luma: depth,
+                chroma: depth,
+            },
+            colour: active.sequence.signal.colour.unwrap_or_default(),
+            monochrome: !active.sequence.chroma,
         };
         self.latest_non_reference = non_reference;
         self.latest_field = field;
@@ -523,8 +555,9 @@ impl<T: Pixel> General<T> {
     }
 
     /// Queue a zero-copy view of the visible samples of the latest picture
-    /// for output in display order (the DPB's reorder rules, §C.5.2).
-    pub fn queue_output(&mut self) -> Result<()> {
+    /// for output in display order (the DPB's reorder rules, §C.5.2), with the
+    /// `tag` of its packet.
+    pub fn queue_output(&mut self, tag: PacketTag) -> Result<()> {
         let (origin, size) = self.window;
         let picture = self
             .latest
@@ -538,13 +571,23 @@ impl<T: Pixel> General<T> {
             origin,
             size,
             picture,
-            depths: self.depths,
+            depths: self.samples.depths,
+            tag,
+            colour: self.samples.colour,
+            monochrome: self.samples.monochrome,
         };
         let field = self.latest_field.take();
         if let Some(references) = &mut self.references {
-            references.queue_output(output, field);
+            references.queue_output(output, field)?;
         }
         Ok(())
+    }
+
+    /// A picture was left out, as nothing refers to it and it is not wanted.
+    pub fn note_skipped(&mut self) {
+        if let Some(references) = &mut self.references {
+            references.skipped = true;
+        }
     }
 
     /// Pictures waiting for output.
@@ -553,9 +596,13 @@ impl<T: Pixel> General<T> {
     }
 
     /// Release every picture still waiting for output.
-    pub fn flush_output(&mut self) {
-        if let Some(references) = &mut self.references {
-            references.flush_output();
+    ///
+    /// # Errors
+    /// [`DecodeError::LimitExceeded`] without room for a frame of two fields.
+    pub fn flush_output(&mut self) -> Result<()> {
+        match &mut self.references {
+            Some(references) => references.flush_output(),
+            None => Ok(()),
         }
     }
 
@@ -607,21 +654,15 @@ impl Instance {
     }
 }
 
-/// A generated reference picture (H.266 §8.3.4.2): every sample the
+/// `picture` as a generated reference (H.266 §8.3.4.2): every sample the
 /// mid-grey of the depth, borders extended for prediction.
-fn unavailable_picture<T: Pixel>(
-    (width, height): (usize, usize),
-    format: ChromaFormat,
-    depth: BitDepth,
-) -> Result<Picture<T>> {
-    let mut picture = Picture::with_format(width, height, format, REFERENCE_BORDER)
-        .map_err(|_| DecodeError::Malformed("VVC picture dimensions"))?;
+fn unavailable_picture<T: Pixel>(mut picture: Picture<T>, depth: BitDepth) -> Picture<T> {
     let mid = T::from_i32(depth.of::<T>().mid());
     for plane in PlaneIndex::ALL {
         picture.plane_mut(plane).view_mut().fill(mid);
     }
     picture.extend_borders();
-    Ok(picture)
+    picture
 }
 
 /// Map the luma of the CTUs of slices using LMCS back from the mapped

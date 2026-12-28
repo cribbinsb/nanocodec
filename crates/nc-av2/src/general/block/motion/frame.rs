@@ -6,7 +6,7 @@
 //! fields are projected onto this frame and how (the "mfmv" list), the
 //! projected field ([`super::temporal`]) and the frame's own temporal
 //! field, kept with the picture for later frames.
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::super::frame_refs::ReferenceScale;
 use super::vector::{
@@ -51,6 +51,9 @@ pub struct TemporalField {
 }
 
 impl TemporalField {
+    /// Bytes per 8x8 unit.
+    pub const UNIT_BYTES: usize = size_of::<[QuantizedMv; 2]>() + size_of::<RefPair>();
+
     fn new(stride: usize, rows: usize) -> Self {
         Self {
             stride,
@@ -111,7 +114,7 @@ pub struct ReferenceMotion {
     /// How many references it had (0: intra).
     pub reference_count: u8,
     /// Its temporal field, when it kept one and has the frame's size.
-    pub field: Option<Rc<TemporalField>>,
+    pub field: Option<Arc<TemporalField>>,
 }
 
 /// One reference whose motion field is projected (dav2d `MfmvRef` with
@@ -223,7 +226,7 @@ pub struct FrameMotion {
     /// Some reference is projected (dav2d `rf->use_ref_frame_mvs`).
     pub projecting: bool,
     /// Each rank's temporal field.
-    pub references: [Option<Rc<TemporalField>>; REFERENCES],
+    pub references: [Option<Arc<TemporalField>>; REFERENCES],
     /// The projected field and the trajectories ([`super::temporal`]).
     pub temporal: super::temporal::Projected,
     /// This frame's temporal field, when the sequence keeps them.

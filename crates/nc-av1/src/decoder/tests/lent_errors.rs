@@ -7,13 +7,12 @@ use nc_encoder::{
     CodeDecision, Decision, Encoder, Feedback, FrameParams, RateConfig, RateControl,
     RateControlConfig, Retry,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The luma cell errors of each kept picture, where the encoder lent them
 /// (`KeptStats::cell_errors`): one row of 8x8 cells.
-type LentErrors = Rc<RefCell<Vec<Option<Vec<u32>>>>>;
+type LentErrors = Arc<Mutex<Vec<Option<Vec<u32>>>>>;
 
 /// A rate controller coding every picture at one step and reading each kept
 /// picture's first row of cell errors.
@@ -30,7 +29,7 @@ impl RateControl for CellReader {
 
     fn feedback(&mut self, event: Feedback<'_>) -> Option<Retry> {
         if let Feedback::Kept(_, stats) = event {
-            self.0.borrow_mut().push(stats.cell_errors.map(|errors| {
+            self.0.lock().unwrap().push(stats.cell_errors.map(|errors| {
                 let mut row = vec![0; 128 / 8];
                 errors.measure(0, 0, &mut row);
                 row
@@ -75,7 +74,7 @@ fn a_controller_is_lent_the_decoders_errors_only() {
         let lent = LentErrors::default();
         encoder
             .set_rate_controller(
-                Box::new(CellReader(Rc::clone(&lent))),
+                Box::new(CellReader(Arc::clone(&lent))),
                 RateControlConfig::new(400_000),
             )
             .unwrap();
@@ -91,7 +90,7 @@ fn a_controller_is_lent_the_decoders_errors_only() {
                 )
             })
             .collect::<Vec<_>>();
-        let lent = lent.borrow().clone();
+        let lent = lent.lock().unwrap().clone();
         (frames, lent)
     };
     for read in [true, false] {

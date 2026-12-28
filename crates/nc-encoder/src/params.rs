@@ -230,6 +230,7 @@ macro_rules! param_group {
         }
     ) => {
         $(#[$meta])*
+        #[allow(clippy::doc_markdown, reason = "the texts are the command line's help too: plain")]
         #[derive(Debug, Clone, Copy, PartialEq)]
         $vis struct $name {
             $( $(#[$fmeta])* #[doc = $doc] pub $field: f32, )*
@@ -432,6 +433,11 @@ param_group! {
     pub struct LtrParams ("ltr") {
         interval: 0.0, [0.0, 600.0],
             "frames between long-term reference marks (0 = off): lower keeps a more recent recovery point, at more marks awaiting acknowledgement",
+        // Off everywhere: for recordings that are read at any moment (`ltr.rs` "Anchors").
+        anchor_interval: 0.0, [0.0, 600.0],
+            "fewest frames between anchors (0 = off): inter pictures that predict from the last key frame alone, so that decoding can begin at the key and go on at any anchor; the pictures between read only the key and what follows their anchor; lower makes a wanted picture cheaper to reach, at more bits",
+        anchor_max_interval: 0.0, [0.0, 600.0],
+            "with `ltr.anchor_interval`, most frames between anchors, which come less often the more of the picture each has to code again (0 = four times `ltr.anchor_interval`; equal to it = always that many): lower bounds the pictures decoded to reach any one, at more bits where the picture moves",
     }
 }
 

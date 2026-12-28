@@ -24,7 +24,7 @@ fn reserved_type(kind: u8) -> bool {
 
 /// The layer chosen for decoding, set by the first VPS or, in a stream
 /// without one, by the first unit.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct LayerFilter {
     target: Option<u8>,
 }

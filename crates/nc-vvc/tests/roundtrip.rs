@@ -152,6 +152,28 @@ fn truncated_packets_are_rejected_without_panicking() {
     }
 }
 
+/// The two bytes of a NAL unit header of `nal_unit_type` `kind` (§7.3.1.2).
+fn nal_header(kind: u8) -> [u8; 2] {
+    [0, kind << 3 | 1]
+}
+
+#[test]
+fn a_stream_may_end_with_a_suffix_aps_but_not_with_a_parameter_set() {
+    const PPS: u8 = 16;
+    const SUFFIX_APS: u8 = 18;
+    let mut encoder = Encoder::<VvcBackend>::new(config(64, 64, 30)).unwrap();
+    let packet = encoder.encode(&source(64, 64, 0));
+    for (kind, is_complete) in [(SUFFIX_APS, true), (PPS, false)] {
+        let mut decoder = Decoder::new();
+        for unit in nc_common::decode::annex_b_units(&packet.data).unwrap() {
+            decoder.push_nal(unit).unwrap();
+        }
+        let [a, b] = nal_header(kind);
+        decoder.push_nal(&[a, b, 0, 0x80]).unwrap();
+        assert_eq!(decoder.flush().is_ok(), is_complete, "NAL unit type {kind}");
+    }
+}
+
 #[test]
 fn shared_rate_control_and_resolution_change_remain_decodable() {
     let mut c = config(64, 64, 32);

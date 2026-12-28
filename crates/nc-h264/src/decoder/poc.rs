@@ -78,6 +78,17 @@ impl FramePoc {
 }
 
 impl PocState {
+    /// Begin at the picture `header` starts, which is no IDR picture: its order
+    /// count's high part, unknown, counts from 0.
+    pub fn start_open(&mut self, header: &SliceHeader) {
+        *self = Self {
+            prev_msb: 0,
+            prev_lsb: i64::from(header.pic_order_cnt_lsb),
+            prev_frame_num_offset: 0,
+            prev_frame_num: header.frame_num,
+        };
+    }
+
     /// Derive the order counts of the picture `header` starts (§8.2.1.1..3).
     /// The bottom field's own syntax elements are parsed only in frames
     /// (0 in fields), so each type's frame equations give a field's count

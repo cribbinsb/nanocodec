@@ -10,8 +10,8 @@ use nc_encoder::{
     RateControl, RateControlConfig, Retry, StreamSignal, StructureChoice, StructureOptions,
     TemporalPattern,
 };
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 const WIDTH: usize = 128;
@@ -44,7 +44,7 @@ fn frame(index: usize) -> Picture {
 struct DropOne {
     asked: usize,
     drop_from: Option<usize>,
-    dropped: Rc<Cell<Option<usize>>>,
+    dropped: Arc<Mutex<Option<usize>>>,
 }
 
 impl RateControl for DropOne {
@@ -56,8 +56,8 @@ impl RateControl for DropOne {
         let asked = self.asked;
         self.asked += 1;
         let due = self.drop_from.is_some_and(|from| asked >= from);
-        if due && frame.droppable && self.dropped.get().is_none() {
-            self.dropped.set(Some(asked));
+        if due && frame.droppable && self.dropped.lock().unwrap().is_none() {
+            *self.dropped.lock().unwrap() = Some(asked);
             return Decision::Drop;
         }
         Decision::code(STEP)
@@ -99,11 +99,11 @@ fn coded(inputs: &[usize], drop_from: Option<usize>) -> (Vec<Vec<u8>>, Option<us
     let mut encoder = encoder(1);
     let mut rate = RateControlConfig::new(500_000);
     rate.frame_drop = true;
-    let dropped = Rc::new(Cell::new(None));
+    let dropped = Arc::new(Mutex::new(None));
     let control = DropOne {
         asked: 0,
         drop_from,
-        dropped: Rc::clone(&dropped),
+        dropped: Arc::clone(&dropped),
     };
     encoder
         .set_rate_controller(Box::new(control), rate)
@@ -113,7 +113,8 @@ fn coded(inputs: &[usize], drop_from: Option<usize>) -> (Vec<Vec<u8>>, Option<us
         .map(|&index| encoder.encode(&frame(index)).data)
         .filter(|data| !data.is_empty())
         .collect();
-    (pictures, dropped.get())
+    let dropped = *dropped.lock().unwrap();
+    (pictures, dropped)
 }
 
 #[test]
@@ -129,7 +130,7 @@ fn a_dropped_input_leaves_the_stream_of_the_inputs_without_it() {
 /// Codes every picture at [`STEP`], noting each picture's temporal layer,
 /// drop permission and lookahead.
 struct Lookahead {
-    seen: Rc<RefCell<Vec<(u8, bool, u32)>>>,
+    seen: Arc<Mutex<Vec<(u8, bool, u32)>>>,
 }
 
 impl RateControl for Lookahead {
@@ -139,7 +140,8 @@ impl RateControl for Lookahead {
 
     fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
         self.seen
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push((frame.temporal, frame.droppable, frame.protected_after));
         Decision::code(STEP)
     }
@@ -155,9 +157,9 @@ fn lookahead(layers: u8) -> Vec<(u8, bool, u32)> {
     let mut encoder = encoder(layers);
     let mut rate = RateControlConfig::new(500_000);
     rate.frame_drop = true;
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let control = Lookahead {
-        seen: Rc::clone(&seen),
+        seen: Arc::clone(&seen),
     };
     encoder
         .set_rate_controller(Box::new(control), rate)
@@ -165,7 +167,7 @@ fn lookahead(layers: u8) -> Vec<(u8, bool, u32)> {
     for index in 0..5 {
         encoder.encode(&frame(index));
     }
-    seen.borrow()[1..].to_vec()
+    seen.lock().unwrap()[1..].to_vec()
 }
 
 #[test]

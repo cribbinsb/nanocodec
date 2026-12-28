@@ -4,7 +4,6 @@
 //! 8-bit streams, `u16` for Main 10; `docs/handoff/high-bit-depth.md`).
 
 use std::collections::VecDeque;
-use std::rc::Rc;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -13,16 +12,18 @@ use nc_common::decode::{DecodeError, unescape_rbsp};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
 use nc_common::{
-    BitDepths, ChromaFormat, ColourInfo, DisplayTurn, OutputPicture, Picture, PictureRecycler,
-    ShownPicture,
+    Allowance, BitDepths, ChromaFormat, ColourInfo, DisplayTurn, FrameNeeds, OutputPicture,
+    PacketTag, Picture, PictureRecycler, ShownPicture,
 };
 use nc_dsp::{Dsp, Pixel};
 
 use super::ctu::{self, Carry, Scratch, SliceContext};
 use super::loop_filter::LoopFilter;
 use super::mvpred::Collocated;
-use super::params::{MAX_PPS, MAX_SPS, Pps, Sps};
-use super::picture::{Layout, Motion, PictureState, Pool, RefPic, SliceInfo};
+use super::params::{MAX_LUMA_SAMPLES, MAX_PPS, MAX_SPS, Pps, Sps};
+use super::picture::{
+    FRAME_BYTES, Layout, Motion, PictureState, Pool, RefPic, SliceInfo, WORKING_BYTES,
+};
 use super::slice::{self, SliceHeader, SliceType, nal};
 #[cfg(feature = "analysis")]
 use super::stats;
@@ -32,7 +33,7 @@ use crate::scan::Scans;
 /// the two-byte header, then at most 2 + 13 bits (a PPS id below 64 is an
 /// Exp-Golomb code of at most 13 bits), with room for an emulation
 /// prevention byte.
-const HEAD_BYTES: usize = 8;
+pub(super) const HEAD_BYTES: usize = 8;
 
 /// How a DPB picture is used for reference (§8.3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,10 @@ struct Frame<T: Pixel> {
     needed_for_output: bool,
     /// Conformance window (left, right, top, bottom).
     crop: [usize; 4],
+    /// The tag of its packet.
+    tag: PacketTag,
+    colour: ColourInfo,
+    monochrome: bool,
 }
 
 impl<T: Pixel> Frame<T> {
@@ -100,6 +105,9 @@ impl<T: Pixel> Frame<T> {
             origin,
             size,
             depths: self.depths,
+            tag: self.tag,
+            colour: self.colour,
+            monochrome: self.monochrome,
         })
     }
 }
@@ -126,16 +134,18 @@ impl ReferenceSet {
 
 /// The picture being decoded.
 struct Current<T: Pixel> {
-    sps: Rc<Sps>,
-    pps: Rc<Pps>,
+    sps: Arc<Sps>,
+    pps: Arc<Pps>,
     state: PictureState<T>,
     carry: Carry,
     id: u64,
     poc: i32,
+    /// The tag of its packet.
+    tag: PacketTag,
     output: bool,
     set: ReferenceSet,
     /// The header of the last independent slice segment, for dependent ones.
-    header: Option<Rc<SliceHeader>>,
+    header: Option<Arc<SliceHeader>>,
 }
 
 impl<T: Pixel> Current<T> {
@@ -165,14 +175,16 @@ struct Sequence {
     seen_irap: bool,
     /// A picture has been decoded (the first one never discards others).
     decoded_any: bool,
+    /// A picture of the sequence was left out ([`Core::skips`]).
+    skipped: bool,
 }
 
 /// The decoding process at one sample type (`u8` for 8-bit streams, `u16`
 /// beyond): everything of the decoder but the choice of that type
 /// ([`super::Decoder`]).
 pub(super) struct Core<T: Pixel> {
-    sps: Vec<Option<Rc<Sps>>>,
-    pps: Vec<Option<Rc<Pps>>>,
+    sps: Vec<Option<Arc<Sps>>>,
+    pps: Vec<Option<Arc<Pps>>>,
     dpb: Vec<Frame<T>>,
     current: Option<Current<T>>,
     /// Pictures bumped out of the DPB, in output order.
@@ -185,10 +197,14 @@ pub(super) struct Core<T: Pixel> {
     /// Whose turn it is to be output.
     turn: DisplayTurn,
     next_id: u64,
+    /// The tag of the pictures that start from here on.
+    pub tag: PacketTag,
     /// Buffers of pictures that left the DPB, for new ones.
     pool: Pool<T>,
+    /// The caller's limits, and what the pictures and block state take of them.
+    pub allowance: Allowance,
     /// The CTB layout of the last SPS/PPS pair.
-    layout: Option<(Rc<Sps>, Rc<Pps>, Rc<Layout>)>,
+    layout: Option<(Arc<Sps>, Arc<Pps>, Arc<Layout>)>,
     /// Output pictures handed back by the caller ([`Core::recycle`]).
     outputs: PictureRecycler<T>,
     /// Working memory of the in-loop filters, kept between pictures.
@@ -215,6 +231,11 @@ impl<T: Pixel> Core<T> {
     /// An empty decoder; the stream must start with parameter sets and an
     /// IRAP picture (pictures before the first IRAP are skipped).
     pub fn new() -> Self {
+        Self::within(Allowance::default())
+    }
+
+    /// [`Self::new`], keeping to `allowance`.
+    fn within(allowance: Allowance) -> Self {
         Self {
             sps: vec![None; MAX_SPS],
             pps: vec![None; MAX_PPS],
@@ -228,9 +249,11 @@ impl<T: Pixel> Core<T> {
             },
             turn: DisplayTurn::default(),
             next_id: 0,
-            pool: Pool::default(),
+            tag: PacketTag::default(),
+            pool: Pool::charging(allowance.memory()),
             layout: None,
-            outputs: PictureRecycler::default(),
+            outputs: PictureRecycler::charging(allowance.memory()),
+            allowance,
             filter: LoopFilter::default(),
             scratch: Scratch::default(),
             colour: None,
@@ -246,16 +269,32 @@ impl<T: Pixel> Core<T> {
     /// picture whose SPS changes the bit depth, which starts a new coded
     /// video sequence).
     pub fn succeed<U: Pixel>(mut previous: Core<U>) -> Self {
-        let mut next = Self::new();
+        let mut next = Self::within(std::mem::take(&mut previous.allowance));
         next.sps = std::mem::take(&mut previous.sps);
         next.pps = std::mem::take(&mut previous.pps);
         next.sequence = std::mem::take(&mut previous.sequence);
         next.next_id = previous.next_id;
+        next.tag = previous.tag;
         next.colour = previous.colour;
         next.monochrome = previous.monochrome;
         #[cfg(feature = "analysis")]
         {
             next.scratch.stats = previous.scratch.stats.take();
+        }
+        next
+    }
+
+    /// An empty decoder with this one's parameter sets, picture buffers and
+    /// analysis, which starts at an IRAP picture.
+    pub fn restarted(&mut self) -> Self {
+        let mut next = Self::within(std::mem::take(&mut self.allowance));
+        next.sps = std::mem::take(&mut self.sps);
+        next.pps = std::mem::take(&mut self.pps);
+        next.tag = self.tag;
+        next.pool = std::mem::take(&mut self.pool);
+        #[cfg(feature = "analysis")]
+        {
+            next.scratch.stats = self.scratch.stats.take();
         }
         next
     }
@@ -380,6 +419,11 @@ impl<T: Pixel> Core<T> {
         Ok(())
     }
 
+    /// Whether an IRAP picture has arrived, from which on pictures decode.
+    pub fn seen_irap(&self) -> bool {
+        self.sequence.seen_irap
+    }
+
     /// Show the next picture output but not shown yet; `false` (nothing
     /// shown) when there is none.
     pub fn next_shown(&mut self) -> bool {
@@ -472,13 +516,13 @@ impl<T: Pixel> Core<T> {
             nal::SPS => {
                 self.finish_picture()?;
                 let (id, sps) = Sps::parse(&rbsp)?;
-                self.sps[id] = Some(Rc::new(sps));
+                self.sps[id] = Some(Arc::new(sps));
                 Ok(())
             }
             nal::PPS => {
                 self.finish_picture()?;
                 let (id, pps) = Pps::parse(&rbsp)?;
-                self.pps[id] = Some(Rc::new(pps));
+                self.pps[id] = Some(Arc::new(pps));
                 Ok(())
             }
             nal::EOS | nal::EOB => {
@@ -521,6 +565,10 @@ impl<T: Pixel> Core<T> {
                 // of an IRAP that starts a sequence (§8.1.3, C.5.2.2).
                 return Ok(());
             }
+            if self.skips(pps_id, nal_type, temporal_id) {
+                self.sequence.skipped = true;
+                return Ok(());
+            }
         } else if self.current.is_none() {
             // A later segment of a skipped picture.
             return Ok(());
@@ -538,7 +586,7 @@ impl<T: Pixel> Core<T> {
             && self
                 .current
                 .as_ref()
-                .is_some_and(|current| !Rc::ptr_eq(&current.pps, &pps))
+                .is_some_and(|current| !Arc::ptr_eq(&current.pps, &pps))
         {
             return Err(DecodeError::Malformed(
                 "slice segment PPS differs from the picture's",
@@ -558,7 +606,7 @@ impl<T: Pixel> Core<T> {
             .ok_or(DecodeError::Malformed("slice outside a picture"))?;
         let header = match segment.header.clone() {
             Some(h) => {
-                let h = Rc::new(h);
+                let h = Arc::new(h);
                 current.header = Some(h.clone());
                 let lists = reference_lists(&current.set, &h)?;
                 current.state.slices.push(SliceInfo {
@@ -632,12 +680,28 @@ impl<T: Pixel> Core<T> {
         )
     }
 
+    /// Whether the picture that starts is left out: the caller does not want it
+    /// and nothing refers to it, as it is a sub-layer non-reference picture of
+    /// the highest sub-layer (§7.4.2.2: the even types up to `RSV_VCL_N14`).
+    /// Such a picture is no anchor of a later POC (§8.3.1), and the next
+    /// picture's reference picture set removes what its own would have.
+    fn skips(&self, pps_id: usize, nal_type: u8, temporal_id: u8) -> bool {
+        let highest = |sps: &Arc<Sps>| usize::from(temporal_id) + 1 >= sps.max_sub_layers;
+        !self.tag.wanted
+            && nal_type <= nal::RSV_VCL_N14
+            && nal_type.is_multiple_of(2)
+            && self.pps[pps_id]
+                .as_ref()
+                .and_then(|pps| self.sps[pps.sps_id].as_ref())
+                .is_some_and(highest)
+    }
+
     /// Begin a picture: POC, reference picture set, DPB output and removal
     /// (§8.1.3, C.5.2.2).
     fn start_picture(
         &mut self,
-        sps: Rc<Sps>,
-        pps: Rc<Pps>,
+        sps: Arc<Sps>,
+        pps: Arc<Pps>,
         header: &SliceHeader,
         nal_type: u8,
         temporal_id: u8,
@@ -653,8 +717,11 @@ impl<T: Pixel> Core<T> {
             self.sequence.prev_tid0_poc = poc;
         }
         if irap && no_rasl_output {
-            // NoOutputOfPriorPicsFlag: always 1 for CRA (C.5.2.2).
+            // NoOutputOfPriorPicsFlag: always 1 for CRA (C.5.2.2). Where
+            // pictures were skipped, those waiting have waited longer than in a
+            // full decode, which might have shown them by now: they are given out.
             let discard = self.sequence.decoded_any
+                && !std::mem::take(&mut self.sequence.skipped)
                 && (nal_type == nal::CRA || header.no_output_of_prior_pics);
             if discard {
                 self.release_where(|_| true);
@@ -710,12 +777,19 @@ impl<T: Pixel> Core<T> {
         if set.all().any(|i| geometry(&self.dpb[i]) != expected) {
             return Err(DecodeError::Malformed("reference picture geometry differs"));
         }
-        self.colour = Some(sps.colour);
+        self.allowance.admit(&FrameNeeds {
+            size: (sps.width, sps.height),
+            default_samples: MAX_LUMA_SAMPLES,
+            kept_frames: self.dpb.len(),
+            working_bytes: WORKING_BYTES,
+            frame_bytes: FRAME_BYTES,
+        })?;
+        self.colour = Some(sps.signal.colour.unwrap_or_default());
         self.monochrome = sps.chroma.is_none();
         let layout = match &self.layout {
-            Some((s, p, layout)) if Rc::ptr_eq(s, &sps) && Rc::ptr_eq(p, &pps) => layout.clone(),
+            Some((s, p, layout)) if Arc::ptr_eq(s, &sps) && Arc::ptr_eq(p, &pps) => layout.clone(),
             _ => {
-                let layout = Rc::new(Layout::new(&sps, &pps)?);
+                let layout = Arc::new(Layout::new(&sps, &pps)?);
                 self.layout = Some((sps.clone(), pps.clone(), layout.clone()));
                 layout
             }
@@ -730,6 +804,7 @@ impl<T: Pixel> Core<T> {
             carry: Carry::default(),
             id,
             poc,
+            tag: self.tag,
             output: header.pic_output,
             set,
             header: None,
@@ -905,7 +980,7 @@ impl<T: Pixel> Core<T> {
 
     /// Finish the current picture: in-loop filters, DPB storage and output
     /// (C.5.2.3).
-    fn finish_picture(&mut self) -> Result<(), DecodeError> {
+    pub fn finish_picture(&mut self) -> Result<(), DecodeError> {
         let Some(current) = self.current.take() else {
             return Ok(());
         };
@@ -920,6 +995,7 @@ impl<T: Pixel> Core<T> {
             mut state,
             id,
             poc,
+            tag,
             output,
             ..
         } = current;
@@ -937,6 +1013,9 @@ impl<T: Pixel> Core<T> {
             marking: Marking::ShortTerm,
             needed_for_output: output && !self.turn.is_late(poc.into()),
             crop: sps.crop,
+            tag,
+            colour: sps.signal.colour.unwrap_or_default(),
+            monochrome: sps.chroma.is_none(),
         };
         self.dpb.push(frame);
         let (_, reorder, _) = sps.dpb[sps.max_sub_layers - 1];

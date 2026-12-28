@@ -63,12 +63,13 @@ use std::path::PathBuf;
 use nc_common::decode::DecodeError;
 use nc_common::outcome::{FrameOutcome, ReceivedFrames};
 use nc_common::{Picture, PlaneIndex, yuv};
+use nc_decoder::Decoder;
 use nc_encoder::{
     Codec, CodecBackend, EncodedFrame, Encoder, FrameMetadata, FrameType, LayerFrameMetadata,
     OperatingPointSpec,
 };
 
-use crate::decode::Decoder;
+use crate::decode::{Shown, decode_one};
 use crate::display::Display;
 use crate::input::FrameReader;
 use crate::{EncodeArgs, encoder_config, md5, stdio};
@@ -530,11 +531,11 @@ impl Receiver {
         stream: (usize, usize),
         out: stdio::Output,
     ) -> Self {
-        let mut decoder = Decoder::new(codec);
-        decoder.skip_film_grain();
+        let mut decoder = Decoder::new(codec).expect("the CLI decodes every codec");
+        decoder.set_film_grain(false);
         if codec == Codec::Av1 {
             decoder
-                .set_operating_point(Some(operating_point))
+                .set_operating_point(operating_point)
                 .expect("operating point validated by parse_operating_point");
         }
         Self {
@@ -564,7 +565,7 @@ impl Receiver {
         let decoder = &mut self.decoder;
         let (outcome, decoded) = self
             .good
-            .receive(meta.index, &references, || decoder.decode(&frame.data));
+            .receive(meta.index, &references, || decode_one(decoder, &frame.data));
         let decoded = match (outcome, decoded) {
             (FrameOutcome::Frozen { reason, .. }, _) => return Ok(reason.name()),
             (FrameOutcome::Decoded, Some(Some(decoded))) => decoded,
@@ -680,7 +681,7 @@ impl Receiver {
             .as_deref()
             .ok_or("session: missing stripped prefix data")?;
         if playable_idx == 0 {
-            let decoded = match self.decoder.decode(data) {
+            let decoded = match decode_one(&mut self.decoder, data) {
                 Ok(Some(decoded)) => decoded,
                 Err(DecodeError::MissingReference) => return Ok("missing-reference"),
                 Ok(None) | Err(_) => return Ok("error"),
@@ -694,20 +695,19 @@ impl Receiver {
             return Ok(if exact { ok_status } else { "mismatch" });
         }
 
-        let layers = match self.decoder.decode_all(data) {
+        let layers = match decode_layers(&mut self.decoder, data) {
             Ok(layers) if layers.len() == playable_idx + 1 => layers,
             Err(DecodeError::MissingReference) => return Ok("missing-reference"),
             Ok(_) | Err(_) => return Ok("error"),
         };
         let mut all_exact = true;
         for (shown_layer, (meta, expected_md5)) in layers.iter().zip(&tu.layers[..=playable_idx]) {
-            all_exact &= shown_layer.md5() == *expected_md5;
+            all_exact &= md5::picture(shown_layer) == *expected_md5;
             if all_exact {
                 self.good_spatial.insert(meta.picture_index);
             }
         }
-        let top_decoded = layers[playable_idx].to_picture()?;
-        self.screen.present(&top_decoded)?;
+        self.screen.present(&layers[playable_idx])?;
         Ok(if all_exact { ok_status } else { "mismatch" })
     }
 
@@ -738,12 +738,12 @@ impl Receiver {
         }
         if s0_playable
             && let Some(s0_bytes) = tu.prefix_data[0].as_deref()
-            && let Ok(Some(s0_dec)) = self.decoder.decode(s0_bytes)
+            && let Ok(Some(s0_dec)) = decode_one(&mut self.decoder, s0_bytes)
             && s0_dec.md5() == *s0_md5
         {
             self.good_spatial.insert(s0_meta.picture_index);
         }
-        let decoded = match self.decoder.decode(single_bytes) {
+        let decoded = match decode_one(&mut self.decoder, single_bytes) {
             Ok(Some(decoded)) => decoded,
             Err(DecodeError::MissingReference) => return Ok(Some("missing-reference")),
             Ok(None) | Err(_) => return Ok(Some("error")),
@@ -785,4 +785,18 @@ impl Screen {
     fn flush(&mut self) -> Result<(), String> {
         self.out.flush().map_err(|e| e.to_string())
     }
+}
+
+/// A copy of every spatial layer's picture in `packet`, lowest first.
+fn decode_layers(decoder: &mut Decoder, packet: &[u8]) -> Result<Vec<Picture>, DecodeError> {
+    decoder.set_all_layers(true);
+    let decoded = decoder.push(packet, 0);
+    decoder.set_all_layers(false);
+    decoded?;
+    let mut layers = Vec::new();
+    while let Some(layer) = decoder.next_picture() {
+        let copy = Shown::whole(layer.frame).to_picture();
+        layers.push(copy.map_err(DecodeError::InvalidData)?);
+    }
+    Ok(layers)
 }

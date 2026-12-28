@@ -25,7 +25,7 @@ use crate::{motion, packet};
 use nc_encoder::{
     EncoderConfig, FilterEffort, FlatGate, FramePlan, FrameReferences, IntraModeSet, Mv,
 };
-use std::rc::Rc;
+use std::sync::Arc;
 mod bidirectional;
 mod codec_backend;
 mod coder_options;
@@ -356,11 +356,11 @@ pub struct Av2Backend {
     psy_rd: Option<nc_encoder::PsyRd>,
     /// Each reference slot's picture's final CDFs, adaptation restarted,
     /// as a decoder keeps them (`av2.cross_frame_cdf`).
-    slot_contexts: [Option<Rc<TileCdfs>>; REFERENCE_SLOTS as usize],
+    slot_contexts: [Option<Arc<TileCdfs>>; REFERENCE_SLOTS as usize],
     /// The current frame starts from its reference's CDFs.
     inherits_context: bool,
     /// The coded frame's final CDFs, stored into its slots on commit.
-    frame_context: Option<Rc<TileCdfs>>,
+    frame_context: Option<Arc<TileCdfs>>,
     /// The sequence header every key picture repeats.
     sequence: SequenceHeader,
     /// The current frame's temporal layer, reference slot and refreshes.

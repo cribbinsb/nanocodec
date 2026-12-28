@@ -323,8 +323,8 @@ impl<T: nc_dsp::Pixel> FrameDecoder<'_, T> {
         let counts = &mut self.counts;
         info.mode = match position.size {
             BlockSize::B4x4 => {
-                for b in 0..4 {
-                    info.sub_modes[b] = read_y(0, counts)?;
+                for mode in &mut info.sub_modes {
+                    *mode = read_y(0, counts)?;
                 }
                 info.sub_modes[3]
             }

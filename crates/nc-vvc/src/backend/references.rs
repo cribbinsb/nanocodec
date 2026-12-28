@@ -25,13 +25,16 @@ pub(super) enum CachedMotion {
 /// long-term reference (`ltr.interval`), and with the second reference in
 /// flat streams only: beside temporal layers the engine refuses
 /// `refs.second` and its plan steps aside, so nothing is listed for it.
+/// With anchors (`ltr.anchor_interval`) the key is listed in any stream, as an
+/// ordinary, short-term entry: a block may read it as either reference.
 /// The long-term reference is a long-term entry
 /// (`sps_long_term_ref_pics_flag`); a second reference held up to
 /// `nc_encoder::MAX_REFERENCE_AGE` pictures, a short-term one, widens the
 /// POC LSBs (`headers::LONG_POC_BITS`).
 pub(super) fn sequence_tools(params: &VvcParams, config: &EncoderConfig) -> (bool, headers::Tools) {
-    let long_term = nc_encoder::long_term_requested(config);
+    let long_term = nc_encoder::long_term_feedback_requested(config);
     let long_term_slot = long_term
+        || nc_encoder::anchors_requested(&config.params)
         || (nc_encoder::uses_long_term_slot(&config.params) && config.temporal_layers == 1);
     let tools = headers::Tools {
         long_term_refs: long_term,

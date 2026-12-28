@@ -26,7 +26,7 @@ impl<T: Sample> AlignedBuf<T> {
         debug_assert!(align.is_power_of_two() && align >= T::BYTES);
         // `Vec<T>` is aligned to `T`, so the aligned address is a whole
         // number of samples past the start.
-        let storage = vec![T::default(); len + align / T::BYTES - 1];
+        let storage = vec![T::default(); Self::bytes_of(len, align) / T::BYTES];
         let addr = storage.as_ptr() as usize;
         let offset = (addr.next_multiple_of(align) - addr) / T::BYTES;
         Self {
@@ -35,6 +35,11 @@ impl<T: Sample> AlignedBuf<T> {
             len,
             align,
         }
+    }
+
+    /// Heap bytes of a buffer of `len` samples aligned to `align`.
+    pub(crate) const fn bytes_of(len: usize, align: usize) -> usize {
+        (len + align / T::BYTES - 1) * T::BYTES
     }
 
     /// Heap bytes held: the samples and the alignment slack.

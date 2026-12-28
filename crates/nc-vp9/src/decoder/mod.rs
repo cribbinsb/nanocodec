@@ -32,6 +32,7 @@ mod instance;
 mod loopfilter;
 mod modes;
 mod mvref;
+pub(crate) mod packet;
 mod recon;
 
 use std::sync::Arc;
@@ -40,15 +41,16 @@ use nc_common::decode::{DecodeError, Result};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
 use nc_common::{
-    BitDepth, ChromaFormat, Picture, PictureRecycler, PlaneIndex, Sample, ShownPicture,
+    Allowance, BitDepth, ChromaFormat, ColourInfo, DecodeLimits, FrameNeeds, Picture,
+    PictureRecycler, PlaneIndex, Sample, ShownPicture,
 };
 use nc_dsp::Pixel;
 
-use self::block::{MvRef, REFS_PER_FRAME};
+use self::block::{BlockInfo, MvRef, REFS_PER_FRAME};
 use self::frame::{BlockScratch, FrameDecoder, FrameInputs, FrameOutput};
 use self::header::{
-    ColorConfig, FRAME_CONTEXTS, FrameHeader, HeaderState, LoopFilter, SLOTS, Segmentation, TxMode,
-    read_compressed, show_existing_bytes,
+    ColorConfig, FRAME_CONTEXTS, FrameHeader, HeaderState, LoopFilter, MAX_PICTURE_SIZE, SLOTS,
+    Segmentation, TxMode, read_compressed, show_existing_bytes,
 };
 pub use self::instance::{Decoder, ShownVp9Frame};
 use self::recon::{Reference, extend_reference};
@@ -56,6 +58,15 @@ use crate::extract::{MAX_VP9_OPERATING_POINT, Vp9StreamExtractor};
 use crate::probs::{Adaptation, FrameContext};
 use crate::superframe::{parse_uncompressed_header_info, shows_frame, split_superframe};
 use crate::types::MI_SIZE;
+
+/// 8x8 units of a 16x16 luma block.
+const UNITS_16: usize = 4;
+/// Most bytes of state per 16x16 luma block of the frame being decoded: its
+/// blocks (a unit each at the least, in a vector that may take twice its need)
+/// and their index, and the vectors and segments of this frame and the last.
+const WORKING_BYTES: usize = UNITS_16
+    * (2 * size_of::<BlockInfo>() + size_of::<u32>() + 2 * size_of::<MvRef>() + 2)
+    + 3 * size_of::<u16>();
 
 /// `reset_frame_context` values (VP9 §7.2): reset the frame's context, or all.
 const RESET_ONE_CONTEXT: u8 = 2;
@@ -110,6 +121,8 @@ pub(super) struct Core<T: Pixel> {
     depth: BitDepth,
     /// The stream's chroma format, also of the last key or intra-only frame.
     format: ChromaFormat,
+    /// The colour that frame signals (`None` before the first one).
+    colour: Option<ColourInfo>,
     contexts: Box<[FrameContext; FRAME_CONTEXTS]>,
     loop_filter: LoopFilter,
     segmentation: Segmentation,
@@ -120,6 +133,8 @@ pub(super) struct Core<T: Pixel> {
     last: Option<LastFrame>,
     /// `cm->intra_only`: kept through key frames, as libvpx does.
     intra_only: bool,
+    /// The caller's limits, and what the pictures and block state take of them.
+    allowance: Allowance,
     /// Released pictures (references no slot holds any more,
     /// non-reference reconstructions, outputs the caller returns through
     /// [`Decoder::recycle`]), reused by later frames: a fresh zeroed picture
@@ -127,6 +142,8 @@ pub(super) struct Core<T: Pixel> {
     pictures: PictureRecycler<T>,
     /// The frame the last successful [`Decoder::decode_shown`] showed.
     shown: Option<Arc<StoredFrame<T>>>,
+    /// The packet being decoded is shown to nobody ([`Self::decode_unshown`]).
+    unshown: bool,
     /// Block working memory between frames (taken by the frame being
     /// decoded; lost, and rebuilt, only when a frame fails).
     scratch: Option<Box<BlockScratch<T>>>,
@@ -153,10 +170,18 @@ pub(super) struct Core<T: Pixel> {
 
 impl<T: Pixel> Default for Core<T> {
     fn default() -> Self {
+        Self::within(Allowance::default())
+    }
+}
+
+impl<T: Pixel> Core<T> {
+    /// A new core that keeps to `allowance`.
+    fn within(allowance: Allowance) -> Self {
         Self {
             slots: Default::default(),
             depth: BitDepth::EIGHT,
             format: ChromaFormat::Yuv420,
+            colour: None,
             contexts: Box::new(std::array::from_fn(|_| FrameContext::default())),
             loop_filter: LoopFilter::default(),
             segmentation: Segmentation::default(),
@@ -164,8 +189,10 @@ impl<T: Pixel> Default for Core<T> {
             previous_mvs: Vec::new(),
             last: None,
             intra_only: false,
-            pictures: PictureRecycler::default(),
+            pictures: PictureRecycler::charging(allowance.memory()),
+            allowance,
             shown: None,
+            unshown: false,
             scratch: None,
             base_only: false,
             operating_point: 0,
@@ -178,9 +205,20 @@ impl<T: Pixel> Default for Core<T> {
             stats: None,
         }
     }
-}
 
-impl<T: Pixel> Core<T> {
+    /// Keep to `limits` from the next frame on.
+    pub(super) fn set_limits(&mut self, limits: DecodeLimits) {
+        self.allowance.set_limits(limits);
+    }
+
+    /// Earlier frames the reference slots hold.
+    fn kept_frames(&self) -> usize {
+        let mut buffers: Vec<_> = self.slots.iter().flatten().map(Arc::as_ptr).collect();
+        buffers.sort_unstable();
+        buffers.dedup();
+        buffers.len()
+    }
+
     /// A core of the other sample type that continues `previous` at a key
     /// or intra-only frame of another depth: its layer settings, analysis
     /// and kernels carry over; its pictures and frame state do not (a frame
@@ -197,8 +235,30 @@ impl<T: Pixel> Core<T> {
             dsp: previous.dsp,
             #[cfg(feature = "analysis")]
             stats: previous.stats,
-            ..Self::default()
+            ..Self::within(previous.allowance)
         }
+    }
+
+    /// This core as a new one: its layer settings, kernels, analysis and
+    /// picture buffers stay, its frames and their state do not.
+    pub(super) fn restart(&mut self) {
+        self.release_shown();
+        for slot in 0..SLOTS {
+            if let Some(frame) = self.slots[slot].take() {
+                self.release(frame);
+            }
+        }
+        let pictures = std::mem::take(&mut self.pictures);
+        let previous = std::mem::take(self);
+        *self = Self {
+            pictures,
+            ..Self::succeed(previous)
+        };
+    }
+
+    /// Colour signalling of the last key or intra-only frame.
+    pub(super) fn colour(&self) -> Option<ColourInfo> {
+        self.colour
     }
 
     /// Whether frames of `depth` decode in this instance (`u8`: 8 bits,
@@ -459,6 +519,23 @@ impl<T: Pixel> Core<T> {
         Ok(self.shown.is_some())
     }
 
+    /// Decode one packet for the frames after it only
+    /// ([`super::Decoder::decode_unshown`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decode_packet`].
+    pub(super) fn decode_unshown(&mut self, packet: &[u8]) -> Result<()> {
+        self.release_shown();
+        self.unshown = true;
+        let decoded = self.decode_frames(packet);
+        self.unshown = false;
+        if let (Some(frame), _) = decoded? {
+            self.release(frame);
+        }
+        Ok(())
+    }
+
     /// The decoder's own picture of the frame the last [`Self::decode_kept`]
     /// showed and its visible size (any parity; the picture is larger).
     #[must_use]
@@ -658,6 +735,7 @@ impl<T: Pixel> Core<T> {
             .map_or(spatial_id, |i| i as u8);
         if let Some(color) = header.color {
             (self.depth, self.format) = (color.depth, color.format);
+            self.colour = color.info.or(self.colour);
         }
         let stored = Arc::new(StoredFrame {
             picture: recon,
@@ -743,10 +821,24 @@ impl<T: Pixel> Core<T> {
         let color = header.color.unwrap_or(ColorConfig {
             depth: self.depth,
             format: self.format,
+            info: self.colour,
         });
         Ok(ColorConfig {
             depth: color.depth.of::<T>(),
-            format: color.format,
+            ..color
+        })
+    }
+
+    /// Check a frame of `size` against the caller's limits before anything is
+    /// allocated for it.
+    fn admit(&mut self, size: (usize, usize)) -> Result<()> {
+        self.allowance.admit(&FrameNeeds {
+            size,
+            default_samples: MAX_PICTURE_SIZE as u64,
+            kept_frames: self.kept_frames(),
+            working_bytes: WORKING_BYTES,
+            // Only the last frame's vectors and segment map are kept.
+            frame_bytes: 0,
         })
     }
 
@@ -771,6 +863,7 @@ impl<T: Pixel> Core<T> {
             return Err(DecodeError::MissingKey);
         }
         let (width, height) = (header.width, header.height);
+        self.admit((width, height))?;
         let mi_units = width.div_ceil(MI_SIZE) * height.div_ceil(MI_SIZE);
         let mut contexts = self.starting_contexts(&header);
         let context_index = header.frame_context();
@@ -812,6 +905,7 @@ impl<T: Pixel> Core<T> {
             dsp: &self.dsp,
             depth: color.depth,
             format: color.format,
+            syntax_only: self.unshown && header.refresh == 0,
         };
         let mut frame = FrameDecoder::new(inputs, &mut self.pictures, scratch)?;
         frame.decode_tiles(&data[compressed_end..])?;
@@ -876,9 +970,7 @@ fn visible<T: Sample>(
         frame.width.next_multiple_of(1 << x),
         frame.height.next_multiple_of(1 << y),
     );
-    let mut picture = pictures
-        .take_with_format(width, height, format, 0)
-        .map_err(|_| DecodeError::Unsupported("VP9 frame size"))?;
+    let mut picture = pictures.take_with_format(width, height, format, 0)?;
     for plane in PlaneIndex::ALL {
         let source = frame.picture.plane(plane).view();
         let target = picture.plane_mut(plane);

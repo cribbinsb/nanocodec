@@ -1,8 +1,8 @@
 //! H.266 VUI and HRD metadata; bounded parsing without pixel-path state.
 use super::{DecodeError, Reader, Result};
-use nc_common::ColourInfo;
+use nc_common::{ColourInfo, DisplaySignal, EXTENDED_SAR, PixelShape};
 
-pub(super) fn parse(r: &mut Reader<'_>) -> Result<ColourInfo> {
+pub(super) fn parse(r: &mut Reader<'_>) -> Result<DisplaySignal> {
     let size = r.ue(1023, "VVC VUI payload size")? as usize + 1;
     r.align()?;
     let payload =
@@ -14,20 +14,23 @@ pub(super) fn parse(r: &mut Reader<'_>) -> Result<ColourInfo> {
     let interlaced = v.flag()?;
     v.flag()?;
     v.flag()?;
+    let mut signal = DisplaySignal::default();
     if v.flag()? {
         v.flag()?;
-        if v.bits(8)? == 255 {
-            v.bits(16)?;
-            v.bits(16)?;
-        }
+        signal.pixel_shape = match v.bits(8)? {
+            // vui_sar_width, vui_sar_height
+            EXTENDED_SAR => PixelShape::explicit(v.bits(16)?, v.bits(16)?),
+            idc => PixelShape::of_idc(idc),
+        };
     }
     if v.flag()? {
         v.flag()?;
     }
-    let mut colour = ColourInfo::default();
     if v.flag()? {
-        colour.description = Some(nc_common::colour::read_code_points(&mut v.0)?);
-        colour.full_range = v.flag()?;
+        signal.colour = Some(ColourInfo {
+            description: Some(nc_common::colour::read_code_points(&mut v.0)?),
+            full_range: v.flag()?,
+        });
     }
     if v.flag()? {
         v.ue(6, "VVC chroma sample location")?;
@@ -40,7 +43,7 @@ pub(super) fn parse(r: &mut Reader<'_>) -> Result<ColourInfo> {
         v.finish(true)?;
     }
     r.0.skip_bits(size * 8)?;
-    Ok(colour)
+    Ok(signal)
 }
 
 pub(super) fn hrd(r: &mut Reader<'_>, max_layer: usize) -> Result<()> {

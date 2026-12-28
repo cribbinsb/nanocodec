@@ -7,6 +7,7 @@ use nc_common::detmath::DetMath;
 
 mod chosen_depth;
 mod first_key;
+mod key_interval;
 mod layered_cadence;
 mod rate_change;
 mod recode_trial;

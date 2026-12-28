@@ -27,6 +27,8 @@ panic-probe = []
 
 [dependencies]
 nc-common.workspace = true
+# Only the codecs of the C API.
+nc-decoder = { workspace = true, features = ["h264", "hevc", "av1", "vp9"] }
 nc-encoder.workspace = true
 nc-rtp.workspace = true
 nc-h264.workspace = true

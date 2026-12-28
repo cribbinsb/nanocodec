@@ -40,7 +40,7 @@ enum PlaneScale {
     /// Same size: plain copy.
     Copy,
     /// Any other ratio: cached Lanczos-3 polyphase tables and scratch.
-    Lanczos(PlaneResampler),
+    Lanczos(Box<PlaneResampler>),
     /// An exact 2:1 downscale by the 2x2 mean (`Dsp::downscale_2x`, the analysis
     /// pyramid's SIMD kernel).
     Box2x,
@@ -116,7 +116,7 @@ impl PictureResampler {
             if from == to {
                 PlaneScale::Copy
             } else {
-                PlaneScale::Lanczos(PlaneResampler::new(from, to))
+                PlaneScale::Lanczos(Box::new(PlaneResampler::new(from, to)))
             }
         };
         Self {
@@ -142,7 +142,7 @@ impl PictureResampler {
             if from == (2 * to.0, 2 * to.1) {
                 PlaneScale::Box2x
             } else {
-                PlaneScale::Lanczos(PlaneResampler::new(from, to))
+                PlaneScale::Lanczos(Box::new(PlaneResampler::new(from, to)))
             }
         };
         Some(Self {

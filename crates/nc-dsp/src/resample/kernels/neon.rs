@@ -24,3 +24,13 @@ pub(super) unsafe fn finish(plan: &PlaneResampler, dst: &mut PlaneViewMut<'_>) {
     // SAFETY: NEON is enabled by this wrapper.
     unsafe { generic::finish::<I16x4, I16x8, I16x8>(plan, dst) }
 }
+
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn vertical_first(
+    plan: &mut PlaneResampler,
+    src: &PlaneView<'_>,
+    dst: &mut PlaneViewMut<'_>,
+) {
+    // SAFETY: NEON is enabled by this wrapper.
+    unsafe { generic::vertical_first::<I16x4, I16x8, I16x8>(plan, src, dst) }
+}

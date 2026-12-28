@@ -6,9 +6,12 @@
 //! about 205 ns per 64x32 block; this kernel makes that independent of the
 //! optimizer.)
 //!
+//! RGBA to RGB: `vld4q_u8` splits 16 pixels into their channels and `vst3q_u8`
+//! stores three of them; the scalar function takes the tail.
+//!
 //! Kernel contract: see the `convert` module docs.
 
-use core::arch::aarch64::{vld2q_u8, vst1q_u8};
+use core::arch::aarch64::{uint8x16x3_t, vld2q_u8, vld4q_u8, vst1q_u8, vst3q_u8};
 
 use super::{ConvertFns, scalar};
 
@@ -25,7 +28,32 @@ pub(crate) fn convert_fns() -> ConvertFns {
         } else {
             super::rgba_neon::rgba_to_i420
         },
+        rgba_to_rgb,
     }
+}
+
+/// Pixels converted per iteration of the RGBA to RGB loop.
+const RGB_STEP: usize = 16;
+
+/// # Safety
+///
+/// Kernel contract (`convert` module docs).
+#[target_feature(enable = "neon")]
+unsafe fn rgba_to_rgb(rgba: &[u8], rgb: &mut [u8]) {
+    let pixels = rgb.len() / 3;
+    let simd_width = pixels - pixels % RGB_STEP;
+    for x in (0..simd_width).step_by(RGB_STEP) {
+        // SAFETY: input bytes 4x .. 4x + 64 and output bytes 3x .. 3x + 48 lie
+        // inside the pixels, since x + 16 <= pixels.
+        unsafe {
+            let split = vld4q_u8(rgba.as_ptr().add(4 * x));
+            vst3q_u8(
+                rgb.as_mut_ptr().add(3 * x),
+                uint8x16x3_t(split.0, split.1, split.2),
+            );
+        }
+    }
+    scalar::rgba_to_rgb(&rgba[4 * simd_width..], &mut rgb[3 * simd_width..]);
 }
 
 /// # Safety

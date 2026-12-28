@@ -131,11 +131,16 @@ impl<'a> Cabac<'a> {
     }
 
     /// Check the end of the slice after an `end_of_slice_flag` of 1: no bit
-    /// was read past the slice data, the last bit read is the stop bit and
-    /// only zero words follow its byte (§7.3.2.10, §9.3.3.2.2.3, §9.3.4.5),
-    /// allowing x264's extra end bit (`CabacReader::slice_end_in_byte`).
+    /// was read past the slice data, which a slice cut short does.
+    ///
+    /// What follows is not looked at. The last bit read should be the stop bit
+    /// and only zero words follow its byte (§7.3.2.10, §9.3.3.2.2.3), but
+    /// encoders in wide use write something else there (x264 a further 1 bit,
+    /// others whole bytes), and every other decoder ignores it. The
+    /// bins depend on the bits read alone, and a slice that ends at the wrong
+    /// macroblock leaves its picture incomplete, which is an error.
     pub fn slice_end(&self) -> Result<()> {
-        self.reader.slice_end_in_byte()
+        self.reader.read_within_data().map(|_| ())
     }
 
     /// The `k`-th order exp-Golomb bypass suffix of `UEGk` binarisations

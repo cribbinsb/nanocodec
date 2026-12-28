@@ -6,6 +6,9 @@
 //!
 //! I420 to RGBA: `to_rgba_simd128`.
 //!
+//! RGBA to RGB: one shuffle drops the alpha bytes of 4 pixels; the store of a
+//! whole register writes 4 bytes past them that the next one replaces.
+//!
 //! RGBA to I420: eight pixels of two rows per iteration, each pixel loaded
 //! once for its luma and its 2x2 group's chroma. A mask and a 16-bit shift
 //! split each pixel's 32 bits into 16-bit lanes `[R, B]` and `[G, alpha]`;
@@ -37,7 +40,32 @@ pub(crate) fn convert_fns() -> ConvertFns {
         deinterleave_uv,
         i420_to_rgba_rows: super::to_rgba_simd128::i420_to_rgba_rows,
         rgba_to_i420,
+        rgba_to_rgb,
     }
+}
+
+/// Pixels converted per iteration of the RGBA to RGB loop.
+const RGB_STEP: usize = 4;
+
+/// # Safety
+///
+/// Kernel contract (`convert` module docs).
+#[target_feature(enable = "simd128")]
+unsafe fn rgba_to_rgb(rgba: &[u8], rgb: &mut [u8]) {
+    let mut x = 0;
+    while 3 * x + size_of::<v128>() <= rgb.len() {
+        // SAFETY: the 16 output bytes at 3x fit (loop condition), so
+        // x + 5 < rgb.len() / 3 and the 16 input bytes at 4x fit too.
+        unsafe {
+            let pixels = v128_load(rgba.as_ptr().add(4 * x).cast());
+            let packed = i8x16_shuffle::<0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 3, 7, 11, 15>(
+                pixels, pixels,
+            );
+            v128_store(rgb.as_mut_ptr().add(3 * x).cast(), packed);
+        }
+        x += RGB_STEP;
+    }
+    scalar::rgba_to_rgb(&rgba[4 * x..], &mut rgb[3 * x..]);
 }
 
 /// Pixels converted per iteration of the RGBA to I420 loop.

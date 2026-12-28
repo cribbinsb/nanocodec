@@ -16,7 +16,11 @@
 
 use std::hint::black_box;
 
-use nc_common::{DecodedPicture, Picture, PlaneIndex, Sample, ShownFrame, ShownPicture};
+use nc_common::decode::annex_b_units;
+use nc_common::{
+    DecodeLimits, DecodedPicture, PacketFacts, Picture, PlaneIndex, Sample, ShownFrame,
+    ShownPicture,
+};
 
 pub mod drive;
 
@@ -38,8 +42,17 @@ pub const PACKET_SEPARATOR: &[u8] = b"NCPK";
 /// Bit layout of the first input byte.
 const MODE_MASK: u8 = 0b11;
 const OPERATING_POINT_SHIFT: u32 = 2;
-const OPERATING_POINT_MASK: u8 = 0b1_1111;
-const SKIP_FILM_GRAIN_BIT: u8 = 0x80;
+const OPERATING_POINT_MASK: u8 = 0b1111;
+const SMALL_LIMITS_BIT: u8 = 0x40;
+const LEAVE_OUT_BIT: u8 = 0x80;
+
+/// The limits of inputs with [`SMALL_LIMITS_BIT`]: the seeds' smaller pictures
+/// keep to them, their larger ones and longer structures do not.
+const SMALL_LIMITS: DecodeLimits = DecodeLimits {
+    picture_samples: Some(320 * 192),
+    memory: Some(4 << 20),
+    kept_frames: Some(3),
+};
 
 /// Which public entry point the input drives.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,10 +71,21 @@ pub enum Mode {
 #[derive(Clone, Copy)]
 pub struct Config {
     pub mode: Mode,
-    /// AV1 operating point (`0..=31`); on VP9 `> 0` selects base-only.
+    /// AV1 operating point (`0..=15`); on VP9 `> 0` selects base-only.
     pub operating_point: u8,
-    /// AV1: show frames without film grain (`--film-grain skip`).
-    pub skip_film_grain: bool,
+    /// Leave work out: AV1 shows frames without film grain (`--film-grain skip`),
+    /// and the browser path wants no picture of every other packet
+    /// ([`Self::wants`]).
+    pub leave_out: bool,
+    /// What the decoder may take: its codec's bounds, or [`SMALL_LIMITS`].
+    pub limits: DecodeLimits,
+}
+
+impl Config {
+    /// Whether the picture of packet `at` of the browser path is wanted.
+    pub fn wants(self, at: usize) -> bool {
+        !self.leave_out || at % 2 == 0
+    }
 }
 
 /// Split the configuration byte from the payload; `None` for empty input.
@@ -76,7 +100,12 @@ pub fn config(data: &[u8]) -> Option<(Config, &[u8])> {
     let config = Config {
         mode,
         operating_point: (first >> OPERATING_POINT_SHIFT) & OPERATING_POINT_MASK,
-        skip_film_grain: first & SKIP_FILM_GRAIN_BIT != 0,
+        leave_out: first & LEAVE_OUT_BIT != 0,
+        limits: if first & SMALL_LIMITS_BIT == 0 {
+            DecodeLimits::default()
+        } else {
+            SMALL_LIMITS
+        },
     };
     Some((config, rest))
 }
@@ -97,6 +126,20 @@ pub fn packets(data: &[u8]) -> impl Iterator<Item = &[u8]> {
             }
         }
     })
+}
+
+/// Read the headers of every packet of a packet path, as one unit and as
+/// Annex B units, without decoding.
+pub fn read_facts(parser: &mut dyn PacketFacts, config: Config, data: &[u8]) {
+    if !matches!(config.mode, Mode::Browser | Mode::CApi) {
+        return;
+    }
+    for packet in packets(data) {
+        let _ = black_box(parser.read(&[packet]));
+        if let Ok(units) = annex_b_units(packet) {
+            let _ = black_box(parser.read(&units));
+        }
+    }
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {

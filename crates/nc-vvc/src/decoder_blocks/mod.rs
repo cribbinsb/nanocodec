@@ -219,6 +219,23 @@ impl Levels<'_> {
     }
 }
 
+/// Samples of a 16x16 luma block with 4:4:4 chroma, and its 4x4 units.
+const SAMPLES_16: usize = 3 * 256;
+const UNITS_16: usize = 16;
+/// Most bytes of state per 16x16 luma block of the picture being decoded, in
+/// vectors that may take twice their need: its CUs (4x4 of luma, and as many of
+/// chroma in a tree of its own), their subblock motion and coefficients, the
+/// owner grids of parsing, motion and deblocking, and the ALF's copy.
+pub(crate) const WORKING_BYTES: usize = 2
+    * (2 * UNITS_16 * size_of::<Unit>()
+        + 2 * UNITS_16 * size_of::<(u32, Option<motion::Motion>)>()
+        + SAMPLES_16 * size_of::<(u16, i32)>())
+    + 5 * UNITS_16 * size_of::<u32>()
+    + SAMPLES_16 * size_of::<u16>()
+    + size_of::<CtuFilters>();
+/// The same of each frame: its motion, for later pictures' collocated blocks.
+pub(crate) const FRAME_BYTES: usize = UNITS_16 * size_of::<Option<motion::Motion>>();
+
 #[derive(Debug)]
 #[allow(
     clippy::struct_excessive_bools,

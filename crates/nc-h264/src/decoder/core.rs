@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
-use nc_common::{BitDepths, Picture, PlaneIndex};
+use nc_common::{Allowance, BitDepths, ColourInfo, FrameNeeds, PacketTag, Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
 use super::cabac::Cabac;
@@ -46,7 +46,7 @@ use super::scaling::{self, LevelScale};
 use super::slice::{self, SliceHeader, SliceType, WeightTable};
 use super::slice_data::{FieldMbContexts, SliceDecoder};
 use super::slice_groups::MapUnits;
-use super::sps::Sps;
+use super::sps::{MAX_FRAME_MBS, Sps};
 #[cfg(feature = "analysis")]
 use super::stats;
 use super::structure::{MAX_FRAME_ID, Parity, Structure, picture_planes};
@@ -56,7 +56,14 @@ use super::{DecodeError, Planes, Result};
 /// Picture border kept for motion compensation (whole-window reads).
 const REFERENCE_BORDER: usize = 64;
 
-/// The views of `picture`'s planes.
+/// Most bytes of state per macroblock of the picture being decoded, beside its
+/// [`MbState`]s: a slice's deblocking control (at most one slice per macroblock)
+/// and the slice group map, in vectors that may have grown to twice their need.
+const WORKING_BYTES: usize = 2 * size_of::<SliceFilter>() + 1;
+/// The same of each frame: its macroblock states, for direct prediction. The
+/// planes of a 4:4:4 picture may be coded separately, each with its own.
+const FRAME_BYTES: usize = MAX_PLANES * size_of::<MbState>();
+
 /// The views of `picture`'s planes, colour plane `colour_plane` first (0
 /// unless the planes are coded separately: the plane a monochrome slice
 /// decodes into).
@@ -75,7 +82,9 @@ struct FieldOutput {
     /// An IDR field, or one with memory management operation 5.
     new_sequence: bool,
     /// An IDR field.
-    idr: bool,
+    leads: bool,
+    /// The tag of the packet that started the frame.
+    tag: PacketTag,
 }
 
 /// A decoded first field waiting for the second field of its frame.
@@ -104,6 +113,27 @@ impl<T: H264Sample> FirstField<T> {
     }
 }
 
+/// A picture that was not decoded: shown before the I picture decoding began at,
+/// it may predict from pictures before that one.
+#[derive(Debug)]
+struct LeftOut {
+    header: SliceHeader,
+    /// Identity of its frame.
+    id: u32,
+}
+
+impl LeftOut {
+    /// Whether the picture `header` starts is this field's second field
+    /// ([`FirstField::pairs_with`]).
+    fn pairs_with(&self, header: &SliceHeader) -> bool {
+        matches!((self.header.structure, header.structure),
+            (Structure::Field(first), Structure::Field(second)) if second == first.opposite())
+            && header.frame_num == self.header.frame_num
+            && !header.idr
+            && header.reference == self.header.reference
+    }
+}
+
 /// The picture being decoded.
 #[derive(Debug)]
 struct CurrentPicture<T: H264Sample> {
@@ -114,6 +144,8 @@ struct CurrentPicture<T: H264Sample> {
     poc: FramePoc,
     /// Identity of its frame (shared by the two fields of a pair).
     id: u32,
+    /// The tag of its packet.
+    tag: PacketTag,
     /// The frame buffer.
     picture: Picture<T>,
     /// `MbToSliceGroupMap` (§8.2.2) of a picture with slice groups.
@@ -160,9 +192,12 @@ pub(super) struct Finished<T: H264Sample> {
     pub visible: Visible<T>,
     pub poc: i64,
     pub new_sequence: bool,
-    pub idr: bool,
+    pub leads: bool,
     pub reorder_depth: usize,
     pub depths: BitDepths,
+    pub tag: PacketTag,
+    pub colour: ColourInfo,
+    pub monochrome: bool,
 }
 
 impl<T: H264Sample> Finished<T> {
@@ -176,9 +211,12 @@ impl<T: H264Sample> Finished<T> {
             },
             poc: output.poc,
             new_sequence: output.new_sequence,
-            idr: output.idr,
+            leads: output.leads,
             reorder_depth: sps.reorder_frames(),
             depths: sps.depths,
+            tag: output.tag,
+            colour: sps.signal.colour.unwrap_or_default(),
+            monochrome: sps.monochrome,
         }
     }
 
@@ -195,9 +233,12 @@ impl<T: H264Sample> Finished<T> {
             size,
             poc: self.poc,
             new_sequence: self.new_sequence,
-            idr: self.idr,
+            leads: self.leads,
             reorder_depth: self.reorder_depth,
             depths: self.depths,
+            tag: self.tag,
+            colour: self.colour,
+            monochrome: self.monochrome,
         }
     }
 }
@@ -209,6 +250,9 @@ pub(super) struct Core<T: H264Sample> {
     pub active_sps: Option<Arc<Sps>>,
     dpb: Dpb<T>,
     pub pool: PicturePool<T>,
+    /// The caller's limits, and what `pool` and the macroblock states take of
+    /// them.
+    pub allowance: Allowance,
     poc: PocState,
     current: Option<CurrentPicture<T>>,
     /// The last picture, when it is a first field.
@@ -232,6 +276,16 @@ pub(super) struct Core<T: H264Sample> {
     cavlc: CavlcTables,
     /// Identity of the next decoded frame.
     next_id: u32,
+    /// Whether the slice being decoded belongs to an access unit with an exact
+    /// recovery point: a core without a sequence may begin there.
+    pub recovery_point: bool,
+    /// The order count of the I picture the sequence began at, when that was no
+    /// IDR picture: pictures shown before it are left out ([`Self::leave_out`]).
+    began_at: Option<i64>,
+    /// The last picture, when it was left out.
+    left_out: Option<LeftOut>,
+    /// The tag of the pictures that start from here on.
+    pub tag: PacketTag,
     /// Decoded pictures waiting for output order.
     pub queue: OutputQueue<T>,
     /// Coding-tool analysis, collected only when enabled.
@@ -240,14 +294,21 @@ pub(super) struct Core<T: H264Sample> {
 }
 
 impl<T: H264Sample> Core<T> {
-    /// An empty core; its sequence starts with an IDR picture.
+    /// An empty core; its sequence starts with an IDR picture or an exact
+    /// recovery point.
     pub fn new() -> Self {
+        Self::within(Allowance::default())
+    }
+
+    /// An empty core that keeps to `allowance`.
+    pub fn within(allowance: Allowance) -> Self {
         let dsp = Dsp::new();
         let kernels = InterKernels::new(&dsp);
         Self {
             active_sps: None,
             dpb: Dpb::default(),
-            pool: PicturePool::default(),
+            pool: PicturePool::charging(allowance.memory()),
+            allowance,
             poc: PocState::default(),
             current: None,
             first_field: None,
@@ -261,10 +322,30 @@ impl<T: H264Sample> Core<T> {
             kernels,
             cavlc: CavlcTables::new(),
             next_id: 1,
+            recovery_point: false,
+            began_at: None,
+            left_out: None,
+            tag: PacketTag::default(),
             queue: OutputQueue::default(),
             #[cfg(feature = "analysis")]
             stats: None,
         }
+    }
+
+    /// An empty core that keeps this one's picture buffers and analysis.
+    pub fn restarted(&mut self) -> Self {
+        Self {
+            pool: core::mem::take(&mut self.pool),
+            tag: self.tag,
+            #[cfg(feature = "analysis")]
+            stats: self.stats.take(),
+            ..Self::within(core::mem::take(&mut self.allowance))
+        }
+    }
+
+    /// Whether a picture still lacks slices.
+    pub fn in_picture(&self) -> bool {
+        self.current.is_some()
     }
 
     /// Test hook: overwrite every reference picture with `value`.
@@ -318,14 +399,24 @@ impl<T: H264Sample> Core<T> {
             // it, the primary coded picture being decoded (§7.4.3).
             return Ok(false);
         }
+        if let Some(left_out) = &self.left_out
+            && header.same_picture(&left_out.header)
+        {
+            return Ok(false);
+        }
+        if self.current.is_none() && self.skips(&header) {
+            return Ok(false);
+        }
         match &self.current {
             // Any slice may come first (arbitrary slice order, Annex A).
             None => {
+                if !self.start_picture(&sps, &pps, &header)? {
+                    return Ok(true);
+                }
                 #[cfg(feature = "analysis")]
                 if let Some(s) = &mut self.stats {
                     stats::picture(s, &sps, &pps);
                 }
-                self.start_picture(&sps, &pps, &header)?;
             }
             Some(current) if !header.same_picture(&current.header) => {
                 self.current = None;
@@ -350,9 +441,19 @@ impl<T: H264Sample> Core<T> {
         Ok(true)
     }
 
+    /// Whether the picture `header` starts is left out: the caller does not
+    /// want it and nothing refers to it. A non-reference picture changes neither
+    /// the DPB nor a later order count (§8.2.1, §8.2.5). A field is decoded all
+    /// the same: the other one of its frame may come in a packet that is wanted.
+    fn skips(&self, header: &SliceHeader) -> bool {
+        !self.tag.wanted && !header.reference && header.structure == Structure::Frame
+    }
+
     /// Activate parameter sets and references for a new picture (§8.2.1,
-    /// §8.2.5.2) and allocate it, or take its first field's frame.
-    fn start_picture(&mut self, sps: &Arc<Sps>, pps: &Pps, header: &SliceHeader) -> Result<()> {
+    /// §8.2.5.2) and allocate it, or take its first field's frame. `false` for
+    /// a picture that is left out ([`Self::leave_out`]).
+    fn start_picture(&mut self, sps: &Arc<Sps>, pps: &Pps, header: &SliceHeader) -> Result<bool> {
+        let left_out = self.left_out.take().filter(|p| p.pairs_with(header));
         let first = match self.first_field.take() {
             // Parameter sets may be repeated before each field.
             Some(first) if first.pairs_with(header) && *first.sps == **sps => Some(first),
@@ -366,6 +467,15 @@ impl<T: H264Sample> Core<T> {
             self.dpb
                 .start_idr(sps.max_num_ref_frames, sps.max_frame_num());
             self.active_sps = Some(sps.clone());
+            self.began_at = None;
+        } else if self.active_sps.is_none() && self.begins_at(header) {
+            self.dpb.start_open(
+                (sps.max_num_ref_frames, sps.max_frame_num()),
+                header.frame_num,
+            );
+            self.poc.start_open(header);
+            self.active_sps = Some(sps.clone());
+            self.began_at = Some(self.poc.derive(sps, header).value());
         } else {
             // Before the first IDR picture: it was lost.
             let active = self.active_sps.as_ref().ok_or(DecodeError::MissingKey)?;
@@ -373,7 +483,7 @@ impl<T: H264Sample> Core<T> {
                 return Err(DecodeError::Malformed("SPS changed outside an IDR picture"));
             }
             // A second field repeats its first field's frame_num.
-            let missing = if first.is_some() {
+            let missing = if first.is_some() || left_out.is_some() {
                 Vec::new()
             } else {
                 self.dpb.gap(header.frame_num)
@@ -387,6 +497,14 @@ impl<T: H264Sample> Core<T> {
             }
         }
         let poc = self.poc.derive(sps, header);
+        // The second field of a frame goes with its first.
+        if left_out.is_some()
+            || first.is_none() && self.began_at.is_some_and(|began| poc.value() < began)
+        {
+            let id = left_out.map_or_else(|| self.new_id(), |first| first.id);
+            self.leave_out(sps, header, poc, id)?;
+            return Ok(false);
+        }
         let slice_groups = pps
             .slice_groups
             .as_ref()
@@ -402,9 +520,7 @@ impl<T: H264Sample> Core<T> {
             let picture = self.second_field_buffer(first.picture, first.parity)?;
             (first.id, picture, Some(first.output))
         } else {
-            let id = self.next_id;
-            self.next_id = (self.next_id % MAX_FRAME_ID) + 1;
-            (id, self.new_frame(sps)?, None)
+            (self.new_id(), self.new_frame(sps)?, None)
         };
         // A picture has at most one slice per macroblock: reset the states
         // (and the serials) only for a new size or before serials could
@@ -431,6 +547,7 @@ impl<T: H264Sample> Core<T> {
             header: header.clone(),
             poc,
             id,
+            tag: self.tag,
             picture,
             first_field,
             slice_groups,
@@ -439,16 +556,64 @@ impl<T: H264Sample> Core<T> {
             deblockers: Default::default(),
             decoded: [0; MAX_PLANES],
         });
+        Ok(true)
+    }
+
+    /// Whether a sequence may begin at the picture `header` starts, which is no
+    /// IDR picture: an I picture later ones may predict from, with an exact
+    /// recovery point (§D.2.8).
+    fn begins_at(&self, header: &SliceHeader) -> bool {
+        self.recovery_point && header.reference && header.slice_type.is_intra()
+    }
+
+    /// Identity for a new frame.
+    fn new_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = (self.next_id % MAX_FRAME_ID) + 1;
+        id
+    }
+
+    /// Leave out the picture `header` starts, shown before the I picture that
+    /// decoding began at: it may predict from what was never decoded. It
+    /// takes its place among the references without samples, as a
+    /// "non-existing" frame does (§8.2.5.2), so the lists of the pictures
+    /// after it stay in order.
+    fn leave_out(&mut self, sps: &Sps, header: &SliceHeader, poc: FramePoc, id: u32) -> Result<()> {
+        let reset = header.marking.resets();
+        let poc = if reset { poc.rebased() } else { poc };
+        if header.reference {
+            let reference = NewReference {
+                frame_id: id,
+                structure: header.structure,
+                picture: None,
+                poc: [poc.top, poc.bottom],
+                motion: Arc::new(Vec::new()),
+                mbaff: header.mbaff,
+            };
+            self.dpb
+                .mark(header.frame_num, reference, &header.marking)?;
+        }
+        self.poc.picture_done(sps, header, poc, reset);
+        self.left_out = Some(LeftOut {
+            header: header.clone(),
+            id,
+        });
         Ok(())
     }
 
     /// A frame buffer for a new frame or first field.
     fn new_frame(&mut self, sps: &Sps) -> Result<Picture<T>> {
-        let mut picture = self.pool.take_with_format(
-            (sps.width_mbs * 16, sps.height_mbs * 16),
-            sps.format,
-            REFERENCE_BORDER,
-        )?;
+        let size = (sps.width_mbs * 16, sps.height_mbs * 16);
+        self.allowance.admit(&FrameNeeds {
+            size,
+            default_samples: (MAX_FRAME_MBS * 256) as u64,
+            kept_frames: self.kept_frames(),
+            working_bytes: WORKING_BYTES,
+            frame_bytes: FRAME_BYTES,
+        })?;
+        let mut picture = self
+            .pool
+            .take_with_format(size, sps.format, REFERENCE_BORDER)?;
         if sps.monochrome {
             // 4:0:0 is output with mid-grey chroma (`1 << (BitDepthC − 1)`).
             let grey = T::from_i32(sps.depths.chroma.mid());
@@ -457,6 +622,17 @@ impl<T: H264Sample> Core<T> {
             }
         }
         Ok(picture)
+    }
+
+    /// Earlier frames held, for reference or waiting for output.
+    fn kept_frames(&self) -> usize {
+        let mut buffers: Vec<_> = (self.dpb.pictures())
+            .chain(self.queue.pictures())
+            .map(Arc::as_ptr)
+            .collect();
+        buffers.sort_unstable();
+        buffers.dedup();
+        buffers.len()
     }
 
     /// The frame buffer of a second field: its first field's, taken back,
@@ -663,6 +839,7 @@ impl<T: H264Sample> Core<T> {
             header,
             poc,
             id,
+            tag,
             mut picture,
             first_field,
             first_slice,
@@ -706,13 +883,17 @@ impl<T: H264Sample> Core<T> {
         // once the caller is done with it.
         let picture = self.pool.share(picture);
         let poc = if reset { poc.rebased() } else { poc };
+        if reset {
+            // Order counts start again: nothing after is shown before the start.
+            self.began_at = None;
+        }
         if header.reference {
             let motion = Arc::new(core::mem::take(&mut self.mbs));
             self.motion_pool.push(motion.clone());
             let reference = NewReference {
                 frame_id: id,
                 structure,
-                picture: picture.clone(),
+                picture: Some(picture.clone()),
                 poc: [poc.top, poc.bottom],
                 motion,
                 mbaff: header.mbaff,
@@ -721,10 +902,13 @@ impl<T: H264Sample> Core<T> {
                 .mark(header.frame_num, reference, &header.marking)?;
         }
         self.poc.picture_done(&sps, &header, poc, reset);
+        // The I picture decoding began at leads its sequence as an IDR one does.
+        let leads = header.idr || self.began_at == Some(poc.value());
         let output = FieldOutput {
             poc: poc.value(),
-            new_sequence: header.idr || reset,
-            idr: header.idr,
+            new_sequence: leads || reset,
+            leads,
+            tag,
         };
         match (structure, first_field) {
             (Structure::Frame, _) => self.finished.push(Finished::new(&sps, picture, output)),
@@ -732,7 +916,8 @@ impl<T: H264Sample> Core<T> {
                 let frame = FieldOutput {
                     poc: first.poc.min(output.poc),
                     new_sequence: first.new_sequence || output.new_sequence,
-                    idr: first.idr,
+                    leads: first.leads,
+                    tag: PacketTag::of_fields(first.tag, tag),
                 };
                 self.finished.push(Finished::new(&sps, picture, frame));
             }

@@ -291,8 +291,8 @@ pub struct RateConfig {
     /// replaces periodic keys. The configured interval, for a controller
     /// that spreads a key's cost over the period after it; a picture's own
     /// distance to the next key is [`FrameParams::frames_to_next_key`]. A
-    /// change (intra refresh turned on or off mid-stream) is configured at
-    /// once, between inputs.
+    /// change (a new interval, `Encoder::set_key_interval`, or intra refresh
+    /// turned on or off mid-stream) is configured at once, between inputs.
     pub key_period: Option<u32>,
     /// Whether the encoder holds every picture to the queue's room
     /// (`--strict-buffer`): it then tells each picture's
@@ -1306,8 +1306,8 @@ pub struct Measurements {
     pub coded_shares: bool,
 }
 
-/// A frame-level rate controller.
-pub trait RateControl {
+/// A frame-level rate controller. It moves with its encoder between threads.
+pub trait RateControl: Send {
     /// Take new stream settings (at start, and between inputs on any
     /// change; the queue and what was learned are kept where they apply).
     fn configure(&mut self, config: &RateConfig);

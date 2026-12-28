@@ -7,9 +7,9 @@ use super::references::{CachedMotion, PRIMARY_REF_IDX, sequence_tools};
 use super::sao_search::{SaoSearch, SaoSearchParams};
 use super::unit_coding::{IntraCoding, Rounding};
 use super::{
-    ALF_APS_ID, DEFAULT_PARAMS, ItemPricing, KEY_QP_OFFSET_AT_REFERENCE, LAMBDA_AT_QP12,
-    LEAF_SIZES, RATE_MODEL, VVC_LOOP_FILTER_REACH, VvcBackend, block_qp, check_config,
-    chroma_qp_table, cu_trial, final_cost, forward_mode, in_loop,
+    ALF_APS_ID, DEFAULT_PARAMS, ItemPricing, LAMBDA_AT_QP12, LEAF_SIZES, RATE_MODEL,
+    VVC_LOOP_FILTER_REACH, VvcBackend, block_qp, check_config, chroma_qp_table, cu_trial,
+    final_cost, forward_mode, in_loop,
 };
 use crate::cabac::CabacWriter;
 use crate::chroma_qp::ChromaQpTable;
@@ -230,6 +230,7 @@ impl CodecBackend for VvcBackend {
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         check_config(config)?;
         let params = VvcParams::from_overrides(&config.params);
+        let key_qp_offset_delta = params.key_qp_offset_delta.round() as i32;
         let ctu_log2 = params.ctu_log2()?;
         let partitioning = crate::coding_tree::Partitioning::of_modes(
             params.mtt.round() as u8,
@@ -270,9 +271,9 @@ impl CodecBackend for VvcBackend {
             timing: headers::Timing::from_signal(config.signal.timing, config.frame_rate),
             level_idc: headers::level_idc(&geometry, config.frame_rate, None),
             frame_rate: config.frame_rate,
+            key_qp_offset_delta,
             key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
-                nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)
-                    + params.key_qp_offset_delta.round() as i32
+                super::interval_key_qp_offset(config.intra_period, key_qp_offset_delta)
             }),
             rate_control: false,
             refresh: None,
@@ -831,6 +832,10 @@ impl CodecBackend for VvcBackend {
         self.refresh.clone_from(refresh);
         self.filter_usage = filter_effort.usage;
         self.chroma_error_ratio = *chroma_error_ratio;
+    }
+
+    fn set_key_interval(&mut self, frames: u32) {
+        self.key_qp_offset = super::interval_key_qp_offset(frames, self.key_qp_offset_delta);
     }
 
     /// A `user_data_unregistered` SEI (ITU-T H.274, payloadType 5) after

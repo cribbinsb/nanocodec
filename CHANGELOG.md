@@ -1,5 +1,78 @@
 # Changelog
 
+## 0.17.0 (2026-12-28)
+
+Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached
+to the GitHub release (x86_64 and aarch64) are PGO builds.
+
+**Check before upgrading:** the command line now refuses options it does not know; `Encoder` asks its `RateControl` to be `Send`;
+`RateControlConfig` has one more field; the AV1 decoder's `set_size_limit` is `set_limits`, and the AV2 decoder's `flush` returns
+a `Result`. Details below.
+
+- **Rare keys for recordings that are read at any moment** (`ltr.anchor_interval`, every codec, off by default): now and then a picture
+  refers to the last key alone, so a reader decodes the key, that anchor and what follows it, and nothing between. Anchors come that many
+  frames apart where they are cheap and up to `ltr.anchor_max_interval` where the picture moves, and a new scene brings a new key; each
+  picture is measured before this is decided. `FrameMetadata::anchor` and `--anchor-log` say which pictures they are. Guide: `docs/stored-video.md`.
+- **Clips from any picture of a stored stream, without coding again**: `mux::Clip::cut` takes the times, keys and anchors of the stored
+  packets and names those a clip needs; an MP4 written from them with `Movie::start` hides the ones that are only decoded.
+- **Fixed: H.264 with a frame of delay could show a repeated picture as the average of its neighbours.** Where nothing moved, the picture
+  between two anchors could be coded as their average if that was close enough for the quantiser, though the picture before was exact. Only
+  with `structure.delay_frames` 1; streams change there, and nowhere else.
+- **Fixed: the H.264 decoder refused some valid files**, among them CABAC files from YouTube ("data after the CABAC slice end", "CABAC stop
+  bit"), for what their encoder writes after the last macroblock of a slice. It is no longer looked at. A slice cut short is still an error.
+- **Encoders and decoders can move to another thread** (Rust: `Encoder<B>` and every `Decoder` are `Send`, for all codecs), so a few
+  threads can serve many streams. A stream comes out the same whichever threads its pictures are coded on. The trait `RateControl` now
+  asks for `Send`: a controller of your own that holds an `Rc` or `RefCell` in one needs `Arc` and `Mutex`.
+- **The H.264 decoder can begin at an open group of pictures**, as x264 makes with `--open-gop`: at an I picture that is no IDR picture,
+  when its packet says that everything shown from it on is exact (a recovery point with `recovery_frame_cnt` 0). The pictures shown before
+  that I picture need earlier ones and are left out without an error. It used to answer `MissingKey` until the next IDR picture. Decoding
+  from the start of a stream is unchanged. The HEVC decoder did this already.
+- **One decoder for every codec** (Rust: `nanocodec::Decoder`, crate `nanocodec-decoder`). Made from a codec and, for streams stored in MP4
+  or Matroska, their configuration record (`avcC`, `hvcC`, `vvcC`, `av1C`, `vpcC`; packets are then length-prefixed). Push a packet with its
+  time, take the pictures now due, in display order, each with the time of its own packet, its colour and its depth; `reset` jumps to
+  another key frame and keeps the parameter sets. The C API and `nanocodec decode` use it. Each codec's own decoder stays, with new
+  `restart`, `set_time` and (H.264, HEVC, VVC) `decode_access_unit`. The VP9 and AV2 decoders now report the colour a stream signals.
+- **Limits for streams from strangers, the same in every decoder**: `set_limits(DecodeLimits { picture_samples, memory, kept_frames })` on
+  `nanocodec::Decoder` and on each codec's decoder, `nc_decoder_set_limits` in C. A picture beyond one is an error
+  (`DecodeError::LimitExceeded`, `NC_FROZEN_LIMIT`) before anything is allocated for it. Memory is counted at its worst case. The defaults
+  are what they were. Replaces the AV1 decoder's `set_size_limit`; the AV2 decoder's `flush` now returns a `Result`.
+- **Facts about a packet without decoding it**, for streams of any encoder: `nanocodec::PacketParser` (`nc_packet_parser_*` in C) reads a
+  packet's headers and says whether decoding can begin there (at a key; at an open point such as an HEVC CRA picture or an H.264 I picture
+  with a recovery point; no), whether every later packet decodes the same without it, and the size in pixels. Where the headers do not say,
+  or name parameter sets not seen, the answer is "unknown".
+- **Decode a packet only for later ones**: `Decoder::push_unshown` (`nc_decoder_decode_unshown` in C), to fetch one picture of a stored
+  stream without paying for those before it. Such a packet's picture is not given out; it is skipped when nothing refers to it (in VP9,
+  where the next frame may use its motion vectors, its syntax alone is read), and AV1 and AV2 film grain is left out. The wanted picture is
+  the one a full decode gives. Each codec's own decoder has `set_wanted`, or in AV1 and VP9 `decode_unshown`.
+- **A region of a decoded picture at any size, as I420 or RGB, in your own memory**: `nanocodec::RegionScaler` (`nc_scaler_*` in C). The
+  region may lie anywhere, on odd positions too, and only its samples and the few around it that the filter reaches are read. Making
+  smaller filters (Lanczos-3), so nothing aliases; any chroma format and depth goes in, 8 bits come out. RGB (3 bytes, or 4 with alpha)
+  follows the matrix and range the stream signals (BT.601, BT.709, BT.2020; others are an error); a stream that signals none is taken as
+  limited range, BT.709 above 576 rows and BT.601 up to there. In C, `nc_decoder_picture_colour` tells what a stream signals.
+- **What a configuration record says, without decoding**: `nanocodec::stream_facts(codec, record)` takes an `avcC`, `hvcC`, `vvcC`, `av1C` or
+  `vpcC` and tells the size, the shape of a pixel, range, primaries, transfer and matrix of the colours, bits, and how colour is sampled. What
+  the record does not say is `None` (a `vpcC` has no size; an `av1C` no pixel shape).
+- **MP4, Matroska and WebM writing as a library**: the new crate `nanocodec-mux`, in the `nanocodec` crate as `nanocodec::mux` (feature
+  `mux`, on by default). It takes H.264, HEVC, VVC, AV1 or VP9 packets in decoding order with their times and writes whole files, or a start
+  segment and one fragment (MP4) or cluster (Matroska, WebM) for each group of pictures, which need no seekable output. It copies an AAC or Opus
+  track, writes rotation, marks droppable frames, and in MP4 can begin a clip between two keys. The configuration record (`avcC`, `hvcC`,
+  `vvcC`, `av1C`, `vpcC`) and the packet in container form are public too. Packets
+  copied from another file go in as they stand there, with that file's record (`VideoTrack::record`). The command line now writes its files with it; they are unchanged.
+- **Hold a quality, with a bitrate ceiling** (for recordings): `--quality Q --max-bitrate KBPS [--max-bitrate-seconds S]`,
+  `RateControlConfig::for_quality` in Rust, `nc_encoder_set_quality` in C. Every scene gets the quality of quantiser Q and takes the bits it
+  needs, but never more than the ceiling over any S seconds, unless it needs more even at `--max-qp`. Quality and ceiling can change while the
+  encoder runs. On 24 clips at 5 pictures a second it needs -3.4 to +0.7 % of the bits a fixed quantiser does at equal PSNR where the
+  ceiling is roomy. Not with spatial layers. The Rust struct `RateControlConfig` has one more field, `quality_quantizer`.
+- **The command line refuses options it does not know.** Every command of `nanocodec` now stops with an error on an unknown option, a
+  stray argument or an option without its value. Before, all but `decode` ignored them, so a mistyped option left its default in force.
+  Scripts that pass an option the command never read must drop it. Streams are unchanged.
+- **The key interval can change while encoding**: `Encoder::set_key_interval`, `nc_encoder_set_key_interval` in C, and
+  `--key-interval-change FRAME:N` (repeatable) on the command line. The new interval counts from the last key. The call codes no key by
+  itself, but if that much has already passed, the next input is due and is the key. Rate control repays the last key over the new
+  interval. Refused while intra refresh is on. Streams that do not use it are unchanged.
+- **With a frame of delay, a requested key is always the first input given after `request_keyframe`.** Called between `encode_delayed` and
+  `encode_waiting` while a scheduled key or a repeat was due, the request used to be met by that earlier input.
+
 ## 0.16.0 (2026-12-25)
 
 Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached

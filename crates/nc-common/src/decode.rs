@@ -23,6 +23,9 @@ pub enum DecodeError {
     /// the parameter sets it carries) was lost. Decoding starts at the next
     /// key frame.
     MissingKey,
+    /// The stream needs more than the caller allows ([`crate::DecodeLimits`]),
+    /// or than the decoder takes without limits; which of them is named.
+    LimitExceeded(&'static str),
 }
 
 impl fmt::Display for DecodeError {
@@ -36,6 +39,7 @@ impl fmt::Display for DecodeError {
                 f.write_str("reference picture missing (an earlier picture was lost)")
             }
             Self::MissingKey => f.write_str("no key frame yet (the first key frame was lost)"),
+            Self::LimitExceeded(limit) => write!(f, "decoder limit exceeded: {limit}"),
         }
     }
 }
@@ -44,7 +48,10 @@ impl std::error::Error for DecodeError {}
 
 impl From<crate::Error> for DecodeError {
     fn from(error: crate::Error) -> Self {
-        Self::InvalidData(error.to_string())
+        match error {
+            crate::Error::LimitExceeded(limit) => Self::LimitExceeded(limit),
+            other => Self::InvalidData(other.to_string()),
+        }
     }
 }
 

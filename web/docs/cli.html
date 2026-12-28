@@ -59,6 +59,19 @@
     layers (<code>--temporal-layers</code>, or a mode such as L2T3) make the encoder code every frame in order, without
     B-frames. H.264 with B-frames does not play in Chrome's WebRTC.</p>
 
+  <h2 id="stored">Recordings that are read at any moment</h2>
+  <p>For stored video that is looked into later, as stills or short clips. <code>--quality</code> holds a quality in place of
+    a bitrate, under the ceiling <code>--max-bitrate</code>. With <code>ltr.anchor_interval</code> some pictures, the anchors, read
+    only the last key frame, so key frames can be rare: a reader decodes the key, the last anchor before the wanted picture and
+    what follows it. Anchors are at least that many frames apart and at most <code>ltr.anchor_max_interval</code> (four times as
+    many unless given): close together where little changes, further apart where the picture moves. A new scene gets a new key.
+    The stream does not mark anchors, so keep the list <code>--anchor-log</code> writes:</p>
+<pre class="run"><code>nanocodec encode --codec av1 --input in.yuv --width 640 --height 360 --fps 30 --frames 150 \
+  --quality 120 --max-bitrate 2000 --intra-period 240 --param ltr.anchor_interval=15 \
+  --anchor-log marks.csv --output stored.ivf</code></pre>
+  <p>Use cases, taking stills and clips, players, measurements and limits:
+    <a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/stored-video.md">the guide</a>.</p>
+
   <h2 id="resilience">Resilience: temporal layers, long-term references, key frames</h2>
   <p>Three temporal layers (hierarchical P; the top layer can be dropped), a long-term reference every 30 frames
     for loss recovery, and a key frame on request at frame 90, as a receiver's request would cause.

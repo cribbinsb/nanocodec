@@ -168,7 +168,7 @@ impl GateOutcomes {
                 threshold: params.codec_subpel_seed_lambdas,
                 found: (new != search_mv).then_some(new),
             }),
-            probe: (params.codec_fullpel_probe >= 0.5).then(|| GateOutcome {
+            probe: (params.codec_fullpel_probe >= 0.5).then_some(GateOutcome {
                 value: start.0 / lambda_area,
                 threshold: params.codec_fullpel_probe_min_lambdas,
                 found: probed,

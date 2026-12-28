@@ -22,6 +22,8 @@ pub enum Error {
         /// Bytes that were available.
         got: usize,
     },
+    /// More than a decoder's caller allows ([`crate::DecodeLimits`]).
+    LimitExceeded(&'static str),
     /// The call does not fit the order the encoder takes its frames in.
     OutOfOrder(&'static str),
     /// An underlying I/O error.
@@ -42,6 +44,7 @@ impl fmt::Display for Error {
             Error::TruncatedFrame { expected, got } => {
                 write!(f, "truncated frame: expected {expected} bytes, got {got}")
             }
+            Error::LimitExceeded(limit) => write!(f, "limit exceeded: {limit}"),
             Error::OutOfOrder(reason) => write!(f, "call out of order: {reason}"),
             Error::Io(e) => write!(f, "I/O error: {e}"),
         }

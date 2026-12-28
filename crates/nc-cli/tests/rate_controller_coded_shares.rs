@@ -10,8 +10,7 @@ use nc_encoder::{
     Codec, CodecBackend, Decision, Encoder, EncoderConfig, Feedback, FrameParams, FrameRate,
     Measurements, ParamOverrides, RateConfig, RateControl, RateControlConfig, Retry, StreamSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const SIZE: (usize, usize) = (256, 192);
@@ -39,7 +38,7 @@ type Kept = (u64, Option<f32>, Option<f32>);
 /// Codes every picture at [`STEP`] and records what each kept one reports.
 struct Probe {
     asks: bool,
-    kept: Rc<RefCell<Vec<Kept>>>,
+    kept: Arc<Mutex<Vec<Kept>>>,
 }
 
 impl RateControl for Probe {
@@ -53,7 +52,7 @@ impl RateControl for Probe {
 
     fn feedback(&mut self, event: Feedback<'_>) -> Option<Retry> {
         if let Feedback::Kept(attempt, stats) = event {
-            self.kept.borrow_mut().push((
+            self.kept.lock().unwrap().push((
                 attempt.bits,
                 stats.coded.map(|c| c.skip_share),
                 stats.coded.map(|c| c.block_bits),
@@ -89,10 +88,10 @@ fn kept<B: CodecBackend>(codec: Codec, asks: bool, layers: u8) -> Vec<Kept> {
         params,
     };
     let mut encoder = Encoder::<B>::new(config).unwrap();
-    let kept = Rc::new(RefCell::new(Vec::new()));
+    let kept = Arc::new(Mutex::new(Vec::new()));
     let probe = Probe {
         asks,
-        kept: Rc::clone(&kept),
+        kept: Arc::clone(&kept),
     };
     encoder
         .set_rate_controller(Box::new(probe), RateControlConfig::new(500_000))
@@ -100,7 +99,7 @@ fn kept<B: CodecBackend>(codec: Codec, asks: bool, layers: u8) -> Vec<Kept> {
     for _ in 0..FRAMES {
         encoder.encode(&frame());
     }
-    kept.take()
+    std::mem::take(&mut *kept.lock().unwrap())
 }
 
 fn coded_shares_reach_a_controller<B: CodecBackend>(codec: Codec) {

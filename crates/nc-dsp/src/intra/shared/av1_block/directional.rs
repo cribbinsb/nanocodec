@@ -397,8 +397,8 @@ pub(crate) fn predict_with_run<T: Sample>(
         return;
     }
     if angle == HORIZONTAL {
-        for r in 0..h {
-            dst.row_mut(r)[..w].fill(edges.square.left[r]);
+        for (r, &left) in edges.square.left[..h].iter().enumerate() {
+            dst.row_mut(r)[..w].fill(left);
         }
         return;
     }

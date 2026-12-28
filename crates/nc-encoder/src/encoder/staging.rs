@@ -47,6 +47,9 @@ impl<B: CodecBackend> Encoder<B> {
         let held = turn.held.unwrap_or_else(|| self.hold_due(source));
         let omitted = held && !self.hold.as_ref().is_some_and(FrameHold::emits_repeats);
         if omitted && !self.periodic_key() {
+            if let Some(ltr) = self.ltr.as_mut() {
+                ltr.forget_anchor();
+            }
             return Err(Box::new(self.hold_frame(time)));
         }
         self.switched_recon = None;

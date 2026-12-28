@@ -69,7 +69,7 @@ use super::api::{
     ControllerStats, Decision, Feedback, FrameParams, HoldView, Measurements, RateConfig,
     RateControl, ReceiverReport, Retry, StructureChoice, StructureOptions,
 };
-use super::{LayerShare, RateControlConfig, RateControlError};
+use super::{LayerShare, LevelEngine, RateControlConfig, RateControlError};
 use crate::FrameRate;
 pub(crate) use layer::Layer;
 pub(crate) use propagation::DefaultPropagation;
@@ -224,6 +224,17 @@ fn rate_settings_changed(previous: &RateConfig, config: &RateConfig) -> bool {
     )
 }
 
+/// Tell `rc` that scheduled keys, `previous` of its pictures apart (`None`:
+/// none), are now `period` apart.
+pub(super) fn change_key_period(rc: &mut LevelEngine, previous: Option<u32>, period: Option<u32>) {
+    match (previous, period) {
+        (Some(_), Some(period)) => rc.change_key_interval(period),
+        // Intra refresh turned on or off. `u32::MAX`: the engine's value for
+        // no periodic key.
+        _ => rc.set_key_period(period.unwrap_or(u32::MAX)),
+    }
+}
+
 /// The encoder's nominal interval of untimed inputs at `rate`, rounded to
 /// microseconds as the encoder's timeline does.
 pub(super) fn nominal_interval(rate: FrameRate) -> Duration {
@@ -240,6 +251,7 @@ impl RateControl for DefaultController {
         // The caller's exchange rate, the first configuration's included.
         if let (Some(structure), Some(requested)) = (&mut self.structure, &config.requested) {
             structure.set_compute_weight(requested.compute_weight);
+            structure.set_quality_led(requested.quality_quantizer.is_some());
         }
         let Some(previous) = self.config.replace(config.clone()) else {
             return;
@@ -250,10 +262,7 @@ impl RateControl for DefaultController {
             let _refused = self.layer.rc.reconfigure(settings);
         }
         if previous.key_period != config.key_period {
-            // `u32::MAX`: the engine's value for no periodic key.
-            self.layer
-                .rc
-                .set_key_period(config.key_period.unwrap_or(u32::MAX));
+            change_key_period(&mut self.layer.rc, previous.key_period, config.key_period);
         }
         if previous.frame_rate != config.frame_rate {
             let rate = config.frame_rate;
@@ -361,11 +370,11 @@ mod tests {
     use crate::PictureIds;
     use crate::params::RateParams;
     use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
+    use crate::rate_control::RateModel;
     use crate::rate_control::api::{
         Attempt, CodeDecision, Complexity as Measured, ComplexityValues as MeasuredValues,
         ForcedStep, FrameKind, KeptStats, RealisedLeaf, RealisedOffsets,
     };
-    use crate::rate_control::{LevelEngine, RateModel};
     use nc_common::detmath::DetMath;
 
     const TARGET_BPS: u64 = 300_000;
@@ -613,6 +622,7 @@ mod tests {
             frame_drop,
             strict_buffer,
             compute_weight,
+            quality_quantizer,
         } = held;
         let changed = [
             RateControlConfig {
@@ -653,6 +663,10 @@ mod tests {
             },
             RateControlConfig {
                 strict_buffer: !strict_buffer,
+                ..held
+            },
+            RateControlConfig {
+                quality_quantizer: Some(quality_quantizer.unwrap_or(0) + 30),
                 ..held
             },
             RateControlConfig {

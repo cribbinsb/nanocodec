@@ -36,6 +36,7 @@
 
 #![forbid(unsafe_code)]
 
+mod anchor_schedule;
 mod aq;
 mod backend;
 mod between_picture;
@@ -220,8 +221,8 @@ pub use layer::LayerPosition;
 pub use level_shave::shave_isolated_ones;
 pub use loss_rate::MAX_PACKET_LOSS_RATE;
 pub use ltr::{
-    MAX_REFERENCE_AGE, configured_long_term_slot, long_term_requested, long_term_slot,
-    reference_reach,
+    MAX_REFERENCE_AGE, anchors_requested, configured_long_term_slot, long_term_feedback_requested,
+    long_term_requested, long_term_slot, reference_reach,
 };
 pub use luma_level::{LumaLevel, luma_level};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};

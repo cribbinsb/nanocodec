@@ -53,8 +53,8 @@ pub mod still;
 mod views;
 
 pub use analyzer::{
-    Analyzer, FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, NoTimer, ReferencePictures,
-    SceneBlocks, Stage, StageTimer, StartupProfile,
+    Analyzer, FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, NoTimer, ReferenceCosts,
+    ReferencePictures, SceneBlocks, Stage, StageTimer, StartupProfile,
 };
 pub use grid::Grid;
 pub use link::{FrameLink, ReferenceLink, SlotMask};

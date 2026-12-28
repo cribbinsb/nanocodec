@@ -46,6 +46,8 @@ pub(crate) struct StructureChooser {
     decision_picture: Option<u64>,
     /// What the last boundary's answer applied, for the trace.
     in_force: InForce,
+    /// [`Self::set_quality_led`].
+    quality_led: bool,
 }
 
 /// What a boundary's answer applied (the rate log's `sf_in_force`).
@@ -119,6 +121,7 @@ impl StructureChooser {
             features: Box::new(StructureFeatures::new(params)),
             decision_picture: None,
             in_force: InForce::Encoder,
+            quality_led: false,
         })
     }
 
@@ -128,6 +131,19 @@ impl StructureChooser {
         #[expect(clippy::cast_possible_truncation, reason = "a small rate")]
         let k = weight.map_or(self.preset_weight, |w| w as f32);
         self.model.set_compute_weight(k);
+    }
+
+    /// Whether the stream holds a quality (`RateControlConfig::quality_quantizer`)
+    /// rather than spending a budget. The trees were fitted at set bitrates, where a
+    /// deeper cycle on a still scene is paid for out of the same budget; at a
+    /// held quality it only adds bits (static clips at 5 pictures/s: base pictures
+    /// of 63 KB where a fixed quantizer spends 11 KB). The encoder's own
+    /// pattern and the configured allocation then hold, as at a fixed quantizer.
+    pub(crate) fn set_quality_led(&mut self, quality_led: bool) {
+        if self.quality_led != quality_led {
+            self.quality_led = quality_led;
+            self.resized();
+        }
     }
 
     /// Plan the picture about to be planned on `rc` at the allocation the last
@@ -169,7 +185,8 @@ impl StructureChooser {
         self.model.reset();
         self.features.resized();
         self.allocation = self.forced_allocation().unwrap_or(self.configured);
-        self.depth_chosen = self.forced_depth();
+        // The configured depth itself, not the engine's inherited still-scene one.
+        self.depth_chosen = self.forced_depth() || self.quality_led;
         self.leaf = self.forced_leaf().unwrap_or(self.configured_leaf);
     }
 
@@ -204,6 +221,9 @@ impl StructureChooser {
         rc: &LevelEngine,
         entering: &EnteringState,
     ) -> StructureChoice {
+        if self.quality_led && self.force.is_none() {
+            return StructureChoice::EncoderChoice;
+        }
         // Read only where a decision is taken (the encoder's own section
         // boundaries): a flat stream offers a choice at every picture.
         let x = self.features.decision_point(options).then(|| {

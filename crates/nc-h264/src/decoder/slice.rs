@@ -187,10 +187,16 @@ impl SliceHeader {
 /// Parse the first fields of a slice header: `first_mb_in_slice` and the
 /// `pic_parameter_set_id` that selects the parameter sets for the rest.
 pub(super) fn parse_pps_id(data: &[u8]) -> Result<u32> {
+    parse_head(data).map(|(_, pps_id)| pps_id)
+}
+
+/// [`parse_pps_id`] with whether it is an I slice.
+pub(super) fn parse_head(data: &[u8]) -> Result<(bool, u32)> {
     let mut r = Reader::new(data);
     r.ue()?;
-    r.ue_max(MAX_SLICE_TYPE, "slice_type")?;
-    r.ue_max(MAX_PPS_ID, "pic_parameter_set_id")
+    let slice_type = r.ue_max(MAX_SLICE_TYPE, "slice_type")? % SLICE_TYPES;
+    let pps_id = r.ue_max(MAX_PPS_ID, "pic_parameter_set_id")?;
+    Ok((slice_type == SLICE_TYPE_I, pps_id))
 }
 
 /// Parse a whole slice header; leaves `r` at the first bit of

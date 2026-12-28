@@ -13,7 +13,7 @@ use crate::restoration::FrameRestoration;
 use crate::superres::Superres;
 use nc_common::BitWriter;
 use nc_encoder::{MAX_REFERENCE_SLOTS, SlotMask};
-use std::rc::Rc;
+use std::sync::Arc;
 
 impl Av1Backend {
     /// What the picture refreshes where it is intra: every slot as a key, or an upper
@@ -154,10 +154,10 @@ impl Av1Backend {
         // callgrind 2026-11-25; streams identical).
         let refreshed = self.references.coded_refresh();
         if refresh_all || !refreshed.is_empty() {
-            let saved = Rc::new(self.cdfs.saved());
+            let saved = Arc::new(self.cdfs.saved());
             for (slot, cdfs) in self.slot_cdfs.iter_mut().enumerate() {
                 if refresh_all || refreshed.contains(slot) {
-                    *cdfs = Some(Rc::clone(&saved));
+                    *cdfs = Some(Arc::clone(&saved));
                 }
             }
         }

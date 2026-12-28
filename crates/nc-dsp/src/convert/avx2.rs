@@ -5,11 +5,16 @@
 //! `vpackuswb` narrows without saturating. 32 pairs per iteration, with the
 //! scalar row function for the tail.
 //!
+//! RGBA to RGB: a shuffle drops the alpha bytes of each 128-bit lane and a
+//! permute joins the two halves; 8 pixels per iteration, whose store of a whole
+//! register writes 8 bytes past them that the next one replaces.
+//!
 //! Kernel contract: see the `convert` module docs.
 
 use core::arch::x86_64::{
     __m256i, _mm256_and_si256, _mm256_loadu_si256, _mm256_packus_epi16, _mm256_permute4x64_epi64,
-    _mm256_set1_epi16, _mm256_srli_epi16, _mm256_storeu_si256,
+    _mm256_permutevar8x32_epi32, _mm256_set1_epi16, _mm256_setr_epi8, _mm256_setr_epi32,
+    _mm256_shuffle_epi8, _mm256_srli_epi16, _mm256_storeu_si256,
 };
 
 use super::{ConvertFns, scalar};
@@ -27,7 +32,38 @@ pub(crate) unsafe fn convert_fns() -> ConvertFns {
         deinterleave_uv,
         i420_to_rgba_rows: super::to_rgba_avx2::i420_to_rgba_rows,
         rgba_to_i420: super::rgba_avx2::rgba_to_i420,
+        rgba_to_rgb,
     }
+}
+
+/// Pixels converted per iteration of the RGBA to RGB loop.
+const RGB_STEP: usize = 8;
+
+/// # Safety
+///
+/// Kernel contract (`convert` module docs).
+#[target_feature(enable = "avx2")]
+unsafe fn rgba_to_rgb(rgba: &[u8], rgb: &mut [u8]) {
+    let without_alpha = _mm256_setr_epi8(
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1, //
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1,
+    );
+    let joined = _mm256_setr_epi32(0, 1, 2, 4, 5, 6, 3, 7);
+    let mut x = 0;
+    while 3 * x + size_of::<__m256i>() <= rgb.len() {
+        // SAFETY: the 32 output bytes at 3x fit (loop condition), so
+        // x + 10 < rgb.len() / 3 and the 32 input bytes at 4x fit too.
+        unsafe {
+            let pixels = _mm256_loadu_si256(rgba.as_ptr().add(4 * x).cast());
+            let packed = _mm256_shuffle_epi8(pixels, without_alpha);
+            _mm256_storeu_si256(
+                rgb.as_mut_ptr().add(3 * x).cast(),
+                _mm256_permutevar8x32_epi32(packed, joined),
+            );
+        }
+        x += RGB_STEP;
+    }
+    scalar::rgba_to_rgb(&rgba[4 * x..], &mut rgb[3 * x..]);
 }
 
 /// # Safety

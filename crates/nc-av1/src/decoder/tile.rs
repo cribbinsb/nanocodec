@@ -27,7 +27,7 @@ use crate::tables::{
 use nc_common::decode::DecodeError;
 use nc_common::{BitDepth, ChromaFormat, Picture};
 use nc_dsp::{DepthKernels, Pixel};
-use std::rc::Rc;
+use std::sync::Arc;
 
 // The analysis records (feature `analysis`); every hook below is compiled
 // out without it.
@@ -198,7 +198,7 @@ pub(super) struct FrameDecoder<'a, T: Pixel> {
     pub(super) restoration: Option<LrUnitReader>,
     /// The primary reference's segment map, when it covers this frame
     /// (`load_previous_segment_ids`, §7.20).
-    pub(super) previous_segments: Option<Rc<SegmentMap>>,
+    pub(super) previous_segments: Option<Arc<SegmentMap>>,
 }
 
 /// The sequence-header tools the block layer follows.

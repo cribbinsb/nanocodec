@@ -55,7 +55,7 @@ def test_embedded_presets_select_the_crates_that_include_them(graph):
 def test_a_codec_change_reaches_its_front_ends_only(graph):
     _, dependents, _ = graph
     assert land_scope.closure({"nanocodec-vvc"}, dependents) == {
-        "nanocodec-vvc", "nanocodec-cli", "nanocodec-web", "nanocodec"}
+        "nanocodec-vvc", "nanocodec-cli", "nanocodec-web", "nanocodec", "nanocodec-decoder", "nanocodec-capi"}
 
 
 @pytest.mark.parametrize("crate", ["nanocodec-dsp", "nanocodec-encoder", "nanocodec-hevc", "nanocodec-cli"])
@@ -148,8 +148,9 @@ def test_the_plan_names_the_directly_touched_crates_for_their_unit_tests():
 
 def test_a_kernel_change_reaches_every_crate_above_the_kernels(graph):
     dirs, dependents, _ = graph
-    # nc-rtp (RTP payload formats) depends on nc-common alone, below the kernels
-    below_dsp = {"nanocodec-common", "nanocodec-rtp"}
+    # nc-rtp (RTP payload formats) and nc-mux (container files) depend on nc-common
+    # alone, below the kernels
+    below_dsp = {"nanocodec-common", "nanocodec-rtp", "nanocodec-mux"}
     assert land_scope.closure({"nanocodec-dsp"}, dependents) == set(dirs) - below_dsp
 
 

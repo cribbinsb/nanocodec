@@ -99,6 +99,18 @@ pub(super) struct DelayQueue {
     oracles: InputOracles,
     /// The buffer of a new stream size, which inputs have from the next one on.
     resized: Option<Picture>,
+    /// What was asked for while an input's coding was due: it is for the inputs
+    /// after that one, and is applied once it is coded.
+    after_due: AfterDue,
+}
+
+/// Calls kept until the due input is coded, whose turn was decided before them.
+#[derive(Debug, Default)]
+struct AfterDue {
+    /// [`Encoder::set_key_interval`].
+    key_interval: Option<u32>,
+    /// [`Encoder::request_keyframe`].
+    keyframe: bool,
 }
 
 /// What a caller sets for the next input, which may be coded after the one that
@@ -130,6 +142,28 @@ impl DelayQueue {
     /// Whether an input waits, for the next one or for its coding.
     pub(super) fn holds_input(&self) -> bool {
         self.waiting.is_some()
+    }
+
+    /// Keep a new key interval for the inputs after one whose coding is due;
+    /// `false` where none is, and it can change now.
+    pub(super) fn keep_key_interval(&mut self, frames: u32) -> bool {
+        let due = matches!(self.waiting, Some(Waiting::Due(..)));
+        if due {
+            self.after_due.key_interval = Some(frames);
+        }
+        due
+    }
+
+    /// Keep a requested key for the input after one due to be coded in order (a
+    /// key, or a repeat), which would take it; `false` where none is. The picture
+    /// between two anchors never takes one (`Encoder::frame_type`).
+    pub(super) fn keep_keyframe(&mut self) -> bool {
+        let due = matches!(
+            self.waiting,
+            Some(Waiting::Due(_, turn)) if turn.place == CodingPlace::InOrder
+        );
+        self.after_due.keyframe |= due;
+        due
     }
 
     /// The inputs after the waiting one are `width` x `height`.
@@ -173,9 +207,16 @@ impl<B: CodecBackend> Encoder<B> {
     /// returns every input at once, as [`Encoder::encode_raw`] does,
     /// which a stream with one refuses.
     ///
-    /// A key asked for ([`Encoder::request_keyframe`], [`Encoder::report_loss`])
-    /// codes the next picture that can be one: never the picture between two
-    /// anchors, nor an input still waiting for the next.
+    /// **Keys.** A key asked for ([`Encoder::request_keyframe`]) is the first
+    /// input given after the call, whether another waits or is due then, and it
+    /// is returned by the [`Encoder::encode_waiting`] after its own call (by
+    /// this one if none waited): it is never held back for a next input. A
+    /// scheduled key likewise is the input at its deadline. The input that
+    /// waited is coded before it, in order. So a key is always a place to begin:
+    /// every picture returned before it is shown before it, and none returned
+    /// after it refers to one before it. ([`Encoder::report_loss`] asks for a
+    /// repair instead, by the next picture that can be one: `crate::delay`,
+    /// "Losses".)
     ///
     /// # Errors
     ///
@@ -212,13 +253,41 @@ impl<B: CodecBackend> Encoder<B> {
         let resized = self.delay.resized.is_some();
         let key =
             resized || self.force_keyframe || !self.backend.supports_inter() || self.periodic_key();
+        if !key {
+            self.consider_arrivals(frame, before.is_some());
+        }
         Ok(match before {
-            None if key || self.repairs_loss() => {
+            None if key || self.repairs_loss() || self.cuts_at(self.next_index) => {
                 Some(self.encode_timed(*frame, time, Turn::IN_ORDER))
             }
             None => self.encode_repeat_or_wait(frame, time),
             Some(before) => Some(self.encode_beside_waiting(frame, (before, time), key)),
         })
+    }
+
+    /// Decide whether the input that waits, if one does, or else `frame` after it is an
+    /// anchor (`anchor_choice.rs`), before a pattern is chosen for the two.
+    fn consider_arrivals(&mut self, frame: &RawFrame<'_>, waits: bool) {
+        let mut index = self.next_index;
+        if waits && let Some(waiting) = self.delay.buffer.take() {
+            self.consider_arrival(RawFrame::from_picture(&waiting), index);
+            self.delay.buffer = Some(waiting);
+            index += 1;
+        }
+        self.consider_arrival(*frame, index);
+    }
+
+    /// [`Self::consider_anchor`] at the size the stream is coded at.
+    fn consider_arrival(&mut self, given: RawFrame<'_>, index: u64) {
+        if self.scaler.is_none() {
+            self.consider_anchor(given, index);
+            return;
+        }
+        self.scale_source(given);
+        if let Some(scaled) = self.layer.input.take() {
+            self.consider_anchor(RawFrame::from_picture(&scaled), index);
+            self.layer.input = Some(scaled);
+        }
     }
 
     /// The size the next input has: the stream's, or the one it is about to
@@ -273,9 +342,10 @@ impl<B: CodecBackend> Encoder<B> {
         let pairs = |spatial: &SpatialSession| spatial.structure.pairs_next();
         let pairs = self.spatial.as_deref().is_none_or(pairs);
         let recovers = |sweep: &RefreshSweep| sweep.recovers_at(self.next_index);
-        if !pairs || self.repairs_loss() || self.refresh.as_ref().is_some_and(recovers) {
-            // The waiting input is the repair (`crate::delay`, "Losses"), or a
-            // sweep's recovery point (`refresh.rs`), or its layers and the next's
+        let cuts = self.cuts_at(self.next_index) || self.cuts_at(self.next_index + 1);
+        if !pairs || cuts || self.repairs_loss() || self.refresh.as_ref().is_some_and(recovers) {
+            // The waiting input is the repair (`crate::delay`, "Losses"), or it or
+            // the next one is an anchor (`ltr.rs`), or a sweep's recovery point (`refresh.rs`), or its layers and the next's
             // make no pair.
             let coded = self.encode_buffer(before, Turn::waited(false));
             self.wait(frame, Waiting::Next(time));
@@ -308,6 +378,11 @@ impl<B: CodecBackend> Encoder<B> {
                 .ltr
                 .as_ref()
                 .is_some_and(LongTermReference::recovery_pending)
+    }
+
+    /// Whether anchors (`ltr.rs`) have picture `index` coded in order.
+    fn cuts_at(&self, index: u64) -> bool {
+        self.ltr.as_ref().is_some_and(|ltr| ltr.cuts_at(index))
     }
 
     /// Where the waiting input, captured at `time`, starts a mini-GOP: choose
@@ -383,6 +458,14 @@ impl<B: CodecBackend> Encoder<B> {
         passed
     }
 
+    /// Count the QP cadence from frame `index` on; the places its count moved back,
+    /// as [`Encoder::align_cadence`] returns them.
+    pub(super) fn restart_cadence(&mut self, index: u64) -> u64 {
+        let passed = index.saturating_sub(self.layer.cadence_origin);
+        self.layer.cadence_origin = index;
+        passed
+    }
+
     /// Code the waiting input whose turn has come, if one's has
     /// ([`Encoder::encode_delayed`]).
     pub fn encode_waiting(&mut self) -> Option<EncodedFrame> {
@@ -391,7 +474,13 @@ impl<B: CodecBackend> Encoder<B> {
         };
         self.delay.waiting = None;
         self.adopt_waiting_size();
-        Some(self.encode_buffer(time, turn))
+        let coded = self.encode_buffer(time, turn);
+        let asked = std::mem::take(&mut self.delay.after_due);
+        self.force_keyframe |= asked.keyframe;
+        if let Some(frames) = asked.key_interval {
+            self.change_key_interval(frames);
+        }
+        Some(coded)
     }
 
     /// Switch the stream to the size of the input whose turn has come, where that

@@ -13,10 +13,9 @@
 )]
 
 use nc_common::decode::DecodeError;
-use std::rc::Rc;
 use std::sync::Arc;
 
-use nc_common::{BitDepths, ChromaFormat, Picture, PictureRecycler, PlaneIndex};
+use nc_common::{BitDepths, ChromaFormat, MemoryAccount, Picture, PictureRecycler, PlaneIndex};
 use nc_dsp::Pixel;
 use nc_encoder::Mv;
 
@@ -288,7 +287,7 @@ pub(super) struct PictureState<T: Pixel> {
     pub width: usize,
     pub height: usize,
     /// Shared by the pictures of one SPS/PPS pair.
-    pub layout: Rc<Layout>,
+    pub layout: Arc<Layout>,
     /// Width of the 4x4 grid.
     pub stride: usize,
     pub info: Vec<BlockInfo>,
@@ -332,6 +331,25 @@ pub(super) struct Pool<T: Pixel> {
     edges: Option<EdgePieces>,
 }
 
+/// 4x4 blocks and deblocking-grid cells of a 16x16 luma block.
+const BLOCKS_16: usize = 16;
+const EDGE_CELLS_16: usize = 4;
+/// Smallest prediction blocks of a 16x16 luma block (8x4 and 4x8, §7.4.9.5).
+const SMALLEST_PUS_16: usize = 8;
+/// Most bytes of state per 16x16 luma block of the picture being decoded: the
+/// block map with the last picture's, the motion index and table, the edge
+/// pieces (one for each side of a grid cell), and what a CTB, at the least such
+/// a block, has of SAO parameters and addresses. Vectors that grow may take
+/// twice their need.
+pub(super) const WORKING_BYTES: usize = BLOCKS_16
+    * (2 * size_of::<BlockInfo>() + size_of::<PuIndex>())
+    + 2 * SMALLEST_PUS_16 * size_of::<PuMotion>()
+    + 2 * 2 * EDGE_CELLS_16 * size_of::<u32>()
+    + 2 * size_of::<CtbSao>()
+    + 4 * size_of::<usize>();
+/// The same of each frame: its TMVP motion, one entry per 16x16 block.
+pub(super) const FRAME_BYTES: usize = size_of::<PuMotion>() + size_of::<u16>();
+
 /// Spare motion fields kept at most (one per picture in flight).
 const SPARE_FIELDS: usize = 4;
 
@@ -354,8 +372,15 @@ fn reuse<T: Clone>(spare: Option<Vec<T>>, len: usize, value: T) -> Vec<T> {
 
 impl<T: Pixel> Default for Pool<T> {
     fn default() -> Self {
+        Self::charging(&MemoryAccount::default())
+    }
+}
+
+impl<T: Pixel> Pool<T> {
+    /// An empty pool whose pictures are charged to `account`.
+    pub fn charging(account: &MemoryAccount) -> Self {
         Self {
-            pictures: PictureRecycler::default(),
+            pictures: PictureRecycler::charging(account),
             shared: Vec::new(),
             fields: Vec::new(),
             motion: None,
@@ -366,9 +391,7 @@ impl<T: Pixel> Default for Pool<T> {
             edges: None,
         }
     }
-}
 
-impl<T: Pixel> Pool<T> {
     /// A `width` x `height` picture of chroma `format` with the decoder's
     /// border, contents unspecified.
     pub fn picture(
@@ -409,7 +432,7 @@ impl<T: Pixel> Pool<T> {
 }
 
 impl<T: Pixel> PictureState<T> {
-    pub fn new(sps: &Sps, layout: Rc<Layout>, pool: &mut Pool<T>) -> Result<Self, DecodeError> {
+    pub fn new(sps: &Sps, layout: Arc<Layout>, pool: &mut Pool<T>) -> Result<Self, DecodeError> {
         let mut samples = pool.picture(
             sps.width,
             sps.height,

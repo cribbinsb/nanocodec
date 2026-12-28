@@ -29,6 +29,8 @@ grace_hours = 24
 #   forced-skip-h264-2026-12-03 (81 MB): the forced-skip experiment (H.264 veryfast);
 #     read by tools/dev/forced_skip_fit.py and nceval.refit_forced_skip; regen ~1 h build box
 #     plus ~40 min GPU scoring.
+#   old-chart-results-20261226: work/realuse, work/cloud-measure and work/heldout-chart as
+#     archives, without a reader since 2026-12-09; its README says how to restore one.
 
 # --- offline re-fit ---------------------------------------------------------------------
 
@@ -41,62 +43,11 @@ regen = "tools/dev/refit.py fit --all: minutes on this PC from the datasets unde
 # --- published charts' point stores and streams -----------------------------------------
 
 [[keep]]
-path = "work/realuse/f150-ip300"
-class = "durable"
-reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: the shared 150-frame point cache (nceval.realuse.Runner.bench -> cbr.Bench.result_path): the main chart (nceval.chart; chart_refresh.py; release.py chain 'main', 11 VAL clips), the history page (tools/dev/history_chart.py runner() -> Runner.points), held-out points merged from cloud-results (aws_heldout_chart.merge_results), screens at 150 f)"
-regen = "main chart: 1,554 points at 2a5aa4a8 (35 families + both x264 zero lines), ~15 CPU-s each (nceval.realuse REAL_COST_FACTOR), ~6.5 CPU-h; history page: every day's locally measured points (re-measure each day's build); held-out points: re-merge from work/heldout-chart/cloud-results. Lost 2026-11-21 15:17Z to a clean-up"
-release = true
-require_globs = ["*/x264-medium/*.json", "*/x264-medium~psnr/*.json", "*/nanocodec-av1/*.json"]
-
-[[keep]]
-path = "work/heldout-chart/cloud-results"
-class = "durable"
-reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: held-out charts' scored points: aws_heldout_chart.py CLOUD_RESULTS (seeded into the next cloud run), chart_refresh --clipset render)"
-regen = "cloud scoring of every family of the held-out and VC-1K charts: ~1.7-5.1 c7a.metal-min a family (release.py CHART_CHAIN_MINUTES)"
-release = true
-
-[[keep]]
-path = "work/heldout-chart/streams-independent_2026-11-13"
-class = "durable"
-reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: held-out chart streams (chart_refresh CLIPSET_STREAMS, release.py HELDOUT_STREAMS))"
-regen = "re-encode every family on rented boxes (~8 min coding + scoring, release.py CHART_CHAIN_MINUTES heldout-independent 62 min)"
-release = true
-marker = false  # aws_heldout_chart.py links every file of a streams dir into the upload
-
-[[keep]]
-path = "work/heldout-chart/streams-independent_fresh_2026-11-13"
-class = "durable"
-reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: fresh held-out chart streams (chart_refresh CLIPSET_STREAMS))"
-regen = "re-encode every family on rented boxes (~9 min + scoring)"
-marker = false  # aws_heldout_chart.py links every file of a streams dir into the upload
-
-[[keep]]
-path = "work/heldout-chart/streams-vc1k_2026-11-18"
-class = "durable"
-reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: VC-1K chart streams (chart_refresh CLIPSET_STREAMS, release.py HELDOUT_STREAMS))"
-regen = "re-encode every family on rented boxes (~13 min coding + 5.1 metal-min a family scoring)"
-release = true
-marker = false  # aws_heldout_chart.py links every file of a streams dir into the upload
-
-[[keep]]
-path = "work/heldout-chart/streams-*"
-class = "cache"
-reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: a new clip-set chart's streams (chart_refresh --clipset; e.g. streams-mainval3_2026-11-21))"
-regen = "re-encode on rented boxes"
-
-[[keep]]
 path = "work/svc-chart"
 class = "durable"
 reader = "SVC chart points (nceval.svc_chart; docs/results/svc-chart-plan.json)"
 regen = "the SVC chart's points (hours of CPU)"
 evicted_by = ["nceval.svc_chart"]
-
-[[keep]]
-path = "work/cloud-measure"
-class = "cache"
-reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: aws_measure.py CLOUD_WORK: cloud-scored points uploaded to seed the next cloud run (capped, pruned by its tool: aws_measure.prune_cloud_points, least recently written clips first))"
-regen = "re-scored on the next cloud run (cents to a few dollars)"
-cap_gb = 12
 
 # --- the engine's own state and records -------------------------------------------------
 

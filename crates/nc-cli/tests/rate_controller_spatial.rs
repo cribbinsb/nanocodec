@@ -18,8 +18,7 @@ use nc_encoder::{
     ReceiverReport, Retry, StreamSignal, StructureChoice, StructureOptions, TemporalPattern,
     TimingSignal, kept_prefix,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const WIDTH: usize = 256;
@@ -75,8 +74,8 @@ enum Call {
 /// Codes every picture at [`STEP`]; leaves the top layer out of every
 /// other coded input it may; asks one retry of the first trial.
 struct TopDrop {
-    calls: Rc<RefCell<Vec<Call>>>,
-    rows: Rc<RefCell<Vec<(u8, u8)>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
+    rows: Arc<Mutex<Vec<(u8, u8)>>>,
     plans: u32,
     spatial: u8,
     retried: bool,
@@ -86,7 +85,7 @@ struct TopDrop {
 
 impl RateControl for TopDrop {
     fn configure(&mut self, config: &RateConfig) {
-        *self.rows.borrow_mut() = config
+        *self.rows.lock().unwrap() = config
             .layers
             .iter()
             .map(|l| (l.spatial, l.temporal))
@@ -94,7 +93,7 @@ impl RateControl for TopDrop {
     }
 
     fn advance(&mut self, _elapsed: Duration) {
-        self.calls.borrow_mut().push(Call::Advance);
+        self.calls.lock().unwrap().push(Call::Advance);
     }
 
     fn plan_unit(&mut self, due: &[LayerDue]) -> u8 {
@@ -105,7 +104,7 @@ impl RateControl for TopDrop {
             u8::try_from(due.len()).unwrap()
         };
         let kept = kept_prefix(due, answer);
-        self.calls.borrow_mut().push(Call::Plan {
+        self.calls.lock().unwrap().push(Call::Plan {
             due: due.len(),
             kept,
         });
@@ -114,7 +113,7 @@ impl RateControl for TopDrop {
 
     fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
         self.spatial = frame.spatial;
-        self.calls.borrow_mut().push(Call::Compute {
+        self.calls.lock().unwrap().push(Call::Compute {
             spatial: frame.spatial,
             kind: frame.kind,
             droppable: frame.droppable,
@@ -129,7 +128,7 @@ impl RateControl for TopDrop {
     }
 
     fn feedback(&mut self, event: Feedback<'_>) -> Option<Retry> {
-        let mut calls = self.calls.borrow_mut();
+        let mut calls = self.calls.lock().unwrap();
         match event {
             Feedback::Trial(attempt) => {
                 calls.push(Call::Trial {
@@ -182,11 +181,11 @@ fn code<B: CodecBackend>(
         params,
     })
     .unwrap();
-    let calls = Rc::new(RefCell::new(Vec::new()));
-    let rows = Rc::new(RefCell::new(Vec::new()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let rows = Arc::new(Mutex::new(Vec::new()));
     let control = TopDrop {
-        calls: Rc::clone(&calls),
-        rows: Rc::clone(&rows),
+        calls: Arc::clone(&calls),
+        rows: Arc::clone(&rows),
         plans: 0,
         spatial: 0,
         retried: false,
@@ -202,8 +201,8 @@ fn code<B: CodecBackend>(
         .enumerate()
         .map(|(input, &source)| encoder.encode_at(&frame(source), input as i64 * FRAME_US))
         .collect();
-    let calls = std::mem::take(&mut *calls.borrow_mut());
-    let rows = std::mem::take(&mut *rows.borrow_mut());
+    let calls = std::mem::take(&mut *calls.lock().unwrap());
+    let rows = std::mem::take(&mut *rows.lock().unwrap());
     (calls, units, rows)
 }
 
@@ -400,8 +399,8 @@ struct Scripted {
     step: f64,
     answers: Vec<u8>,
     plans: usize,
-    seen: Rc<RefCell<Vec<Seen>>>,
-    reports: Rc<RefCell<Vec<ReceiverReport>>>,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    reports: Arc<Mutex<Vec<ReceiverReport>>>,
 }
 
 impl RateControl for Scripted {
@@ -417,7 +416,7 @@ impl RateControl for Scripted {
     }
 
     fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
-        self.seen.borrow_mut().push(Seen {
+        self.seen.lock().unwrap().push(Seen {
             spatial: frame.spatial,
             picture: frame.ids.picture,
             kind: frame.kind,
@@ -434,7 +433,7 @@ impl RateControl for Scripted {
     }
 
     fn receiver_report(&mut self, report: ReceiverReport) {
-        self.reports.borrow_mut().push(report);
+        self.reports.lock().unwrap().push(report);
     }
 }
 
@@ -527,13 +526,13 @@ fn a_strict_spatial_stream_holds_its_buffer_across_a_rate_cut() {
         rate.buffer_initial_ms = Some(BUFFER_MS);
         rate
     };
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let control = Scripted {
         step: 2.,
         answers: Vec::new(),
         plans: 0,
-        seen: Rc::clone(&seen),
-        reports: Rc::default(),
+        seen: Arc::clone(&seen),
+        reports: Arc::default(),
     };
     let mut encoder = scripted(2, 1000, control, config(rate_at(0)));
     let mut queued = 0.;
@@ -575,13 +574,13 @@ fn a_strict_spatial_stream_holds_its_buffer_across_a_rate_cut() {
 /// each unit decodes to the encoder's reconstruction of its top layer.
 #[test]
 fn l3_units_dropping_enhancements_keep_references_and_decode() {
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let control = Scripted {
         step: STEP,
         answers: vec![3, 3, 3, 2, 1, 3, 3],
         plans: 0,
-        seen: Rc::clone(&seen),
-        reports: Rc::default(),
+        seen: Arc::clone(&seen),
+        reports: Arc::default(),
     };
     let mut rate = RateControlConfig::new(TARGET_BPS);
     rate.frame_drop = true;
@@ -618,13 +617,13 @@ fn l3_units_dropping_enhancements_keep_references_and_decode() {
 #[test]
 fn an_enhancement_repair_leaves_the_base_layers_key_clock() {
     const PERIOD: u32 = 60;
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let control = Scripted {
         step: STEP,
         answers: Vec::new(),
         plans: 0,
-        seen: Rc::clone(&seen),
-        reports: Rc::default(),
+        seen: Arc::clone(&seen),
+        reports: Arc::default(),
     };
     let mut encoder = scripted(2, PERIOD, control, RateControlConfig::new(TARGET_BPS));
     for input in 0..6 {
@@ -633,7 +632,7 @@ fn an_enhancement_repair_leaves_the_base_layers_key_clock() {
             encoder.report_layer_loss(3, 1);
         }
     }
-    let seen = seen.borrow();
+    let seen = seen.lock().unwrap();
     // Two pictures an input; input 4 is the repair unit.
     let (base, upper) = (seen[8], seen[9]);
     assert_eq!(
@@ -659,14 +658,14 @@ fn an_enhancement_repair_leaves_the_base_layers_key_clock() {
 /// acknowledged (each of its pictures); a unit never coded names none.
 #[test]
 fn spatial_receiver_reports_name_each_picture_by_its_own_id() {
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let reports = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let reports = Arc::new(Mutex::new(Vec::new()));
     let control = Scripted {
         step: STEP,
         answers: Vec::new(),
         plans: 0,
-        seen: Rc::clone(&seen),
-        reports: Rc::clone(&reports),
+        seen: Arc::clone(&seen),
+        reports: Arc::clone(&reports),
     };
     let mut encoder = scripted(2, 1000, control, RateControlConfig::new(TARGET_BPS));
     for input in 0..5 {
@@ -677,9 +676,9 @@ fn spatial_receiver_reports_name_each_picture_by_its_own_id() {
     encoder.acknowledge(4);
     encoder.acknowledge_layer(40, 1);
     // Two pictures an input, in coding order.
-    let id = |input: usize, spatial: usize| seen.borrow()[2 * input + spatial].picture;
+    let id = |input: usize, spatial: usize| seen.lock().unwrap()[2 * input + spatial].picture;
     assert_eq!(
-        *reports.borrow(),
+        *reports.lock().unwrap(),
         [
             ReceiverReport::Acknowledged { picture: id(2, 0) },
             ReceiverReport::Lost { picture: id(3, 1) },
@@ -695,19 +694,19 @@ fn spatial_receiver_reports_name_each_picture_by_its_own_id() {
 /// controller hears nothing more, and no rate statistics remain.
 #[test]
 fn disabling_rate_control_returns_a_spatial_stream_to_fixed_qp() {
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let control = Scripted {
         step: STEP,
         answers: Vec::new(),
         plans: 0,
-        seen: Rc::clone(&seen),
-        reports: Rc::default(),
+        seen: Arc::clone(&seen),
+        reports: Arc::default(),
     };
     let mut encoder = scripted(2, 1000, control, RateControlConfig::new(TARGET_BPS));
     for input in 0..3 {
         encoder.encode_at(&frame(input), input as i64 * FRAME_US);
     }
-    let decided = seen.borrow().len();
+    let decided = seen.lock().unwrap().len();
     assert!(encoder.rate_control_stats().is_some());
     encoder.disable_rate_control();
     assert!(encoder.rate_control_stats().is_none());
@@ -716,7 +715,7 @@ fn disabling_rate_control_returns_a_spatial_stream_to_fixed_qp() {
         assert_eq!(unit.layers.len(), 2, "both layers coded at fixed QP");
     }
     assert_eq!(
-        seen.borrow().len(),
+        seen.lock().unwrap().len(),
         decided,
         "the controller heard nothing more"
     );
@@ -730,8 +729,8 @@ fn the_rate_log_counts_a_vp9_units_superframe_index() {
         step: STEP,
         answers: Vec::new(),
         plans: 0,
-        seen: Rc::default(),
-        reports: Rc::default(),
+        seen: Arc::default(),
+        reports: Arc::default(),
     };
     let mut encoder = scripted_on::<nc_vp9::Vp9Backend>(
         Codec::Vp9,
@@ -762,13 +761,13 @@ fn the_rate_log_counts_a_vp9_units_superframe_index() {
 fn a_late_periodic_key_counts_to_the_next_unserved_deadline() {
     const PERIOD: u32 = 60;
     const LATE: i64 = 63;
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let control = Scripted {
         step: STEP,
         answers: Vec::new(),
         plans: 0,
-        seen: Rc::clone(&seen),
-        reports: Rc::default(),
+        seen: Arc::clone(&seen),
+        reports: Arc::default(),
     };
     let mut encoder = scripted(2, PERIOD, control, RateControlConfig::new(TARGET_BPS));
     // Inputs at positions 0..59, then one at 63.
@@ -776,7 +775,10 @@ fn a_late_periodic_key_counts_to_the_next_unserved_deadline() {
     for (input, &position) in positions.iter().enumerate() {
         encoder.encode_at(&frame(input), position * FRAME_US);
     }
-    let late: Vec<Seen> = seen.borrow()[seen.borrow().len() - 2..].to_vec();
+    let late: Vec<Seen> = {
+        let seen = seen.lock().unwrap();
+        seen[seen.len() - 2..].to_vec()
+    };
     for picture in &late {
         assert_eq!(picture.kind, FrameKind::Key, "{late:?}");
         assert_eq!(picture.key_cause, Some(KeyCause::Periodic), "{late:?}");
@@ -789,7 +791,10 @@ fn a_late_periodic_key_counts_to_the_next_unserved_deadline() {
     }
     encoder.request_keyframe();
     encoder.encode_at(&frame(99), (LATE + 1) * FRAME_US);
-    let requested = seen.borrow()[seen.borrow().len() - 2];
+    let requested = {
+        let seen = seen.lock().unwrap();
+        seen[seen.len() - 2]
+    };
     assert_eq!(requested.key_cause, Some(KeyCause::Requested));
     assert_eq!(requested.frames_to_next_key, Some(PERIOD));
 }
@@ -800,20 +805,20 @@ fn a_late_periodic_key_counts_to_the_next_unserved_deadline() {
 /// picture; a key has none.
 #[test]
 fn an_l2t3_spatial_picture_carries_its_temporal_position() {
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let control = Scripted {
         step: STEP,
         answers: Vec::new(),
         plans: 0,
-        seen: Rc::clone(&seen),
-        reports: Rc::default(),
+        seen: Arc::clone(&seen),
+        reports: Arc::default(),
     };
     let rate = RateControlConfig::new(TARGET_BPS);
     let mut encoder = scripted_on::<nc_av1::Av1Backend>(Codec::Av1, (2, 3), 1000, control, rate);
     for input in 0..9 {
         encoder.encode_at(&frame(input), input as i64 * FRAME_US);
     }
-    let seen = seen.borrow();
+    let seen = seen.lock().unwrap();
     assert!(seen[..2].iter().all(|p| p.cadence.is_none()), "{seen:?}");
     for input in 1..9 {
         for spatial in 0..2 {
@@ -840,8 +845,8 @@ fn the_trace_records_each_units_layer_plan() {
         // The key unit keeps both whatever is asked.
         answers: vec![0, 1, 0, 2],
         plans: 0,
-        seen: Rc::default(),
-        reports: Rc::default(),
+        seen: Arc::default(),
+        reports: Arc::default(),
     };
     let mut rate = RateControlConfig::new(TARGET_BPS);
     rate.frame_drop = true;
@@ -865,7 +870,7 @@ fn the_trace_records_each_units_layer_plan() {
 
 /// What [`Viewer`] was asked: per input (its `advance`), the layers whose
 /// hold view the encoder read.
-type ViewAsks = Rc<RefCell<Vec<Vec<u8>>>>;
+type ViewAsks = Arc<Mutex<Vec<Vec<u8>>>>;
 
 /// Codes each layer at its own step ([`VIEW_STEPS`]) and gives frame hold
 /// each layer's view at that step, noting which layer was asked.
@@ -882,7 +887,7 @@ impl RateControl for Viewer {
     fn configure(&mut self, _config: &RateConfig) {}
 
     fn advance(&mut self, _elapsed: Duration) {
-        self.asks.borrow_mut().push(Vec::new());
+        self.asks.lock().unwrap().push(Vec::new());
     }
 
     fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
@@ -895,7 +900,7 @@ impl RateControl for Viewer {
     }
 
     fn hold_view_of(&self, spatial: u8) -> Option<HoldView> {
-        if let Some(asked) = self.asks.borrow_mut().last_mut() {
+        if let Some(asked) = self.asks.lock().unwrap().last_mut() {
             asked.push(spatial);
         }
         Some(HoldView {
@@ -910,10 +915,10 @@ impl RateControl for Viewer {
 /// `interval` units, coding each source four times (repeats to hold): the
 /// units, the views read per input, and the encoder.
 fn hold_run(interval: u8) -> (Vec<EncodedFrame>, Vec<Vec<u8>>, Encoder<nc_av1::Av1Backend>) {
-    let asks: ViewAsks = Rc::default();
+    let asks: ViewAsks = Arc::default();
     let control = Viewer {
         spatial: 0,
-        asks: Rc::clone(&asks),
+        asks: Arc::clone(&asks),
     };
     let mut params = ParamOverrides::default();
     params.set("spatial.layers", 2.0);
@@ -942,7 +947,7 @@ fn hold_run(interval: u8) -> (Vec<EncodedFrame>, Vec<Vec<u8>>, Encoder<nc_av1::A
     let units = (0..24)
         .map(|input| encoder.encode_at(&frame(input / 4), input as i64 * FRAME_US))
         .collect();
-    let asks = asks.borrow().clone();
+    let asks = asks.lock().unwrap().clone();
     (units, asks, encoder)
 }
 
@@ -1004,7 +1009,7 @@ fn an_enhancement_every_second_unit_probes_the_layer_due() {
 struct Checked<R> {
     inner: R,
     rows: Vec<(u8, u8)>,
-    patterns: Rc<RefCell<Vec<Vec<u8>>>>,
+    patterns: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl<R: RateControl> RateControl for Checked<R> {
@@ -1018,7 +1023,7 @@ impl<R: RateControl> RateControl for Checked<R> {
     }
 
     fn advance(&mut self, elapsed: Duration) {
-        self.patterns.borrow_mut().push(Vec::new());
+        self.patterns.lock().unwrap().push(Vec::new());
         self.inner.advance(elapsed);
     }
 
@@ -1041,7 +1046,7 @@ impl<R: RateControl> RateControl for Checked<R> {
                 frame.spatial,
                 self.rows
             );
-            if let Some(input) = self.patterns.borrow_mut().last_mut() {
+            if let Some(input) = self.patterns.lock().unwrap().last_mut() {
                 input.push(layers);
             }
         }
@@ -1092,7 +1097,7 @@ const LAYERED: std::ops::Range<u64> = 20..40;
 /// first `compute` ([`Checked`] asserts it), whatever chooses the switch.
 #[test]
 fn every_spatial_pictures_rows_follow_its_own_layers_pattern() {
-    let patterns: Rc<RefCell<Vec<Vec<u8>>>> = Rc::default();
+    let patterns: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
     let mut params = ParamOverrides::default();
     params.set("spatial.layers", 2.0);
     params.set("layers.adaptive", 1.0);
@@ -1117,7 +1122,7 @@ fn every_spatial_pictures_rows_follow_its_own_layers_pattern() {
     let control = Checked {
         inner: Box::new(crate::constant_controller::Constant),
         rows: Vec::new(),
-        patterns: Rc::clone(&patterns),
+        patterns: Arc::clone(&patterns),
     };
     let rate = RateControlConfig::new(TARGET_BPS);
     encoder
@@ -1131,7 +1136,7 @@ fn every_spatial_pictures_rows_follow_its_own_layers_pattern() {
     for input in 0..60 {
         encoder.encode_at(&source(input), input as i64 * FRAME_US);
     }
-    let seen: Vec<u8> = patterns.borrow().iter().flatten().copied().collect();
+    let seen: Vec<u8> = patterns.lock().unwrap().iter().flatten().copied().collect();
     assert!(
         seen.contains(&1) && seen.contains(&3),
         "no pattern switch: {seen:?}"

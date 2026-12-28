@@ -15,8 +15,7 @@ use nc_encoder::{
     FrameRate, LeafSource, Measurements, ParamOverrides, PictureIds, RateConfig, RateControl,
     RateControlConfig, Retry, StreamSignal, TimingSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const WIDTH: usize = 128;
@@ -52,7 +51,7 @@ struct Probe {
     planned: Option<PictureIds>,
     /// Drop the first droppable top-layer picture (once).
     drop_leaf: bool,
-    seen: Rc<RefCell<Seen>>,
+    seen: Arc<Mutex<Seen>>,
 }
 
 impl RateControl for Probe {
@@ -85,7 +84,8 @@ impl RateControl for Probe {
             });
             let planned = self.planned.expect("computed before kept");
             self.seen
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .push((planned, leaves.ids, secondary));
         }
         None
@@ -125,11 +125,11 @@ fn code<B: CodecBackend>(
         params,
     })
     .unwrap();
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let probe = Probe {
         planned: None,
         drop_leaf,
-        seen: Rc::clone(&seen),
+        seen: Arc::clone(&seen),
     };
     let mut rate = RateControlConfig::new(500_000);
     rate.frame_drop = drop_leaf;
@@ -139,7 +139,7 @@ fn code<B: CodecBackend>(
         let coded = encoder.encode_at(&frame(source), input as i64 * FRAME_US);
         held += usize::from(coded.metadata.held);
     }
-    let seen = std::mem::take(&mut *seen.borrow_mut());
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
     (seen, held)
 }
 

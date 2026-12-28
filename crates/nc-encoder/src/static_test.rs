@@ -237,6 +237,21 @@ pub fn luma_sad(
     Some(dsp.sad(size, &src, &from))
 }
 
+/// [`luma_sad`] against a prediction in the codec's own buffer.
+#[must_use]
+pub fn luma_sad_of(
+    dsp: &Dsp,
+    block: &Block,
+    source: &Source<'_>,
+    predicted: &PlaneView<'_>,
+) -> Option<u32> {
+    let (width, height) = (block.width(), block.height());
+    let src = source
+        .plane(PlaneIndex::Y)
+        .region(block.x, block.y, width, height)?;
+    Some(dsp.sad(BlockSize::new(width, height)?, &src, predicted))
+}
+
 /// The band of the skip test: the SAD bounds (`[luma 4x4, chroma 4x4,
 /// chroma DC]`) past which a cell rejects its block unread
 /// ([`cell_rejects`]), and the `[luma, chroma]` dead zones the residual's

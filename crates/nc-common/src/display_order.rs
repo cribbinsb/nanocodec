@@ -144,6 +144,11 @@ impl<P> DisplayQueue<P> {
         self.waiting.clear();
     }
 
+    /// The pictures waiting, in no order.
+    pub fn iter(&self) -> impl Iterator<Item = &P> {
+        self.waiting.iter().map(|(_, picture)| picture)
+    }
+
     /// Pictures waiting.
     #[must_use]
     pub fn len(&self) -> usize {

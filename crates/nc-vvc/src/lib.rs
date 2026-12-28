@@ -31,6 +31,7 @@ mod decoder_dpb;
 mod decoder_headers;
 mod decoder_metadata;
 pub use decoder::Decoder;
+pub use decoder::packet::PacketParser;
 pub use headers::access_unit_layer;
 mod decoder_syntax;
 mod inter;

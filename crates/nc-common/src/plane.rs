@@ -52,15 +52,20 @@ pub struct Plane<T: Sample = u8> {
     rows: usize,
 }
 
+/// Where a plane's samples lie in its buffer.
+struct Layout {
+    stride: usize,
+    rows: usize,
+    pad_x: usize,
+}
+
 impl<T: Sample> Plane<T> {
-    /// A zeroed `width` x `height` plane with at least `border` samples of
-    /// padding on every side.
+    /// The layout of a `width` x `height` plane with `border`.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidDimensions`] if a dimension is zero, or a dimension or
-    /// the border exceeds the supported maximum.
-    pub fn new(width: usize, height: usize, border: usize) -> Result<Self> {
+    /// As [`Plane::new`].
+    fn layout(width: usize, height: usize, border: usize) -> Result<Layout> {
         if width == 0 || height == 0 {
             return Err(Error::InvalidDimensions {
                 width,
@@ -76,9 +81,8 @@ impl<T: Sample> Plane<T> {
             });
         }
         let pad_x = border.next_multiple_of(ROW_ALIGNMENT / T::BYTES);
-        let pad_y = border;
         let stride = conflict_free_stride::<T>(width + 2 * pad_x);
-        let rows = height + 2 * pad_y;
+        let rows = height + 2 * border;
         if stride.checked_mul(rows).is_none_or(|area| area > MAX_AREA) {
             return Err(Error::InvalidDimensions {
                 width,
@@ -86,13 +90,43 @@ impl<T: Sample> Plane<T> {
                 reason: "plane area too large",
             });
         }
+        Ok(Layout {
+            stride,
+            rows,
+            pad_x,
+        })
+    }
+
+    /// Heap bytes [`Plane::new`] of the same arguments allocates.
+    ///
+    /// # Errors
+    ///
+    /// As [`Plane::new`].
+    pub(crate) fn bytes_of(width: usize, height: usize, border: usize) -> Result<usize> {
+        let Layout { stride, rows, .. } = Self::layout(width, height, border)?;
+        Ok(AlignedBuf::<T>::bytes_of(stride * rows, ROW_ALIGNMENT))
+    }
+
+    /// A zeroed `width` x `height` plane with at least `border` samples of
+    /// padding on every side.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidDimensions`] if a dimension is zero, or a dimension or
+    /// the border exceeds the supported maximum.
+    pub fn new(width: usize, height: usize, border: usize) -> Result<Self> {
+        let Layout {
+            stride,
+            rows,
+            pad_x,
+        } = Self::layout(width, height, border)?;
         Ok(Self {
             buf: AlignedBuf::zeroed(stride * rows, ROW_ALIGNMENT),
             width,
             height,
             stride,
             pad_x,
-            pad_y,
+            pad_y: border,
             rows,
         })
     }

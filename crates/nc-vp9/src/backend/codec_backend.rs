@@ -41,7 +41,7 @@ use nc_encoder::{
     FilterWork, FramePlan, FrameType, MAX_REFERENCE_SLOTS, MAX_SPATIAL_LAYERS, PredictionMode,
     QuantParams, ReferenceChoice, RowFilter, SlotMask, SpatialConfig, SpatialLayerFrame,
 };
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The coded filter the engine's `filter` stands for, if it is one of VP9's.
 fn coded_filter(filter: nc_dsp::Filter) -> Option<nc_dsp::Vp9Filter> {
@@ -507,7 +507,7 @@ impl CodecBackend for Vp9Backend {
             .is_some_and(|sp| spatial_id + 1 < sp.num_layers)
             && self.header.refresh != 0;
         let held =
-            keep.then(|| HeldReference::new(Rc::new(recon.clone()), size.0, size.1, spatial_id));
+            keep.then(|| HeldReference::new(Arc::new(recon.clone()), size.0, size.1, spatial_id));
         self.store
             .commit(refresh_all, SlotMask(self.header.refresh), held.as_ref());
     }
@@ -690,6 +690,9 @@ impl CodecBackend for Vp9Backend {
     fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
         self.random = Some(RandomSyntax::new(rng));
     }
+
+    /// The fixed-QP key offset is the same at every interval.
+    fn set_key_interval(&mut self, _frames: u32) {}
 
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.quantizer_mode = if enabled {

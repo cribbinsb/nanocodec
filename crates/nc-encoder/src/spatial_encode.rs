@@ -847,6 +847,7 @@ impl<B: CodecBackend> Encoder<B> {
                 references: tu_refs,
                 rate_misprediction: None,
                 context_saved: false,
+                anchor: false,
             },
             layers,
             shows,

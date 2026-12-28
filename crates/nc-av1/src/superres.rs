@@ -15,7 +15,7 @@
 //! exact normative prediction from the upscaled references
 //! (`reference_store.rs` holds them).
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use nc_common::BitDepth;
 use nc_common::{Picture, PlaneIndex};
@@ -53,7 +53,7 @@ pub(crate) struct Superres {
     /// The frame being coded, upscaled by [`Superres::upscale`].
     pending: Option<HeldReference>,
     /// The last committed frame's upscaled picture: the decoder's output.
-    output: Option<Rc<Picture>>,
+    output: Option<Arc<Picture>>,
 }
 
 impl Superres {
@@ -97,7 +97,7 @@ impl Superres {
             Av1Superres::new(down, up).upscale_plane_with(&source, &mut dst, BitDepth::EIGHT, dsp);
         }
         self.pending = Some(HeldReference::new(
-            Rc::new(upscaled),
+            Arc::new(upscaled),
             self.upscaled_width,
             self.height,
         ));
@@ -107,7 +107,7 @@ impl Superres {
     /// picture, the reference of every slot it refreshes.
     pub(crate) fn commit(&mut self) -> HeldReference {
         let picture = self.pending.take().expect("a coded frame was upscaled");
-        self.output = Some(Rc::clone(picture.picture()));
+        self.output = Some(Arc::clone(picture.picture()));
         picture
     }
 

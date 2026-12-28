@@ -26,14 +26,14 @@ pub(crate) const SELECT_PER_FRAME: u8 = 2;
 /// streams; SVT-AV1 signals 65536x65536 with switch frames).
 const MAX_WIDTH: usize = 16384;
 const MAX_HEIGHT: usize = 8704;
-const MAX_PICTURE_SIZE: usize = 35_651_584;
+pub(crate) const MAX_PICTURE_SIZE: usize = 35_651_584;
 
 /// Refuse a frame of `width` x `height` (upscaled) luma samples beyond the
 /// level 6.3 limits.
 ///
 /// # Errors
 /// `Unsupported` for a larger frame.
-pub(crate) fn check_frame_size(width: usize, height: usize) -> Result<(), DecodeError> {
+pub(crate) fn check_frame_size((width, height): (usize, usize)) -> Result<(), DecodeError> {
     if width > MAX_WIDTH || height > MAX_HEIGHT || width * height > MAX_PICTURE_SIZE {
         return Err(DecodeError::Unsupported("AV1 frame size limit"));
     }
@@ -494,7 +494,7 @@ mod tests {
     fn rejects_frames_beyond_level_6_3_but_not_sequence_maxima() {
         for (width, height) in [(16384, 16384), (16384, 2304), (4096, 8705), (16385, 16)] {
             assert_eq!(
-                check_frame_size(width as usize, height as usize),
+                check_frame_size((width as usize, height as usize)),
                 Err(DecodeError::Unsupported("AV1 frame size limit")),
                 "{width}x{height}"
             );
@@ -503,6 +503,6 @@ mod tests {
                 Err(DecodeError::Unsupported("AV1 frame size limit"))
             );
         }
-        assert_eq!(check_frame_size(8192, 4352), Ok(()));
+        assert_eq!(check_frame_size((8192, 4352)), Ok(()));
     }
 }

@@ -7,7 +7,7 @@ use super::key_budget::ToldToKey;
 use super::size_model::PICTURE;
 use super::{Complexity, INTER_MODEL, KEY_MODEL, LayerShare, LevelEngine, STILL_AVERAGE_SECONDS};
 use crate::layer::LayerPosition;
-use crate::qp_cadence::{CadenceRole, QP_UNITS_PER_OCTAVE, step_ratio};
+use crate::qp_cadence::{CadenceRole, QP_UNITS_PER_OCTAVE, nearest_quantizer, step_ratio};
 use crate::still_refine::KEY_RUN_UP_FRAMES;
 use nc_common::detmath::DetMath;
 
@@ -444,6 +444,21 @@ impl LevelEngine {
         self.quantizer_for(self.quality_floor.step())
     }
 
+    /// The finest level of the next frame in a quality-led stream
+    /// ([`super::RateControlConfig::quality_quantizer`]): the quality asked for, and for a
+    /// key `rate.quality_key_finer` QP units finer, since the pictures up to
+    /// the next key inherit it. 0 where the rate sets the level.
+    pub(super) fn quality_level(&self, key: bool) -> u32 {
+        let Some(quality) = self.settings.config.quality_quantizer else {
+            return 0;
+        };
+        if !key {
+            return quality;
+        }
+        let step = self.steps[quality as usize] * step_ratio(-self.quality_key_finer);
+        nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
+    }
+
     /// The QP offset of the next frame from the inter level: its layer's
     /// ladder offset, its cadence offset, or 0 (keys and flat streams).
     pub(super) fn frame_offset(
@@ -610,8 +625,16 @@ impl LevelEngine {
             return told;
         }
         let period = u64::from(self.period);
-        (period > 0 && self.period != u32::MAX)
-            .then(|| period - index.saturating_sub(self.last_key_index) % period)
+        let since_key = index.saturating_sub(self.last_key_index);
+        (period > 0 && self.period != u32::MAX).then(|| {
+            if self.key_schedule.interval_changed {
+                // Every key restarts the schedule, and a new interval already
+                // passed makes the next picture the key.
+                period.saturating_sub(since_key).max(1)
+            } else {
+                period - since_key % period
+            }
+        })
     }
 
     /// How far the quiet run-up to a key applies (`KeyQuality::quiet_strength`).

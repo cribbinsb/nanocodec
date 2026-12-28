@@ -99,6 +99,11 @@ impl EncoderInfo {
         self.rate = rate;
     }
 
+    /// Note the key period now in force, in frames.
+    pub fn set_key_period(&mut self, frames: u32) {
+        self.key_period = frames;
+    }
+
     /// The delivery rate of the rate control in force, `None` at a fixed
     /// quantizer.
     pub fn stream_rate(&self) -> Option<StreamRate> {

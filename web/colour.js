@@ -4,8 +4,8 @@
 // WebGL shader (renderer.js) and for an Original view's pictures on the CPU
 // path (`i420ToRgba`, original-worker.js), so all display paths give the same pixels.
 //
-// Names are those of nc-web `SourceFrame`: 'bt601' and 'bt709' (limited
-// range), 'bt601-full' and 'bt709-full'. RGBA input (the test scene, frames
+// Names are those of nc-web `SourceFrame`: 'bt601', 'bt709' and 'bt2020' (limited
+// range), and each with '-full'. RGBA input (the test scene, frames
 // the browser gives only as RGBA) is converted to limited-range BT.601.
 
 /** The colour of RGBA input after nc-dsp's `rgba_to_i420`. */
@@ -21,6 +21,8 @@ export const DISPLAY_WEIGHTS = {
   bt709: { y: 298, offset: 16, rCr: 459, gCb: 55, gCr: 136, bCb: 541 },
   'bt601-full': { y: 256, offset: 0, rCr: 359, gCb: 88, gCr: 183, bCb: 454 },
   'bt709-full': { y: 256, offset: 0, rCr: 403, gCb: 48, gCr: 120, bCb: 475 },
+  bt2020: { y: 298, offset: 16, rCr: 430, gCb: 48, gCr: 167, bCb: 548 },
+  'bt2020-full': { y: 256, offset: 0, rCr: 377, gCb: 42, gCr: 146, bCb: 482 },
 };
 
 /** WebCodecs `VideoColorSpace.matrix` values of each colour family. */

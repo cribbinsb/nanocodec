@@ -48,7 +48,8 @@ pub struct SessionSwitches {
     pub intra_refresh_period: Option<u32>,
     /// Frames between long-term reference marks, when the caller set one.
     pub ltr_interval: Option<u32>,
-    /// The stream is coded at a fixed quantizer (no rate control at start).
+    /// The stream is coded at a fixed quantizer (no rate control at start) or
+    /// a held quality (`RateControlConfig::quality_quantizer`).
     pub fixed_qp: bool,
     /// The psychovisual RD strength (`psy.rd_strength`, 0 = off), when the
     /// caller set one (it wins over any override).

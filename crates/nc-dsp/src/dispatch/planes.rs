@@ -134,18 +134,60 @@ impl Dsp {
             } else {
                 luma.row(2 * pair + 1)
             };
-            // SAFETY: the rows have the lengths the kernel contract requires
-            // (checked above) and the table matches a supported ISA.
-            unsafe {
-                (self.convert.i420_to_rgba_rows)(
-                    matrix,
-                    [luma.row(2 * pair), bottom_luma],
-                    &cb.row(pair)[..cw],
-                    &cr.row(pair)[..cw],
-                    [top, bottom],
-                );
-            }
+            self.i420_to_rgba_rows(
+                matrix,
+                [luma.row(2 * pair), bottom_luma],
+                [cb.row(pair), cr.row(pair)],
+                [top, bottom],
+            );
         }
+    }
+
+    /// [`Self::i420_to_rgba`] for one row pair, which shares the chroma rows
+    /// `[cb, cr]`; `luma[1]` and `rgba[1]` are empty for a lone last row.
+    ///
+    /// # Panics
+    ///
+    /// If `luma[1]` has another length than `luma[0]` but none, a chroma row does
+    /// not cover the pixels, or an `rgba` row is not exactly 4 bytes a pixel.
+    pub fn i420_to_rgba_rows(
+        &self,
+        matrix: DisplayMatrix,
+        luma: [&[u8]; 2],
+        [cb, cr]: [&[u8]; 2],
+        rgba: [&mut [u8]; 2],
+    ) {
+        let w = luma[0].len();
+        let cw = w.div_ceil(2);
+        assert!(
+            w > 0
+                && (luma[1].is_empty() || luma[1].len() == w)
+                && cb.len() >= cw
+                && cr.len() >= cw
+                && rgba[0].len() == 4 * w
+                && rgba[1].len() == 4 * luma[1].len(),
+            "i420_to_rgba_rows: row lengths"
+        );
+        // SAFETY: the rows have the lengths the kernel contract requires
+        // (checked above) and the table matches a supported ISA.
+        unsafe { (self.convert.i420_to_rgba_rows)(matrix, luma, &cb[..cw], &cr[..cw], rgba) }
+    }
+
+    /// The R, G and B of each pixel of `rgba`, packed into three bytes.
+    ///
+    /// # Panics
+    ///
+    /// If `rgba` is not 4 bytes a pixel, or `rgb` not exactly 3.
+    pub fn rgba_to_rgb(&self, rgba: &[u8], rgb: &mut [u8]) {
+        assert!(
+            rgba.len().is_multiple_of(4) && rgb.len() == rgba.len() / 4 * 3,
+            "rgba_to_rgb: {} bytes into {}",
+            rgba.len(),
+            rgb.len()
+        );
+        // SAFETY: the lengths are the kernel contract's (checked above) and the
+        // table matches a supported ISA.
+        unsafe { (self.convert.rgba_to_rgb)(rgba, rgb) }
     }
 }
 

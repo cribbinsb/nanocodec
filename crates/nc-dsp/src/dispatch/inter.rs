@@ -1027,6 +1027,33 @@ impl Dsp {
         self.resample_finish_with(plan, dst);
     }
 
+    /// The region of a plane that `plan` is for
+    /// ([`PlaneResampler::of_region`](crate::resample::PlaneResampler::of_region)):
+    /// `src` is the plan's window of the plane.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::resample_plane_with`].
+    pub fn resample_region(
+        &self,
+        plan: &mut crate::resample::PlaneResampler,
+        src: &PlaneView<'_>,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        if !plan.is_vertical_first() {
+            return self.resample_plane_with(plan, src, dst);
+        }
+        assert_eq!(
+            (src.width(), src.height()),
+            plan.in_size(),
+            "resample_region: the source is not the plan's window"
+        );
+        plan.check_output(dst);
+        // SAFETY: `self.resample` matches the validated CPU ISA and the
+        // kernel's geometry was checked above.
+        unsafe { (self.resample.vertical_first)(plan, src, dst) }
+    }
+
     /// The first pass of [`Self::resample_plane_with`] over input rows
     /// `first_row..` alone (the rows of `band`, at the input width): for an
     /// input that exists only a band at a time. Every input row goes through

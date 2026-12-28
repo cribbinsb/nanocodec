@@ -8,7 +8,7 @@ use super::{
     tools::{Tools, Transforms},
     vui,
 };
-use nc_common::{BitDepth, ChromaFormat, ColourInfo};
+use nc_common::{BitDepth, ChromaFormat, DisplaySignal};
 
 /// The deepest samples of the decoded profiles (H.266 A.3.5: Main 16 4:4:4,
 /// `sps_bitdepth_minus8` in 0..=8).
@@ -95,7 +95,7 @@ pub(crate) struct Sequence {
     pub transforms: Transforms,
     pub tools: Tools,
     pub field_pictures: bool,
-    pub colour: ColourInfo,
+    pub signal: DisplaySignal,
     /// The range extension's tools (all off without it).
     pub range: RangeExtension,
 }
@@ -221,10 +221,10 @@ impl Sequence {
             vui::hrd(&mut r, max_layer)?;
         }
         let field_pictures = field_pictures(&mut r, &profile)?;
-        let colour = if r.flag()? {
+        let signal = if r.flag()? {
             vui::parse(&mut r)?
         } else {
-            ColourInfo::default()
+            DisplaySignal::default()
         };
         let (range, extension) =
             RangeExtension::parse(&mut r, transforms.skip_log2.is_some(), depth)?;
@@ -257,7 +257,7 @@ impl Sequence {
             transforms,
             tools,
             field_pictures,
-            colour,
+            signal,
             range,
         })
     }
@@ -384,6 +384,9 @@ fn dpb(r: &mut Reader<'_>, max_layer: usize) -> Result<Vec<[u32; 3]>> {
 /// The largest picture width or height of a level-6.2 stream:
 /// `Sqrt(MaxLumaPs · 8)` with `MaxLumaPs` 35 651 584 (H.266 A.4.1, Table A.1).
 const MAX_PICTURE_SIDE: u32 = 16_888;
+/// The luma samples of a picture of two such sides: the size bound without a
+/// caller's limit.
+pub(crate) const MAX_PICTURE_SAMPLES: u64 = MAX_PICTURE_SIDE as u64 * MAX_PICTURE_SIDE as u64;
 
 /// The picture size, conformance window, subpictures and bit depth.
 fn geometry(
@@ -420,6 +423,7 @@ fn geometry(
 mod tests {
     use super::*;
     use crate::{chroma_qp::ChromaQpTable, headers};
+    use nc_common::ColourInfo;
 
     #[test]
     fn encoder_sps_has_equivalent_semantics() {

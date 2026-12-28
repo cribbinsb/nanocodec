@@ -105,12 +105,12 @@ impl Parser<'_, '_, '_, '_> {
             if usize::from(count) > MAX_REFERENCES.min(usize::from(sequence.references.slots)) {
                 return Err(DecodeError::Malformed("AV2 reference count"));
             }
-            for rank in 0..usize::from(count) {
+            for reference in header.references.iter_mut().take(usize::from(count)) {
                 let slot = self.bits.read_bits(sequence.references.slot_bits())? as u8;
                 if slot >= sequence.references.slots {
                     return Err(DecodeError::Malformed("AV2 reference slot"));
                 }
-                header.references[rank] = slot;
+                *reference = slot;
             }
             header.reference_count = count;
         } else {

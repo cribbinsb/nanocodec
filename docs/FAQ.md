@@ -73,6 +73,12 @@ AI-written; see "What do the benchmarks show" below for what it does and does no
 - **Every scored stream is decoded**, ours and the references' alike; no score is taken from an encoder's own
   reconstruction (details below).
 
+**Can a recording be read at any moment without a key every second?** Yes, with anchors (`--param ltr.anchor_interval=N`, in
+every codec, off by default): now and then a picture refers to the last key alone, so a reader decodes the key, one anchor and
+what follows it. On 24 camera clips at 5 pictures a second, rare keys with anchors took 19.0 % fewer bits (AV1 `faster`, PSNR)
+than a key every 4 s, and 5.8 decoded pictures instead of 10.4 to show one; body-worn cameras gained 1.1 %. Stills and clips
+come out without coding anything again. [The guide](stored-video.md) has the use cases, commands, players and measurements.
+
 **Can it use B-frames or lookahead?** Since 0.15.0, yes, by one frame: with `structure.delay_frames=1` every frame leaves
 one frame interval later, and the encoder may use B-frames, choosing from recent frames when to. It is off by default and in
 the charts. At `medium` it saved 4.2 % (VVC) to 7.1 % (AV1) of the bits at equal BD-J on 33 held-out clips, CPU not

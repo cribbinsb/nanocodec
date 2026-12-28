@@ -31,6 +31,8 @@ enum { WIDTH = 322, HEIGHT = 178, FRAMES = 120, STEP = 3000, MAX_HELD = 4096,
        FIRST_LOSS = 40, LOSS_PERIOD = 211,
        /* "resize": the frames of the smaller size */
        SMALL_WIDTH = 162, SMALL_HEIGHT = 90, SMALL_FROM = 31, SMALL_TO = 70,
+       /* "keys": from this frame on, scheduled ones this far apart too */
+       KEY_INTERVAL_FROM = 60, KEY_INTERVAL = 4,
        /* "feedback": frames from a packet to the news of its loss, and the most
         * pictures a loss may cost */
        REPORT_DELAY = 2, MAX_MISSING = 8 };
@@ -247,7 +249,9 @@ int main(int argc, char **argv) {
     config.temporal_layers = layers ? 2 : 1;
     config.intra_period = lossy ? 20 : 300;
     if (drops) {
-        config.target_kbps = 3;
+        /* About 20 bytes a picture: every codec drops some and still codes some pairs whole (at
+         * 3 kbit/s AV1 drops the picture between the anchors of every pair). */
+        config.target_kbps = 5;
         config.buffer_ms = 300;
         config.frame_drop = 1;
     }
@@ -274,6 +278,10 @@ int main(int argc, char **argv) {
         }
         draw(planes, still && now % 20 >= 10 ? now - now % 10 : now);
         if (keys && now % 11 == 5) CHECK(nc_encoder_request_keyframe(encoder) == NC_OK);
+        if (keys && now == KEY_INTERVAL_FROM) {
+            CHECK(nc_encoder_set_key_interval(encoder, 0) != NC_OK);
+            CHECK(nc_encoder_set_key_interval(encoder, KEY_INTERVAL) == NC_OK);
+        }
         nc_frame frame = {0};
         frame.format = NC_FORMAT_NV12;
         frame.planes[0] = planes;

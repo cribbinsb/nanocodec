@@ -16,8 +16,7 @@ use nc_encoder::{
     ReceiverReport, Restart, Retry, StreamSignal, StructureChoice, StructureOptions,
     TemporalPattern, TimingSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const WIDTH: usize = 256;
@@ -58,15 +57,15 @@ struct Offer {
 /// answering `pattern` for it (`None`: the encoder's choice).
 struct Recorder {
     inner: Box<dyn RateControl>,
-    offers: Rc<RefCell<Vec<Offer>>>,
+    offers: Arc<Mutex<Vec<Offer>>>,
     pattern: fn(u64) -> Option<TemporalPattern>,
     /// Units whose plan keeps only the base layer where the upper one is
     /// droppable (a short prefix), and each unit's (droppable, kept).
     short_prefix: fn(usize) -> bool,
-    units: Rc<RefCell<Vec<(bool, u8)>>>,
+    units: Arc<Mutex<Vec<(bool, u8)>>>,
     /// Each row set the controller was configured with, and each answered
     /// offer's chosen option rows, in call order.
-    rows: Rc<RefCell<Vec<RowEvent>>>,
+    rows: Arc<Mutex<Vec<RowEvent>>>,
 }
 
 /// What the recorder saw of the rate rows.
@@ -85,7 +84,8 @@ enum RowEvent {
 impl RateControl for Recorder {
     fn configure(&mut self, config: &RateConfig) {
         self.rows
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push(RowEvent::Configured(config.layers.clone()));
         self.inner.configure(config);
     }
@@ -93,7 +93,7 @@ impl RateControl for Recorder {
         self.inner.advance(elapsed);
     }
     fn plan_unit(&mut self, due: &[LayerDue]) -> u8 {
-        let unit = self.units.borrow().len();
+        let unit = self.units.lock().unwrap().len();
         let droppable = due.get(1).is_some_and(|layer| layer.droppable);
         let planned = self.inner.plan_unit(due);
         let kept = if droppable && (self.short_prefix)(unit) {
@@ -101,7 +101,7 @@ impl RateControl for Recorder {
         } else {
             planned
         };
-        self.units.borrow_mut().push((droppable, kept));
+        self.units.lock().unwrap().push((droppable, kept));
         kept
     }
     fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
@@ -123,7 +123,7 @@ impl RateControl for Recorder {
         self.inner.receiver_report(report);
     }
     fn plan_structure(&mut self, options: &StructureOptions<'_>) -> StructureChoice {
-        self.offers.borrow_mut().push(Offer {
+        self.offers.lock().unwrap().push(Offer {
             picture: options.picture,
             cadence_distance: options.cadence_distance,
             restart: options.restart,
@@ -135,7 +135,7 @@ impl RateControl for Recorder {
         let Some((pattern, option)) = chosen else {
             return StructureChoice::EncoderChoice;
         };
-        self.rows.borrow_mut().push(RowEvent::Chosen {
+        self.rows.lock().unwrap().push(RowEvent::Chosen {
             picture: options.picture,
             rows: option.layers.to_vec(),
             empty: options.options.iter().any(|o| o.layers.is_empty()),
@@ -205,16 +205,16 @@ fn coded(
     short_prefix: fn(usize) -> bool,
     before: impl Fn(&mut Encoder<nc_av1::Av1Backend>, usize),
 ) -> Coded {
-    let offers: Rc<RefCell<Vec<Offer>>> = Rc::default();
-    let units: Rc<RefCell<Vec<(bool, u8)>>> = Rc::default();
-    let rows: Rc<RefCell<Vec<RowEvent>>> = Rc::default();
+    let offers: Arc<Mutex<Vec<Offer>>> = Arc::default();
+    let units: Arc<Mutex<Vec<(bool, u8)>>> = Arc::default();
+    let rows: Arc<Mutex<Vec<RowEvent>>> = Arc::default();
     let recorder = Recorder {
         inner: Box::new(crate::constant_controller::Constant),
-        offers: Rc::clone(&offers),
+        offers: Arc::clone(&offers),
         pattern,
         short_prefix,
-        units: Rc::clone(&units),
-        rows: Rc::clone(&rows),
+        units: Arc::clone(&units),
+        rows: Arc::clone(&rows),
     };
     // Layers are droppable only where the stream may drop pictures.
     let rate = RateControlConfig {
@@ -232,10 +232,10 @@ fn coded(
     }
     drop(encoder);
     (
-        Rc::try_unwrap(offers).ok().unwrap().into_inner(),
-        Rc::try_unwrap(units).ok().unwrap().into_inner(),
+        Arc::try_unwrap(offers).ok().unwrap().into_inner().unwrap(),
+        Arc::try_unwrap(units).ok().unwrap().into_inner().unwrap(),
         layers,
-        Rc::try_unwrap(rows).ok().unwrap().into_inner(),
+        Arc::try_unwrap(rows).ok().unwrap().into_inner().unwrap(),
     )
 }
 

@@ -69,6 +69,11 @@ impl Timeline {
         self.nominal_us
     }
 
+    /// The ordinal of the next input ([`FrameTime::ordinal`]).
+    pub fn next_ordinal(&self) -> u64 {
+        self.inputs
+    }
+
     /// Untimed frames from now on are one nominal frame of `rate` apart.
     pub fn set_rate(&mut self, rate: FrameRate) {
         self.nominal_us = Self::new(rate).nominal_us;

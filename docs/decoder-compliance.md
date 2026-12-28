@@ -127,6 +127,7 @@ Not feature gaps:
 | Rejection names | Why |
 |---|---|
 | `VVC SPS tools` `VVC SPS partition constraints` `VVC VUI payload` `VVC coded dimensions` | Routing: our own-SPS match failed, so the decoder takes the general path (`decoder.rs` `accept_sps`); never a decode failure. |
+| `several pictures in one packet` | API contract of the one-picture-per-packet call; `push_nal` takes any NAL sequence. |
 | `VVC CTU size` | Guard: `CtbLog2SizeY` above 7 breaks a bitstream-conformance requirement (§7.4.3.4). |
 | `VVC general transform size` `VVC residual geometry` | Guards on block geometry no conforming 4:2:0 stream produces (transform sides 1 to 64, §7.4.3.4); 4:4:4 geometry comes with the 4:4:4 row. |
 | `VVC MVD prefix` `VVC motion vector range` `VVC POC range` | Guards on values outside the ranges §7.4.11.10 and §8.3.1 allow. |
@@ -149,7 +150,7 @@ Not feature gaps:
 
 | Rejection names | Why |
 |---|---|
-| `AV1 frame size limit` | Bound at level 6.3 (`MaxPicSize` 35,651,584, side ≤ 16,384), the highest level AV1 defines limits for. Lifted on request for trusted input (`decode --unbounded 1`, `Decoder::set_size_limit(false)`): the Argon streams beyond it decode bit-exactly (2026-11-27). |
+| `AV1 frame size limit` | Bound at level 6.3 (`MaxPicSize` 35,651,584, side ≤ 16,384), the highest level AV1 defines limits for. Lifted on request for trusted input (`decode --unbounded 1`, `nanocodec::Decoder::set_limits` with `picture_samples` `u64::MAX`): the Argon streams beyond it decode bit-exactly (2026-11-27). |
 | `AV1 OBUs per temporal unit` `AV1 temporal unit size limit` | Resource bounds against hostile input. |
 | `AV1 operating point > 31` | Guard: at most 32 operating points (§5.5.1, 5-bit count). |
 | `AV1 operating point out of range` | API contract: the caller asked for an operating point the stream does not have. |

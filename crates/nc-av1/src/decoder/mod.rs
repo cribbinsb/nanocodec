@@ -51,11 +51,13 @@ use nc_common::colour::matrix;
 use nc_common::decode::{BitReader, DecodeError};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
-use nc_common::{BitDepth, Picture, PictureRecycler, ShownPicture};
+use nc_common::{
+    Allowance, BitDepth, DecodeLimits, FrameNeeds, Picture, PictureRecycler, ShownPicture,
+};
 use nc_dsp::Pixel;
 use nc_dsp::restoration::Av1LrScratch;
 use sequence::Sequence;
-use std::rc::Rc;
+use std::sync::Arc;
 
 mod availability;
 mod block_info;
@@ -71,6 +73,7 @@ mod instance;
 mod motion;
 mod mv_stack;
 mod obu;
+pub(crate) mod packet;
 mod restoration;
 mod sequence;
 mod strided;
@@ -92,6 +95,15 @@ const MAX_TEMPORAL_UNIT_BYTES: usize = 256 * 1024 * 1024;
 /// (`operating_points_cnt_minus_1` is a 5-bit field, AV1 §5.5.1).
 pub const MAX_OPERATING_POINT: u8 = (sequence::MAX_OPERATING_POINTS - 1) as u8;
 
+/// 4x4 and 8x8 units of a 16x16 luma block.
+const UNITS_4X4: usize = 16;
+const UNITS_8X8: usize = 4;
+/// Most bytes of state per 16x16 luma block of the frame being decoded: the
+/// deblocking maps, two segment maps, and the CDEF units' flags.
+const WORKING_BYTES: usize = UNITS_4X4 * (deblock::UNIT_BYTES + 2) + UNITS_8X8;
+/// The same of each frame: its saved motion and segment map.
+const FRAME_BYTES: usize = UNITS_8X8 * SavedMotion::UNIT_BYTES + UNITS_4X4;
+
 /// A decoded frame as kept in reference slots.
 #[derive(Debug)]
 struct SavedFrame<T: Pixel> {
@@ -104,7 +116,7 @@ struct SavedFrame<T: Pixel> {
     motion: SavedMotion,
     /// The segment map later frames may keep or predict from (`None`: the
     /// frame did not enable segmentation, every id 0).
-    segments: Option<Rc<SegmentMap>>,
+    segments: Option<Arc<SegmentMap>>,
 }
 
 /// The decoding process of one sample type (`docs/handoff/high-bit-depth.md`):
@@ -114,7 +126,7 @@ struct SavedFrame<T: Pixel> {
 #[derive(Debug)]
 pub(crate) struct Core<T: Pixel> {
     sequence: Option<Sequence>,
-    slots: [Option<Rc<SavedFrame<T>>>; NUM_REF_FRAMES],
+    slots: [Option<Arc<SavedFrame<T>>>; NUM_REF_FRAMES],
     /// `RefValid` (§7.20): with frame ids, a slot whose frame is further
     /// back than a delta can name is invalid until refreshed, so a stale
     /// slot cannot match a later id after the ids wrap.
@@ -133,7 +145,7 @@ pub(crate) struct Core<T: Pixel> {
     restoration: Av1LrScratch<T>,
     /// The frame the last successful [`Decoder::decode_shown`] showed,
     /// held until the next decode.
-    shown: Option<Rc<SavedFrame<T>>>,
+    shown: Option<Arc<SavedFrame<T>>>,
     /// That frame with film grain (§7.18.3), when its parameters apply
     /// grain: what is shown in its place (references stay grain-free).
     grain: Option<Picture<T>>,
@@ -142,10 +154,10 @@ pub(crate) struct Core<T: Pixel> {
     /// `dav1d --filmgrain 0` do: what quality is scored on, since the grain
     /// is noise by design.
     apply_film_grain: bool,
-    /// Refuse frames beyond the level 6.3 size bound
-    /// ([`sequence::check_frame_size`]); off only on request, for streams
-    /// whose source is trusted (conformance suites).
-    size_limited: bool,
+    /// The unit being decoded is shown to nobody ([`Self::decode_unshown`]).
+    unshown: bool,
+    /// The caller's limits, and what the pictures and block state take of them.
+    allowance: Allowance,
     /// Selected operating point index into the sequence header's
     /// `operating_point_idc[]` table (`0` = highest quality, AV1 §7.18).
     operating_point: u8,
@@ -193,7 +205,7 @@ fn temporal_field<'a, T: Pixel>(
     field: &'a mut MotionField,
     header: &FrameHeader,
     seq: &Sequence,
-    references: &'a [Option<Rc<SavedFrame<T>>>; frame_header::TOTAL_REFS],
+    references: &'a [Option<Arc<SavedFrame<T>>>; frame_header::TOTAL_REFS],
 ) -> TemporalField<'a> {
     let sources = std::array::from_fn(|name| {
         references[name]
@@ -216,16 +228,27 @@ impl<T: Pixel> Core<T> {
     /// sequence, references or shown frame. Takes `&mut self` because the
     /// analysis build moves the statistics over.
     fn successor<U: Pixel>(&mut self) -> Core<U> {
-        let mut next = Core::<U>::new();
+        let mut next = Core::<U>::within(std::mem::take(&mut self.allowance));
         next.operating_point = self.operating_point;
         next.apply_film_grain = self.apply_film_grain;
-        next.size_limited = self.size_limited;
         next.last_spatial_id = self.last_spatial_id;
         #[cfg(feature = "analysis")]
         {
             next.maps.stats = self.maps.stats.take();
         }
         next
+    }
+
+    /// Forget every frame; the sequence and the caller's settings stay.
+    fn restart(&mut self) {
+        self.release_shown();
+        for frame in self.slots.iter_mut().filter_map(Option::take) {
+            if let Ok(frame) = Arc::try_unwrap(frame) {
+                self.pictures.give(frame.picture);
+            }
+        }
+        self.ref_valid = [true; NUM_REF_FRAMES];
+        self.last_spatial_id = None;
     }
 
     /// Whether the active sequence is monochrome.
@@ -246,19 +269,25 @@ impl<T: Pixel> Core<T> {
     /// Start without sequence information or reference pictures.
     #[must_use]
     pub fn new() -> Self {
+        Self::within(Allowance::default())
+    }
+
+    /// [`Self::new`], keeping to `allowance`.
+    fn within(allowance: Allowance) -> Self {
         Self {
             sequence: None,
             slots: std::array::from_fn(|_| None),
             ref_valid: [true; NUM_REF_FRAMES],
             dsp: Dsp::new(),
-            pictures: PictureRecycler::default(),
+            pictures: PictureRecycler::charging(allowance.memory()),
+            allowance,
             maps: tile::FrameMaps::new(),
             field: MotionField::default(),
             restoration: Av1LrScratch::default(),
             shown: None,
             grain: None,
             apply_film_grain: true,
-            size_limited: true,
+            unshown: false,
             operating_point: 0,
             last_spatial_id: None,
         }
@@ -292,10 +321,17 @@ impl<T: Pixel> Core<T> {
     pub fn set_film_grain(&mut self, apply: bool) {
         self.apply_film_grain = apply;
     }
-    /// Refuse (`true`, the default) or decode frames beyond the level 6.3
-    /// size bound that guards untrusted input.
-    pub fn set_size_limit(&mut self, limited: bool) {
-        self.size_limited = limited;
+    /// Keep to `limits` from the next frame on.
+    pub fn set_limits(&mut self, limits: DecodeLimits) {
+        self.allowance.set_limits(limits);
+    }
+
+    /// Earlier frames the reference slots hold.
+    fn kept_frames(&self) -> usize {
+        let mut buffers: Vec<_> = self.slots.iter().flatten().map(Arc::as_ptr).collect();
+        buffers.sort_unstable();
+        buffers.dedup();
+        buffers.len()
     }
     /// Select the operating point (`0`..=`operating_points_cnt_minus_1`, at
     /// most [`MAX_OPERATING_POINT`], default `0` = highest quality, AV1 §7.18,
@@ -441,6 +477,22 @@ impl<T: Pixel> Core<T> {
         Ok(true)
     }
 
+    /// Decode a temporal unit whose picture nobody wants, for the frames that
+    /// refer to it: a frame that refreshes no slot is skipped, and the others
+    /// get no film grain. Nothing is shown afterwards.
+    ///
+    /// # Errors
+    /// As [`Decoder::decode_any_depth`].
+    pub fn decode_unshown(&mut self, temporal_unit: &[u8]) -> Result<(), DecodeError> {
+        self.release_shown();
+        self.unshown = true;
+        let decoded = self.decode_unit(temporal_unit);
+        self.unshown = false;
+        self.shown = decoded?;
+        self.release_shown();
+        Ok(())
+    }
+
     /// The visible samples (the upscaled frame size) of the frame the last
     /// successful [`Decoder::decode_shown`] or [`Decoder::decode_with_layer`]
     /// showed.
@@ -485,7 +537,7 @@ impl<T: Pixel> Core<T> {
         if let Some(grain) = self.grain.take() {
             self.pictures.give(grain);
         }
-        if let Some(frame) = self.shown.take().and_then(|f| Rc::try_unwrap(f).ok()) {
+        if let Some(frame) = self.shown.take().and_then(|f| Arc::try_unwrap(f).ok()) {
             self.pictures.give(frame.picture);
         }
     }
@@ -496,7 +548,7 @@ impl<T: Pixel> Core<T> {
     fn decode_unit(
         &mut self,
         temporal_unit: &[u8],
-    ) -> Result<Option<Rc<SavedFrame<T>>>, DecodeError> {
+    ) -> Result<Option<Arc<SavedFrame<T>>>, DecodeError> {
         Ok(self.decode_unit_frames(temporal_unit, false)?.pop())
     }
 
@@ -509,7 +561,7 @@ impl<T: Pixel> Core<T> {
         &mut self,
         temporal_unit: &[u8],
         all_layers: bool,
-    ) -> Result<Vec<Rc<SavedFrame<T>>>, DecodeError> {
+    ) -> Result<Vec<Arc<SavedFrame<T>>>, DecodeError> {
         let ref_valid = self.ref_valid;
         let frames = self.decode_unit_frames_inner(temporal_unit, all_layers);
         if frames.is_err() {
@@ -523,11 +575,11 @@ impl<T: Pixel> Core<T> {
         &mut self,
         temporal_unit: &[u8],
         all_layers: bool,
-    ) -> Result<Vec<Rc<SavedFrame<T>>>, DecodeError> {
+    ) -> Result<Vec<Arc<SavedFrame<T>>>, DecodeError> {
         if temporal_unit.len() > MAX_TEMPORAL_UNIT_BYTES {
             return Err(DecodeError::Unsupported("AV1 temporal unit size limit"));
         }
-        let mut shown: Vec<Rc<SavedFrame<T>>> = Vec::new();
+        let mut shown: Vec<Arc<SavedFrame<T>>> = Vec::new();
         let mut dropped_or_unshown = false;
         let mut pending: Option<PendingFrame> = None;
         for unit in obu::split(temporal_unit)? {
@@ -554,14 +606,15 @@ impl<T: Pixel> Core<T> {
                     let mut r = BitReader::new(unit.payload);
                     let header =
                         frame_header::parse(&mut r, &seq, &self.slot_headers(), unit.layer)?;
-                    if self.size_limited {
-                        sequence::check_frame_size(header.size.upscaled_width, header.size.height)?;
+                    let size = (header.size.upscaled_width, header.size.height);
+                    if self.allowance.limits().picture_samples.is_none() {
+                        sequence::check_frame_size(size)?;
                     }
                     if let Some(index) = header.show_existing {
                         let existing = self.show_existing(index, &header)?;
                         if !all_layers
                             && let Some(prev) = shown.pop()
-                            && let Ok(unused) = Rc::try_unwrap(prev)
+                            && let Ok(unused) = Arc::try_unwrap(prev)
                         {
                             self.pictures.give(unused.picture);
                         }
@@ -596,12 +649,18 @@ impl<T: Pixel> Core<T> {
                 _ => {}
             }
             if let Some(frame) = pending.take_if(|p| p.complete()) {
+                if self.unshown && frame.header.refresh_frame_flags == 0 {
+                    // No later frame can refer to it or inherit its state
+                    // (both only through slots, §7.20).
+                    dropped_or_unshown = true;
+                    continue;
+                }
                 if let Some(new_shown) =
                     self.decode_frame(&frame.header, frame.spatial_id, &frame.tiles)?
                 {
                     if !all_layers
                         && let Some(prev) = shown.pop()
-                        && let Ok(unused) = Rc::try_unwrap(prev)
+                        && let Ok(unused) = Arc::try_unwrap(prev)
                     {
                         self.pictures.give(unused.picture);
                     }
@@ -673,7 +732,7 @@ impl<T: Pixel> Core<T> {
     fn inter_tools(
         header: &FrameHeader,
         seq: &Sequence,
-        references: &[Option<Rc<SavedFrame<T>>>; frame_header::TOTAL_REFS],
+        references: &[Option<Arc<SavedFrame<T>>>; frame_header::TOTAL_REFS],
     ) -> Result<tile::InterTools, DecodeError> {
         let mut scales = [None; frame_header::TOTAL_REFS];
         for (scale, saved) in scales.iter_mut().zip(references) {
@@ -712,19 +771,19 @@ impl<T: Pixel> Core<T> {
     fn references(
         &self,
         header: &FrameHeader,
-    ) -> Result<[Option<Rc<SavedFrame<T>>>; frame_header::TOTAL_REFS], DecodeError> {
-        let mut references: [Option<Rc<SavedFrame<T>>>; frame_header::TOTAL_REFS] =
+    ) -> Result<[Option<Arc<SavedFrame<T>>>; frame_header::TOTAL_REFS], DecodeError> {
+        let mut references: [Option<Arc<SavedFrame<T>>>; frame_header::TOTAL_REFS] =
             Default::default();
         if header.frame_type.is_intra() {
             return Ok(references);
         }
         for (name, &index) in header.ref_frame_idx.iter().enumerate() {
-            references[name + 1] = Some(Rc::clone(self.slot(index)?));
+            references[name + 1] = Some(Arc::clone(self.slot(index)?));
         }
         Ok(references)
     }
 
-    fn slot(&self, index: u8) -> Result<&Rc<SavedFrame<T>>, DecodeError> {
+    fn slot(&self, index: u8) -> Result<&Arc<SavedFrame<T>>, DecodeError> {
         self.slots[usize::from(index)]
             .as_ref()
             .ok_or(DecodeError::MissingReference)
@@ -736,12 +795,24 @@ impl<T: Pixel> Core<T> {
         &mut self,
         index: usize,
         header: &FrameHeader,
-    ) -> Result<Rc<SavedFrame<T>>, DecodeError> {
-        let saved = Rc::clone(self.slot(index as u8)?);
+    ) -> Result<Arc<SavedFrame<T>>, DecodeError> {
+        let saved = Arc::clone(self.slot(index as u8)?);
         if header.refresh_frame_flags != 0 {
             self.refresh(&saved, header.refresh_frame_flags);
         }
         Ok(saved)
+    }
+
+    /// Check a frame of `size` against the caller's limits before anything is
+    /// allocated for it.
+    fn admit(&mut self, size: (usize, usize)) -> Result<(), DecodeError> {
+        self.allowance.admit(&FrameNeeds {
+            size,
+            default_samples: sequence::MAX_PICTURE_SIZE as u64,
+            kept_frames: self.kept_frames(),
+            working_bytes: WORKING_BYTES,
+            frame_bytes: FRAME_BYTES,
+        })
     }
 
     /// Decode one frame from its coded tiles; returns it if shown.
@@ -750,11 +821,12 @@ impl<T: Pixel> Core<T> {
         header: &FrameHeader,
         spatial_id: u8,
         tiles: &[&[u8]],
-    ) -> Result<Option<Rc<SavedFrame<T>>>, DecodeError> {
+    ) -> Result<Option<Arc<SavedFrame<T>>>, DecodeError> {
         let params = subset::frame_parameters(header);
         let seq = self
             .sequence
             .ok_or(DecodeError::Malformed("AV1 frame before sequence header"))?;
+        self.admit((header.size.upscaled_width, header.size.height))?;
         let superblock = if seq.use_128x128_superblock {
             BlockSize::BLOCK_128X128
         } else {
@@ -838,13 +910,13 @@ impl<T: Pixel> Core<T> {
             )?;
         }
         finish_reference(&mut recon, seq.mono_chrome, &header.size, depth);
-        let saved = Rc::new(SavedFrame {
+        let saved = Arc::new(SavedFrame {
             picture: recon,
             cdfs: start_cdfs.map_or_else(|| cdfs.saved(), |start| *start),
             header: slot_header(header),
             spatial_id,
             motion: saved_motion.unwrap_or_default(),
-            segments: params.segments.map(|_| Rc::new(self.maps.segments.clone())),
+            segments: params.segments.map(|_| self.maps.segments.clone().into()),
         });
         // Our hold on the references ends here, so a slot the refresh
         // replaces can hand its picture back for reuse instead of freeing
@@ -854,7 +926,7 @@ impl<T: Pixel> Core<T> {
         if header.show_frame {
             return Ok(Some(saved));
         }
-        if let Ok(unused) = Rc::try_unwrap(saved) {
+        if let Ok(unused) = Arc::try_unwrap(saved) {
             self.pictures.give(unused.picture);
         }
         Ok(None)
@@ -868,7 +940,7 @@ impl<T: Pixel> Core<T> {
         header: &FrameHeader,
         params: &subset::FrameParameters,
         (width, height): (usize, usize),
-    ) -> Result<Option<Rc<SegmentMap>>, DecodeError> {
+    ) -> Result<Option<Arc<SegmentMap>>, DecodeError> {
         if params.segments.is_none() || header.primary_ref_frame == PRIMARY_REF_NONE {
             return Ok(None);
         }
@@ -904,14 +976,14 @@ impl<T: Pixel> Core<T> {
 
     /// Keep `saved` in the slots `refresh` names (§7.20); pictures no slot
     /// holds any more are released for reuse.
-    fn refresh(&mut self, saved: &Rc<SavedFrame<T>>, refresh: u8) {
+    fn refresh(&mut self, saved: &Arc<SavedFrame<T>>, refresh: u8) {
         for (slot, held) in self.slots.iter_mut().enumerate() {
             if refresh & (1 << slot) != 0 {
                 self.ref_valid[slot] = true;
             }
             if refresh & (1 << slot) != 0
-                && let Some(replaced) = held.replace(Rc::clone(saved))
-                && let Ok(frame) = Rc::try_unwrap(replaced)
+                && let Some(replaced) = held.replace(Arc::clone(saved))
+                && let Ok(frame) = Arc::try_unwrap(replaced)
             {
                 self.pictures.give(frame.picture);
             }
@@ -931,7 +1003,7 @@ impl<T: Pixel> Core<T> {
                     .fill(T::from_i32(i32::from(value)));
             }
             picture.extend_borders();
-            *slot = Rc::new(SavedFrame {
+            *slot = Arc::new(SavedFrame {
                 picture,
                 cdfs: slot.cdfs.clone(),
                 header: slot.header.clone(),

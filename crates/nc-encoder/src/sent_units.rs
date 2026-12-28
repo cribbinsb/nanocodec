@@ -388,6 +388,7 @@ mod tests {
                 quantizer: 0,
                 references: ReferencedFrames::from_pair(references[0], references[1]),
                 context_saved: false,
+                anchor: false,
                 rate_misprediction: None,
             },
             layers: Vec::new(),

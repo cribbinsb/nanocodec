@@ -8,8 +8,7 @@ use nc_encoder::{
     Codec, Decision, Encoder, EncoderConfig, Feedback, FrameParams, FrameRate, IntraRefresh,
     ParamOverrides, RateConfig, RateControl, RateControlConfig, Retry, StreamSignal,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const WIDTH: usize = 320;
@@ -95,7 +94,7 @@ fn intra_refresh_toggled_with_a_key_loan_out_moves_its_repayment() {
 
 /// Codes every picture at one step and records each picture's hard room
 /// (`FrameParams::hard_room_bits`).
-struct Rooms(Rc<RefCell<Vec<Option<u64>>>>);
+struct Rooms(Arc<Mutex<Vec<Option<u64>>>>);
 
 impl RateControl for Rooms {
     fn configure(&mut self, _: &RateConfig) {}
@@ -105,7 +104,7 @@ impl RateControl for Rooms {
     fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
         /// A fine step: the first key overruns the small buffer.
         const STEP: f64 = 16.;
-        self.0.borrow_mut().push(frame.hard_room_bits);
+        self.0.lock().unwrap().push(frame.hard_room_bits);
         Decision::code(STEP)
     }
 
@@ -118,13 +117,13 @@ impl RateControl for Rooms {
 /// with a 2,000-bit buffer, intra refresh turned on between them
 /// (`toggle`) or not.
 fn rooms(toggle: bool) -> Vec<Option<u64>> {
-    let heard = Rc::new(RefCell::new(Vec::new()));
+    let heard = Arc::new(Mutex::new(Vec::new()));
     let mut rate = RateControlConfig::new(40_000);
     rate.buffer_ms = 50;
     rate.strict_buffer = true;
     let mut encoder = encoder(ParamOverrides::default());
     encoder
-        .set_rate_controller(Box::new(Rooms(Rc::clone(&heard))), rate)
+        .set_rate_controller(Box::new(Rooms(Arc::clone(&heard))), rate)
         .unwrap();
     encoder.encode(&frame(0));
     if toggle {
@@ -132,7 +131,7 @@ fn rooms(toggle: bool) -> Vec<Option<u64>> {
         encoder.set_intra_refresh(Some(sweep)).unwrap();
     }
     encoder.encode(&frame(1));
-    heard.take()
+    std::mem::take(&mut *heard.lock().unwrap())
 }
 
 /// A key period change leaves the channel alone: bits queued past the

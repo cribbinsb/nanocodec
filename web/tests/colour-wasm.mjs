@@ -16,14 +16,18 @@ let seed = 12345;
 for (let i = 0; i < planes.length; i++) { seed = (seed * 1103515245 + 12345) >>> 0; planes[i] = seed >>> 24; }
 const layout = Uint32Array.from([0, width, width * height, width / 2, width * height + chroma, width / 2]);
 for (const colour of Object.keys(DISPLAY_WEIGHTS)) {
+  // Our VP9 encoder does not signal BT.2020: the samples, which are what the
+  // conversion is about, travel under another name.
+  const coded = colour.replace('bt2020', 'bt709');
   const source = new SourceFrame(width, height);
-  const encoder = new BrowserEncoder('vp9', width, height, 0, 30, 900, 'medium', undefined, false, colour);
+  const encoder = new BrowserEncoder('vp9', width, height, 0, 30, 900, 'medium', undefined, false, coded);
   const decoder = new BrowserDecoder('vp9');
   try {
     source.from_planes(planes, 'I420', colour, width, height, layout);
     assert.equal(source.colour, colour);
     const packedAt = source.packed(); // may grow WASM memory: before reading the buffer
     assert.deepEqual(new Uint8Array(wasm.memory.buffer, packedAt, source.packed_length).slice(), planes, 'planes pass through');
+    source.from_planes(planes, 'I420', coded, width, height, layout);
     decoder.decode(encoder.encode(source));
     assert.deepEqual(decoder.decoded_i420(), planes, 'lossless');
     const offset = decoder.rgba_frame(colour);

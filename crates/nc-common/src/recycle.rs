@@ -6,8 +6,12 @@
 //! released pictures for the next frame of the same geometry avoids both
 //! the allocation and the zeroing. A reused picture holds stale samples, so
 //! only code that writes every sample it later reads may take one.
+//!
+//! The pictures are charged to the decoder's [`MemoryAccount`], spare ones too:
+//! when it has no room for another, spares of other sizes are freed first.
 
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::limits::MemoryAccount;
 use crate::picture::{ChromaFormat, Picture, PlaneIndex};
 use crate::plane::ROW_ALIGNMENT;
 use crate::sample::Sample;
@@ -20,15 +24,25 @@ const MAX_SPARE_PICTURES: usize = 16;
 #[derive(Debug)]
 pub struct PictureRecycler<T: Sample = u8> {
     spare: Vec<Picture<T>>,
+    account: MemoryAccount,
 }
 
 impl<T: Sample> Default for PictureRecycler<T> {
     fn default() -> Self {
-        Self { spare: Vec::new() }
+        Self::charging(&MemoryAccount::default())
     }
 }
 
 impl<T: Sample> PictureRecycler<T> {
+    /// A recycler whose pictures are charged to `account`.
+    #[must_use]
+    pub fn charging(account: &MemoryAccount) -> Self {
+        Self {
+            spare: Vec::new(),
+            account: account.clone(),
+        }
+    }
+
     /// A `width` x `height` picture with `luma_border` (as [`Picture::new`]):
     /// a released one of exactly that geometry if available, its samples
     /// stale, else a new zeroed one.
@@ -45,7 +59,8 @@ impl<T: Sample> PictureRecycler<T> {
     ///
     /// # Errors
     ///
-    /// As [`Picture::with_format`].
+    /// As [`Picture::with_format`]; [`Error::LimitExceeded`] when the account
+    /// has no room, before anything is allocated.
     pub fn take_with_format(
         &mut self,
         width: usize,
@@ -53,11 +68,28 @@ impl<T: Sample> PictureRecycler<T> {
         format: ChromaFormat,
         luma_border: usize,
     ) -> Result<Picture<T>> {
-        match self.spare.iter().position(|p| {
-            p.chroma_format() == format && has_geometry(p, width, height, luma_border)
-        }) {
-            Some(index) => Ok(self.spare.swap_remove(index)),
-            None => Picture::with_format(width, height, format, luma_border),
+        let spare = self
+            .spare
+            .iter()
+            .position(|p| {
+                p.chroma_format() == format && has_geometry(p, width, height, luma_border)
+            })
+            .map(|index| self.spare.swap_remove(index));
+        let needed = match &spare {
+            Some(_) => 0,
+            None => Picture::<T>::bytes_of((width, height), format, luma_border)?,
+        };
+        // A decoder charges its per-block state just before, so that even a
+        // spare picture may pass the limit.
+        while !self.account.has_room(needed) {
+            if self.spare.pop().is_none() {
+                return Err(Error::LimitExceeded("memory"));
+            }
+        }
+        match spare {
+            Some(picture) => Ok(picture),
+            None => Picture::with_format(width, height, format, luma_border)
+                .map(|picture| picture.charged_to(&self.account)),
         }
     }
 
@@ -117,6 +149,30 @@ mod tests {
         let reused = recycler.take(16, 8, 4).unwrap();
         assert_eq!(reused.plane(PlaneIndex::Y).view().row(0)[0], 7);
         assert!(recycler.spare.is_empty());
+    }
+
+    #[test]
+    fn spares_make_room_before_the_limit_refuses() {
+        let mut allowance = crate::Allowance::default();
+        let one = Picture::<u8>::bytes_of((64, 64), ChromaFormat::Yuv420, 0).unwrap();
+        allowance.set_limits(crate::DecodeLimits {
+            memory: Some(2 * one as u64),
+            ..crate::DecodeLimits::default()
+        });
+        let mut recycler = PictureRecycler::<u8>::charging(allowance.memory());
+        let held = recycler.take(64, 64, 0).unwrap();
+        assert_eq!(allowance.memory().held(), held.allocated_bytes() as u64);
+        let spare = recycler.take(64, 64, 0).unwrap();
+        assert!(matches!(
+            recycler.take(64, 64, 0),
+            Err(Error::LimitExceeded("memory"))
+        ));
+        recycler.give(spare);
+        // A smaller picture fits once the spare one is freed.
+        let small = recycler.take(32, 32, 0).unwrap();
+        assert!(recycler.spare.is_empty());
+        drop((held, small));
+        assert_eq!(allowance.memory().held(), 0);
     }
 
     #[test]

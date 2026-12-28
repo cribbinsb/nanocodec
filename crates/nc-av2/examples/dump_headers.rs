@@ -11,7 +11,7 @@
 //! the display order of every picture output, so that
 //! `tools/dev/av2_foreign/header_trace.py` can diff the two field by field.
 //! The reference slots are tracked from the headers alone (no pictures).
-use std::rc::Rc;
+use std::sync::Arc;
 
 use nc_av2::general::frame_header::{self, Context, MAX_SLOTS, Parsed, SlotHeader, obu_type};
 use nc_av2::general::multi_frame_header::{self, MultiFrameHeaders};
@@ -147,7 +147,7 @@ impl Walk {
                     }
                 }
                 let held = SlotHeader {
-                    header: Rc::from(header),
+                    header: Arc::from(header),
                     frame: self.frames,
                 };
                 self.frames += 1;

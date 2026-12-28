@@ -301,7 +301,7 @@ fn av2_decoded(stream: &[u8]) -> Vec<Vec<u8>> {
         decoder.decode_unit(unit).unwrap();
         take(&mut decoder);
     }
-    decoder.flush();
+    decoder.flush().unwrap();
     take(&mut decoder);
     shown
 }
@@ -395,6 +395,112 @@ fn check_answers(answers: &[Answer], repeats: &[bool], intra_period: u32, case: 
             before = Some(answer);
         }
     }
+}
+
+/// The brightness of each input's left half; the right half is 40 brighter.
+/// Input 5 repeats input 4 and falls between two anchors that differ.
+const LEVELS: [u8; 9] = [60, 70, 80, 90, 100, 100, 120, 130, 140];
+
+fn even_picture(level: u8) -> Picture {
+    let mut picture = Picture::new(WIDTH, HEIGHT, 0).unwrap();
+    for (plane, value) in [
+        (PlaneIndex::Y, level),
+        (PlaneIndex::U, 110),
+        (PlaneIndex::V, 140),
+    ] {
+        picture.plane_mut(plane).view_mut().fill(value);
+    }
+    let mut luma = picture.plane_mut(PlaneIndex::Y).view_mut();
+    for y in 0..HEIGHT {
+        luma.row_mut(y)[WIDTH / 2..].fill(level + 40);
+    }
+    picture
+}
+
+/// With frame hold off a repeat is coded like any picture: what is shown is the
+/// picture given, not the average of the ones around it, at every preset.
+fn check_an_even_repeat<B: CodecBackend>(codec: Codec, quantizer: u32) {
+    /// Half the way from input 5 to that average.
+    const FAR: u8 = 5;
+    /// The samples each side of the edge between the areas that may ring.
+    const RINGING: usize = 16;
+    for speed in nc_encoder::speeds(codec) {
+        let name = speed.name();
+        let mut params = nc_encoder::preset_params(codec, 1, name)
+            .unwrap()
+            .coding_every_frame();
+        params.set("structure.delay_frames", 1.);
+        let mut encoder = Encoder::<B>::new_delayed(EncoderConfig {
+            codec,
+            width: WIDTH,
+            height: HEIGHT,
+            frame_rate: FrameRate { num: 5, den: 1 },
+            quantizer,
+            intra_period: NO_KEYS,
+            block_log2: 4,
+            key_qp_offset: None,
+            temporal_layers: 1,
+            signal: StreamSignal::default(),
+            params,
+        })
+        .unwrap();
+        let mut units = Vec::new();
+        for level in LEVELS {
+            let source = even_picture(level);
+            units.extend(
+                encoder
+                    .encode_delayed(&RawFrame::from_picture(&source), None)
+                    .unwrap(),
+            );
+            units.extend(std::iter::from_fn(|| encoder.encode_waiting()));
+        }
+        units.extend(encoder.finish_delayed());
+        let shown = decoded(codec, units.iter().map(|unit| &unit.data[..]));
+        assert_eq!(shown.len(), LEVELS.len(), "{codec:?} {name}");
+        for (input, (picture, level)) in shown.iter().zip(LEVELS).enumerate() {
+            let row = &picture[HEIGHT / 2 * WIDTH..][..WIDTH];
+            let far = |(x, sample): (usize, &u8)| {
+                x.abs_diff(WIDTH / 2) > RINGING
+                    && sample.abs_diff(level + if x < WIDTH / 2 { 0 } else { 40 }) >= FAR
+            };
+            assert!(
+                !row.iter().enumerate().any(far),
+                "{codec:?} {name}: input {input} of {level} shows {}, {}",
+                row[0],
+                row[WIDTH - 1]
+            );
+        }
+    }
+}
+
+#[test]
+fn h264_shows_an_even_repeat_as_given() {
+    check_an_even_repeat::<nc_h264::H264Backend>(Codec::H264, 28);
+}
+
+#[test]
+fn hevc_shows_an_even_repeat_as_given() {
+    check_an_even_repeat::<nc_hevc::HevcBackend>(Codec::Hevc, 28);
+}
+
+#[test]
+fn vvc_shows_an_even_repeat_as_given() {
+    check_an_even_repeat::<nc_vvc::VvcBackend>(Codec::Vvc, 28);
+}
+
+#[test]
+fn av1_shows_an_even_repeat_as_given() {
+    check_an_even_repeat::<nc_av1::Av1Backend>(Codec::Av1, 112);
+}
+
+#[test]
+fn vp9_shows_an_even_repeat_as_given() {
+    check_an_even_repeat::<nc_vp9::Vp9Backend>(Codec::Vp9, 112);
+}
+
+#[test]
+fn av2_shows_an_even_repeat_as_given() {
+    check_an_even_repeat::<nc_av2::Av2Backend>(Codec::Av2, 112);
 }
 
 #[test]

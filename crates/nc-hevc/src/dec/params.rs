@@ -13,7 +13,7 @@
 //! single-layer decoding needs and is not parsed.
 
 use nc_common::decode::{BitReader, DecodeError};
-use nc_common::{BitDepth, BitDepths, ChromaFormat, ColourInfo};
+use nc_common::{BitDepth, BitDepths, ChromaFormat, DisplaySignal};
 
 use crate::scan::up_right_diagonal;
 
@@ -34,7 +34,7 @@ pub(super) const MAX_DPB: usize = 16;
 /// level 6.2 allows 35 651 584 luma samples, `sqrt(8 * MaxLumaPs)`).
 const MAX_SIDE: u32 = 16888;
 /// The most luma samples accepted (level 6.2, Table A.8).
-const MAX_LUMA_SAMPLES: u64 = 35_651_584;
+pub(super) const MAX_LUMA_SAMPLES: u64 = 35_651_584;
 /// Tile columns / rows limit (level 6.2, Table A.8).
 const MAX_TILE_COLUMNS: u32 = 20;
 const MAX_TILE_ROWS: u32 = 22;
@@ -434,7 +434,7 @@ pub(super) struct Sps {
     pub long_term: Option<Vec<(u32, bool)>>,
     pub temporal_mvp: bool,
     pub strong_intra_smoothing: bool,
-    pub colour: ColourInfo,
+    pub signal: DisplaySignal,
     pub range: SpsRange,
 }
 
@@ -628,10 +628,10 @@ impl Sps {
         };
         let temporal_mvp = r.read_bit()?;
         let strong_intra_smoothing = r.read_bit()?;
-        let colour = if r.read_bit()? {
+        let signal = if r.read_bit()? {
             super::vui::parse(&mut r, max_sub_layers)?
         } else {
-            ColourInfo::default()
+            DisplaySignal::default()
         };
         let range = if extensions(&mut r)? {
             SpsRange::parse(&mut r)?
@@ -662,7 +662,7 @@ impl Sps {
                 long_term,
                 temporal_mvp,
                 strong_intra_smoothing,
-                colour,
+                signal,
                 chroma,
                 range,
             },

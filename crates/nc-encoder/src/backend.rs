@@ -460,18 +460,18 @@ pub trait CodecBackend {
     /// frame from now on (AV1, AV2: of the next key frame only; `None`:
     /// none). It must not change decoding. The
     /// default writes nothing (VP9 has no such syntax).
-    fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
-        let _ = payload;
-    }
+    fn set_encoder_info(&mut self, _payload: Option<Vec<u8>>) {}
+
+    /// Scheduled keys are `frames` apart from now on, for a backend whose fixed-QP
+    /// key offset follows that; not called where the caller set the offset.
+    fn set_key_interval(&mut self, frames: u32);
 
     /// The rate the stream is delivered at under rate control (`None`: a
     /// fixed quantizer), for the level the sequence headers of the next key
     /// frame on signal ([`crate::StreamRate`]). It must not change the
     /// coded pictures. The default ignores it (the codec has no level
     /// syntax, or signals none).
-    fn set_stream_rate(&mut self, rate: Option<crate::StreamRate>) {
-        let _ = rate;
-    }
+    fn set_stream_rate(&mut self, _rate: Option<crate::StreamRate>) {}
 
     /// Whether this backend codes an inter frame predicted from any
     /// reference slot and refreshing any set of slots, as the long-term

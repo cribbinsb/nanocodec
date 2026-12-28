@@ -1,0 +1,21 @@
+[package]
+name = "nanocodec-mux"
+description = "MP4 (whole and fragmented), Matroska and WebM writing for H.264, HEVC, VVC, AV1 and VP9 packets, with an AAC or Opus track copied as it is"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/nanocodec-mux"
+keywords = ["mp4", "webm", "matroska", "muxer", "video"]
+categories.workspace = true
+
+[lib]
+name = "nc_mux"
+
+[dependencies]
+nc-common.workspace = true
+
+[lints]
+workspace = true

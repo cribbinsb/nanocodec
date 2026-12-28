@@ -4,7 +4,9 @@
 
 The whole stream's rate is the axis; the quality of each range is the mean over
 its frames of per-frame PSNR-YUV and VMAF v1 (the points the run kept in the
-cloud point cache). MS-SSIM has no per-frame value in a point, so a range's J
+cloud point cache, archived 2026-12-26 in
+/mldata/nanocodec-datasets/old-chart-results-20261226: restore it first).
+MS-SSIM has no per-frame value in a point, so a range's J
 here is the mean of the two BD-rates (full overlap), class-balanced.
 """
 import json

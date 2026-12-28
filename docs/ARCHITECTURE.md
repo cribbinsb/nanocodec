@@ -81,12 +81,15 @@ below our AV1.
 ## 3. Crates and layering
 
 ```
-layer 5   nc-capi  nc-cli  nc-web  nc-checkasm      front ends and tools
+layer 6   nc-capi  nc-cli  nc-web  nanocodec        front ends and tools
+          nc-checkasm
+layer 5   nc-decoder                                one decoder over every codec's
 layer 4   nc-h264  nc-hevc  nc-av1  nc-vp9          one CodecBackend each,
           nc-av2   nc-vvc                           plus that codec's decoder
 layer 3   nc-encoder                                shared engine + CodecBackend trait
 layer 2   nc-analysis                               pyramid, ME, pre-analysis
 layer 1   nc-dsp                                    pixel kernels + SIMD dispatch
+          nc-rtp   nc-mux                           packets for RTP and for files
 layer 0   nc-common                                 pictures, views, bit I/O, YUV I/O
 ```
 
@@ -95,11 +98,27 @@ enforces it, so the engine can never reach into a codec and codecs never
 depend on each other. `unsafe` is allowed only in `nc-dsp` (its kernels,
 assembly and their dispatch) and the C ABI of `nc-capi`; every other crate has `#![forbid(unsafe_code)]`.
 
+- `nc-decoder`: `Decoder`, the one interface to every codec's decoder, made
+  from a codec and optionally a container's configuration record: packets with
+  their times in, pictures in display order with theirs out, `reset` for a jump
+  to another key frame. Beside it: `push_unshown` for a packet only later ones
+  need, `DecodeLimits`, `PacketParser` (a packet's facts from its headers) and
+  `RegionScaler` (any region of a picture at any size, I420 or RGB, over
+  nc-dsp's `resample` and `convert`). It holds no decoding of its own: each codec crate's
+  decoder sits behind a crate-private trait (`codecs.rs`), chosen at run time.
+  The C API's receiver and the CLI's `decode` and `session` use it; the browser
+  module still calls the codec crates, for its stream analysis.
 - `nc-capi`: a C ABI (`include/nanocodec.h`) over a safe, codec-independent
   encoder session; panics are caught at the boundary and returned as
   `NC_ERROR_INTERNAL`, which needs the unwinding `capi` build profile
   (`cargo build --profile capi -p nanocodec-capi`; `--release` aborts).
 - `nc-cli`: the `nanocodec` command (encode, decode, params, stream tools).
+- `nc-mux`: container files around coded packets, whole (MP4, Matroska, WebM; seekable output) or in
+  segments (a start segment, then one MP4 fragment or Matroska cluster for each group), with an AAC or Opus
+  track copied, rotation, edit lists and droppable marks. It knows the codecs' headers only as far as
+  their configuration records need, and depends on `nc-common` alone; the CLI's `--output x.mp4` and the
+  `nanocodec` crate's `mux` module are this crate. `tools/ci/mux_check.py` reads its files with FFmpeg,
+  Chrome and Firefox, and lists what the browsers do not do.
 - `nc-web`: browser bindings; encoder and decoder run in separate workers
   and only compressed bytes cross between them.
 - `nc-checkasm`: SIMD-vs-scalar bit-exactness checks and kernel benchmarks.

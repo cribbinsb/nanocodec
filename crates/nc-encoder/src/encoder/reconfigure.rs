@@ -1,4 +1,4 @@
-//! Mid-stream reconfiguration: frame rate, stream and coded resolution
+//! Mid-stream reconfiguration: frame rate, key interval, stream and coded resolution
 //! (including adaptive coded resolution and the evidence it decides on),
 //! and intra refresh.
 
@@ -9,6 +9,7 @@ use super::{Encoder, FrameMetadata, RECON_BORDER};
 use crate::backend::{CodecBackend, FrameType};
 use crate::config::{ConfigError, EncoderConfig, FrameRate};
 use crate::delay::fixed_pattern;
+use crate::ltr::anchors_requested;
 use crate::rate_control::api::TemporalPattern;
 use crate::refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshSweep};
 use crate::resolution::{CodedScale, half_size};
@@ -38,6 +39,63 @@ impl<B: CodecBackend> Encoder<B> {
         self.key_clock.set_nominal(self.timeline.nominal_us());
         self.reconfigure_plugged_rate();
         Ok(())
+    }
+
+    /// Scheduled keys are `frames` nominal frame intervals apart from now on
+    /// ([`EncoderConfig::intra_period`]). On a timestamped stream that is a
+    /// time, `frames` over the nominal rate, however many captures come.
+    ///
+    /// The new interval counts from the last key, scheduled or requested, and
+    /// holds for the inputs given after the call; with a frame of delay the
+    /// input that waits is still coded as no key. The call itself asks for no
+    /// key and resets nothing. But an interval shorter than what has passed
+    /// since the last key makes the next input due, as the interval promises
+    /// how far apart keys are at most: that input is the key, and the one after
+    /// comes a whole interval later. [`Encoder::request_keyframe`] beside the
+    /// call gives the same one key. The interval in force changes nothing.
+    ///
+    /// Rate control hears of it at once: what is left of the last key's cost is
+    /// repaid over the new interval, and later keys are sized for it. At a fixed
+    /// quantizer the codecs whose key quantizer follows the interval (HEVC, VVC)
+    /// use the new one from the next key on. A long-term reference
+    /// (`ltr.interval`) keeps the greatest age it was created with, which the
+    /// stream's headers may be sized to: in a stream created with an interval
+    /// under [`MAX_REFERENCE_AGE`](crate::MAX_REFERENCE_AGE) frames, a loss
+    /// that would need an older one costs a key.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::IntraPeriod`] for 0, and [`ConfigError::IntraRefresh`]
+    /// while intra refresh replaces the scheduled keys; the encoder is
+    /// unchanged.
+    pub fn set_key_interval(&mut self, frames: u32) -> Result<(), ConfigError> {
+        if frames == 0 {
+            return Err(ConfigError::IntraPeriod);
+        }
+        if self.refresh.is_some() {
+            return Err(ConfigError::IntraRefresh(
+                "no scheduled keys to space: turn intra refresh off before setting a key interval",
+            ));
+        }
+        if !self.delay.keep_key_interval(frames) {
+            self.change_key_interval(frames);
+        }
+        Ok(())
+    }
+
+    /// Scheduled keys are `frames` apart for the inputs given from now on.
+    pub(super) fn change_key_interval(&mut self, frames: u32) {
+        if frames == self.config.intra_period {
+            return;
+        }
+        self.config.intra_period = frames;
+        self.key_clock.change_period(self.timeline.next_ordinal());
+        if self.config.key_qp_offset.is_none() {
+            self.backend.set_key_interval(frames);
+        }
+        self.info.set_key_period(frames);
+        self.send_encoder_info();
+        self.sync_key_period();
     }
 
     /// Code the next frame at `width` x `height` (visible size): a key frame
@@ -324,7 +382,7 @@ impl<B: CodecBackend> Encoder<B> {
     ///
     /// [`ConfigError::IntraRefresh`] with spatial layers, without inter
     /// frames, for a backend that cannot recover by it, beside an explicit
-    /// second reference, or for a period below [`MIN_REFRESH_PERIOD`].
+    /// second reference or anchors, or for a period below [`MIN_REFRESH_PERIOD`].
     pub fn set_intra_refresh(&mut self, refresh: Option<IntraRefresh>) -> Result<(), ConfigError> {
         if let Some(settings) = refresh {
             if self.spatial.is_some() {
@@ -358,6 +416,11 @@ impl<B: CodecBackend> Encoder<B> {
             // sweep, the unified plan (a default) is suspended for it below.
             if self.layer.second.as_ref().is_some_and(|s| !s.is_planned()) {
                 return Err(ConfigError::IntraRefresh("not with a second reference"));
+            }
+            if anchors_requested(&self.config.params) {
+                return Err(ConfigError::IntraRefresh(
+                    "not with anchors, which need key frames",
+                ));
             }
             if settings.period < MIN_REFRESH_PERIOD {
                 return Err(ConfigError::IntraRefresh("period below 2 frames"));

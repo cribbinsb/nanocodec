@@ -45,6 +45,7 @@ mod deblock;
 mod loop_filter;
 mod mc;
 mod mvpred;
+pub(crate) mod packet;
 pub(crate) mod params;
 mod picture;
 mod residual;
@@ -63,7 +64,7 @@ use std::collections::VecDeque;
 use nc_common::decode::{DecodeError, annex_b_units};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
-use nc_common::{BitDepths, ColourInfo, DecodedPicture, Picture, ShownPicture};
+use nc_common::{BitDepths, ColourInfo, DecodeLimits, DecodedPicture, Picture, ShownPicture};
 
 use self::core::Core;
 
@@ -117,6 +118,37 @@ impl Decoder {
             instance: Instance::Eight(Box::new(Core::new())),
             earlier: VecDeque::new(),
         }
+    }
+
+    /// Forget every picture and decode on from an IRAP picture, anywhere in the
+    /// stream, as a new decoder would: the parameter sets stay, and the picture
+    /// buffers for reuse.
+    pub fn restart(&mut self) {
+        self.earlier.clear();
+        match &mut self.instance {
+            Instance::Eight(core) => **core = core.restarted(),
+            Instance::High(core) => **core = core.restarted(),
+        }
+    }
+
+    /// Keep to `limits` from the next picture on
+    /// ([`DecodeError::LimitExceeded`]).
+    pub fn set_limits(&mut self, limits: DecodeLimits) {
+        with_core!(&mut self.instance, core => core.allowance.set_limits(limits));
+    }
+
+    /// The time of the packets that follow, any number the caller likes: each
+    /// picture they start carries it to the output
+    /// ([`nc_common::PacketTag::time`]).
+    pub fn set_time(&mut self, time: i64) {
+        with_core!(&mut self.instance, core => core.tag.time = time);
+    }
+
+    /// Whether the caller wants the pictures of the packets that follow (it
+    /// does until told otherwise). One it does not want is marked so in the
+    /// output ([`nc_common::PacketTag::wanted`]), or skipped when no other depends on it.
+    pub fn set_wanted(&mut self, wanted: bool) {
+        with_core!(&mut self.instance, core => core.tag.wanted = wanted);
     }
 
     /// Start collecting coding-tool analysis into `stats` (block records,
@@ -268,6 +300,26 @@ impl Decoder {
             self.change_sample_type()?;
         }
         with_core!(&mut self.instance, core => core.push_nal(nal))
+    }
+
+    /// Decode one access unit given as its NAL units (several are fine), at any
+    /// depth. Returns whether it holds a coded picture, `false` for parameter
+    /// sets alone; the pictures then due are [`Decoder::next_output`]'s.
+    /// # Errors
+    /// As [`Decoder::push_nal`], and [`DecodeError::MissingKey`] for a picture
+    /// before the first IRAP picture.
+    pub fn decode_access_unit(&mut self, units: &[&[u8]]) -> Result<bool, DecodeError> {
+        for unit in units {
+            self.push_nal(unit)?;
+        }
+        with_core!(&mut self.instance, core => core.finish_picture())?;
+        let codes_picture = units
+            .iter()
+            .any(|unit| (unit[0] >> 1) & 63 <= slice::nal::CRA);
+        if codes_picture && !with_core!(&self.instance, core => core.seen_irap()) {
+            return Err(DecodeError::MissingKey);
+        }
+        Ok(codes_picture)
     }
 
     /// An IRAP picture activates an SPS of the other sample type: output
