@@ -9,9 +9,9 @@
  * Every function returns an nc_status; nothing is thrown across this
  * interface, and an internal panic returns NC_ERROR_INTERNAL instead of
  * aborting (in the capi profile, which unwinds; a --release build aborts).
- * An encoder is not thread-safe: use one per thread.
+ * An encoder or decoder may be called from any thread, but only by one at a time.
  *
- * This header mirrors crates/nc-capi/src/ffi.rs and ffi_rtp.rs; tools/ci/capi_check.sh
+ * This header mirrors crates/nc-capi/src/ffi.rs, ffi_decoder.rs and ffi_rtp.rs; tools/ci/capi_check.sh
  * compiles and runs the example against it.
  */
 #ifndef NANOCODEC_H
@@ -194,7 +194,18 @@ nc_status nc_encoder_look_ahead(nc_encoder *encoder, const nc_frame *next);
  * first call already gives none unless the stream has a frame of delay. */
 nc_status nc_encoder_flush(nc_encoder *encoder, nc_packet *packet);
 
+/* Code the first frame given after this call as a key frame. With a frame of
+ * delay too: a frame that waits, or whose packet nc_encoder_next_packet still
+ * has, comes before it. Decoding can always begin at a key frame: every packet
+ * before it shows earlier frames, and none after it refers to one before it. */
 nc_status nc_encoder_request_keyframe(nc_encoder *encoder);
+
+/* Scheduled key frames are `frames` apart from now on (intra_period; at least 1),
+ * counted from the last key frame, scheduled or requested. The call asks for no
+ * key frame, but if `frames` have already passed the next frame is one. In
+ * frames of the nominal rate: with timestamps a time, frames / rate. Rate control
+ * follows. An error, and no change, for 0 or while intra refresh is on. */
+nc_status nc_encoder_set_key_interval(nc_encoder *encoder, uint32_t frames);
 
 /* Live bitrate change (also switches fixed-quantizer encoders to rate control). */
 nc_status nc_encoder_set_bitrate(nc_encoder *encoder, uint32_t target_kbps, uint32_t peak_kbps);
@@ -203,6 +214,14 @@ nc_status nc_encoder_set_bitrate(nc_encoder *encoder, uint32_t target_kbps, uint
  * change from the next frame on, e.g. a new bandwidth estimate. */
 nc_status nc_encoder_set_rate(nc_encoder *encoder, uint32_t target_kbps, uint32_t peak_kbps,
                               uint32_t buffer_ms);
+
+/* For recordings: hold the quality of `quantizer` (as nc_encoder_config's),
+ * whatever the content costs, up to max_kbps over any window_ms (ceiling:
+ * only content that costs more at the largest quantizer goes over it). From the
+ * next frame on, as often as wanted. Create the encoder with target_kbps 0;
+ * nc_encoder_set_rate returns to a target rate. Not with spatial layers. */
+nc_status nc_encoder_set_quality(nc_encoder *encoder, uint32_t quantizer, uint32_t max_kbps,
+                                 uint32_t window_ms);
 
 /* Receiver feedback, by nc_packet.index: decoded, or lost (the next frame
  * then recovers from the acknowledged long-term reference, or is a key). */
@@ -256,7 +275,8 @@ typedef enum nc_decode_outcome {
     NC_DECODED = 0,                  /* a new picture */
     NC_FROZEN_MISSING_REFERENCE = 1, /* an earlier frame was lost or refused */
     NC_FROZEN_MISSING_KEY = 2,       /* no key frame decoded yet */
-    NC_FROZEN_CORRUPT = 3            /* malformed or truncated packet */
+    NC_FROZEN_CORRUPT = 3,           /* malformed or truncated packet */
+    NC_FROZEN_LIMIT = 4              /* beyond nc_decoder_set_limits */
 } nc_decode_outcome;
 
 typedef struct nc_decode_result {
@@ -278,12 +298,80 @@ void nc_decoder_destroy(nc_decoder *decoder);
 /* Select the operating point (0..31 on AV1, e.g. 0..8 in L3T3; 0..2 on VP9). */
 nc_status nc_decoder_set_operating_point(nc_decoder *decoder, uint8_t operating_point);
 
+/* What the decoder may take from streams the caller does not trust; 0 = the
+ * codec's own bound. */
+typedef struct nc_decode_limits {
+    uint64_t picture_samples; /* most luma samples of a coded picture (width x height) */
+    uint64_t memory;          /* most bytes for pictures and per-block state, counted at
+                                 their worst case; the pictures lent by
+                                 nc_decoder_picture and fixed tables (below 8 MB)
+                                 come on top */
+    uint32_t kept_frames;     /* most earlier frames held while one is decoded */
+} nc_decode_limits;
+
+/* Keep to `limits` from the next packet on. A packet beyond them is
+ * NC_FROZEN_LIMIT, before anything is allocated for it. */
+nc_status nc_decoder_set_limits(nc_decoder *decoder, const nc_decode_limits *limits);
+
+/*
+ * Plain facts about a packet of any stream, ours or not, from its headers alone:
+ * nothing is decoded. The parser remembers the parameter sets it is given (H.264
+ * and HEVC parameter sets, AV1 sequence headers) and nothing else, so other
+ * packets may be left out between calls. Where the headers do not say, or name
+ * a parameter set not seen, the answer is "unknown", never a guess.
+ */
+typedef struct nc_packet_parser nc_packet_parser;
+
+/* Whether decoding can begin at the packet. */
+typedef enum nc_start {
+    NC_START_NO = 0,       /* the format marks no start here; an intra picture alone is none */
+    NC_START_KEY = 1,      /* yes, and every later packet decodes */
+    NC_START_OPEN_GOP = 2, /* yes, but later packets with pictures shown before this one's
+                              may not decode (HEVC CRA, an H.264 I picture with a recovery
+                              point, an AV1 key frame shown later) */
+    NC_START_UNKNOWN = 3
+} nc_start;
+
+/* Whether every later packet decodes the same without the packet. No VP9 packet
+ * is known to be droppable: the next frame may use its motion vectors. */
+typedef enum nc_droppable {
+    NC_DROPPABLE_NO = 0, /* it leaves something later packets may use */
+    NC_DROPPABLE_YES = 1,
+    NC_DROPPABLE_UNKNOWN = 2
+} nc_droppable;
+
+typedef struct nc_packet_info {
+    uint32_t start;         /* nc_start */
+    uint32_t droppable;     /* nc_droppable */
+    uint32_t width, height; /* of the picture shown, in pixels; 0 x 0: unknown or none */
+} nc_packet_info;
+
+/* `config` is the stream's configuration record (the payload of its avcC, hvcC,
+ * av1C or vpcC box, or Matroska's CodecPrivate); H.264 and HEVC packets then hold
+ * length-prefixed NAL units. NULL: none, and Annex B packets. */
+nc_status nc_packet_parser_create(uint32_t codec, const uint8_t *config, size_t config_size,
+                                  nc_packet_parser **out);
+void nc_packet_parser_destroy(nc_packet_parser *parser);
+
+/* One whole packet; NC_ERROR_FRAME when its framing is damaged. */
+nc_status nc_packet_parser_parse(nc_packet_parser *parser, const uint8_t *data, size_t size,
+                                 nc_packet_info *info);
+
 /* Decode packet `index` (nc_packet.index); `references` may be NULL when
  * `reference_count` is 0. A caller without the sender's index gives any number
  * that rises in display order, such as the unwrapped RTP timestamp. */
 nc_status nc_decoder_decode(nc_decoder *decoder, const uint8_t *data, size_t size,
                             uint64_t index, const uint64_t *references,
                             size_t reference_count, nc_decode_result *result);
+
+/* nc_decoder_decode for a packet needed only for later ones: its picture is never
+ * ready, and only the work that later pictures depend on is done. To fetch one
+ * picture of a stored stream, start at the key before it, decode the packets
+ * between so, then the picture's own with nc_decoder_decode, and call
+ * nc_decoder_release. */
+nc_status nc_decoder_decode_unshown(nc_decoder *decoder, const uint8_t *data, size_t size,
+                                    uint64_t index, const uint64_t *references,
+                                    size_t reference_count, nc_decode_result *result);
 
 /* The picture on screen, the newest one ready; NC_ERROR_FRAME before the first. In
  * a stream without a frame of delay it is the last packet's. */
@@ -303,6 +391,58 @@ nc_status nc_decoder_picture(const nc_decoder *decoder, nc_picture *picture);
  * never adds to the delay. A missing picture that arrives after all is not shown.
  */
 nc_status nc_decoder_next_picture(nc_decoder *decoder, nc_picture *picture);
+
+/* The colour a stream signals, as code points of ITU-T H.273 (CICP). 2:
+ * unspecified. */
+typedef struct nc_colour {
+    uint8_t primaries, transfer, matrix;
+    uint8_t full_range; /* 1: samples use 0..255; 0: 16..235 (chroma 16..240) */
+} nc_colour;
+
+/* The colour of `picture`, one the decoder gave since its last decode call. */
+nc_status nc_decoder_picture_colour(const nc_decoder *decoder, const nc_picture *picture,
+                                    nc_colour *colour);
+
+/*
+ * A region of a picture at a wanted size, in the caller's memory, as I420 or RGB.
+ * Making smaller filters (Lanczos-3), so that nothing aliases; a region at its own
+ * size is copied. It may lie anywhere, on odd positions too, and only its samples
+ * and the few around it that the filter reaches are read. Width and height scale
+ * independently. Keep a scaler for many pictures: it keeps its tables and scratch
+ * memory. One call at a time.
+ *
+ * Both calls return NC_ERROR_FRAME for a region that is empty or leaves the
+ * picture, and for an output that is empty, longer than 16384 on a side or whose
+ * stride is below its width; nothing is written then.
+ */
+typedef struct nc_scaler nc_scaler;
+
+typedef struct nc_region {
+    uint32_t x, y, width, height; /* luma samples */
+} nc_region;
+
+typedef enum nc_rgb_layout {
+    NC_RGB = 0, /* 3 bytes a pixel: R, G, B */
+    NC_RGBA = 1 /* 4: with an opaque alpha of 255 */
+} nc_rgb_layout;
+
+nc_status nc_scaler_create(nc_scaler **out);
+void nc_scaler_destroy(nc_scaler *scaler);
+
+/* `region` NULL: the whole picture. planes[0] holds `width` x `height` bytes,
+ * planes[1] and planes[2] half as many columns and rows, rounded up. */
+nc_status nc_scaler_i420(nc_scaler *scaler, const nc_picture *picture, const nc_region *region,
+                         uint32_t width, uint32_t height, uint8_t *const planes[3],
+                         const size_t strides[3]);
+
+/* `colour` (NULL: nothing signalled) makes the conversion: its matrix (BT.601,
+ * BT.709 or BT.2020; NC_ERROR_CONFIG for another) and range. An unspecified matrix
+ * is taken as BT.709 for a picture of more than 576 rows, else as BT.601. Primaries
+ * and transfer are not converted. `layout` is an nc_rgb_layout, `stride` the bytes
+ * between rows. */
+nc_status nc_scaler_rgb(nc_scaler *scaler, const nc_picture *picture, const nc_colour *colour,
+                        const nc_region *region, uint32_t width, uint32_t height, uint32_t layout,
+                        uint8_t *pixels, size_t stride);
 
 /* Make every waiting picture ready: they are due, or the stream has ended. */
 nc_status nc_decoder_release(nc_decoder *decoder);
