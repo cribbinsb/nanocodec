@@ -41,8 +41,9 @@ const HEIGHT: usize = 160;
 const SQUARE: usize = 32;
 const FRAMES: usize = 60;
 const KEY_PERIOD: u32 = 20;
-/// Pictures between anchors (`--anchors`).
-const ANCHORS: f32 = 5.;
+/// Pictures from one anchor of either kind to the next, and between those that read the key
+/// (`--anchors`).
+const ANCHORS: [f32; 2] = [5., 20.];
 const FPS: u32 = 25;
 const BITS_PER_SECOND: u64 = 1_000_000;
 const MICROS: u32 = 1_000_000;
@@ -133,7 +134,7 @@ struct Coded {
     data: Vec<u8>,
     pts: i64,
     key: bool,
-    anchor: bool,
+    kind: PacketKind,
     droppable: bool,
 }
 
@@ -141,8 +142,9 @@ struct Coded {
 fn encode<B: CodecBackend>(codec: Codec, delay: bool, anchors: bool) -> Result<Vec<Coded>> {
     let mut params = ParamOverrides::default().coding_every_frame();
     if anchors {
-        params.set("ltr.anchor_interval", ANCHORS);
-        params.set("ltr.anchor_max_interval", ANCHORS);
+        params.set("ltr.anchor_interval", ANCHORS[0]);
+        params.set("ltr.anchor_max_interval", ANCHORS[1]);
+        params.set("ltr.anchor_levels", 2.);
     }
     if delay {
         params.set("structure.delay_frames", 1.);
@@ -174,7 +176,13 @@ fn encode<B: CodecBackend>(codec: Codec, delay: bool, anchors: bool) -> Result<V
             packets.push(Coded {
                 pts: shows.timestamp_us,
                 key: shows.frame_type == FrameType::Key,
-                anchor: shows.anchor,
+                kind: if shows.anchor {
+                    PacketKind::Anchor
+                } else if shows.small_anchor {
+                    PacketKind::SmallAnchor
+                } else {
+                    PacketKind::Other
+                },
                 droppable: unit.disposable
                     || (layers > 1 && shows.temporal_layer + 1 == layers && !shows.context_saved),
                 data: unit.data,
@@ -207,10 +215,10 @@ fn cut(packets: &mut Vec<Coded>, start: usize, end: usize) -> Result<i64> {
     let index: Vec<PacketEntry> = (packets.iter())
         .map(|packet| PacketEntry {
             pts: packet.pts,
-            kind: match packet {
-                Coded { key: true, .. } => PacketKind::Key,
-                Coded { anchor: true, .. } => PacketKind::Anchor,
-                _ => PacketKind::Other,
+            kind: if packet.key {
+                PacketKind::Key
+            } else {
+                packet.kind
             },
         })
         .collect();

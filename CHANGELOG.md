@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.18.0 (2026-12-29)
+
+Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached
+to the GitHub release (x86_64 and aarch64) are PGO builds.
+
+**Check before upgrading:** `mux::PacketKind` has one more variant and `FrameMetadata` one more field.
+
+- **Small anchors between the anchors of a recording** (`ltr.anchor_levels=2`, every codec, off by default): they read the last anchor
+  alone, so with anchors 5 to 20 pictures apart no picture needs more than 7 decoded, not 21, for 1 to 2 % more bits on 24 camera clips
+  (3 to 5 % on body-worn ones). `FrameMetadata::small_anchor`, `PacketKind::SmallAnchor` and the `small_anchor` rows of `--anchor-log` mark
+  them; `mux::Clip::cut` uses them.
+- **Fixed: H.264 with a second reference and a frame of delay** could name the wrong second reference after an anchor or a recovery.
+
 ## 0.17.0 (2026-12-28)
 
 Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached

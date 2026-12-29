@@ -438,6 +438,8 @@ param_group! {
             "fewest frames between anchors (0 = off): inter pictures that predict from the last key frame alone, so that decoding can begin at the key and go on at any anchor; the pictures between read only the key and what follows their anchor; lower makes a wanted picture cheaper to reach, at more bits",
         anchor_max_interval: 0.0, [0.0, 600.0],
             "with `ltr.anchor_interval`, most frames between anchors, which come less often the more of the picture each has to code again (0 = four times `ltr.anchor_interval`; equal to it = always that many): lower bounds the pictures decoded to reach any one, at more bits where the picture moves",
+        anchor_levels: 1.0, [1.0, 2.0],
+            "with `ltr.anchor_interval`, 2 fills longer gaps between anchors with small ones, `ltr.anchor_interval` frames apart, which predict from the last anchor alone (1 = none): a picture is then reached from the key, an anchor, a small one and what follows it, at one more reference picture kept",
     }
 }
 

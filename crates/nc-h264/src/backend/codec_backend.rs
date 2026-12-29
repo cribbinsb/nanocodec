@@ -29,7 +29,7 @@ use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, DecisionParams, EncoderConfig, FramePlan,
     FrameType, KeptInter, KeptLeaf, Mv, PredictionMode, QuantParams, ReferenceChoice, RowFilter,
-    configured_long_term_slot, delays_output, uses_long_term_slot,
+    configured_long_term_slot, delays_output, kept_slots_end, uses_long_term_slot,
 };
 
 impl CodecBackend for H264Backend {
@@ -225,7 +225,11 @@ impl CodecBackend for H264Backend {
         let long_term = uses_long_term_slot(&config.params);
         // The long-term picture's slot follows the structure's.
         let structure_slots = configured_long_term_slot(config);
-        let long_term_slot = long_term.then_some(structure_slots);
+        let long_term_slots = if long_term {
+            structure_slots..kept_slots_end(config)
+        } else {
+            structure_slots..structure_slots
+        };
         let reordering = delays_output(&config.params);
         let mut params = StreamParams::new(config.width, config.height, config.frame_rate)
             .with_structure(config.temporal_layers, structure_slots)
@@ -275,7 +279,7 @@ impl CodecBackend for H264Backend {
                 tuning.scaling_list >= 0.5,
             ),
             slice: SliceKind::I,
-            references: StreamReferences::new(reordering, long_term_slot, structure_slots),
+            references: StreamReferences::new(reordering, long_term_slots, structure_slots),
             next_references: None,
             nal_ref_idc: NAL_REF_IDC_IDR,
             active_references: 1,

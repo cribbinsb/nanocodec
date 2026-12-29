@@ -199,6 +199,8 @@ pub(crate) struct Tools {
     /// long-term reference, `references.rs`):
     /// `sps_max_dec_pic_buffering_minus1` one more.
     pub long_term_slot: bool,
+    /// It also holds the last anchor, for small ones (`ltr.anchor_levels`): one more.
+    pub keeps_anchor: bool,
     /// Bits of the POC LSBs: [`POC_BITS`] or [`LONG_POC_BITS`].
     pub poc_bits: u32,
     /// `sps_long_term_ref_pics_flag`: the long-term reference
@@ -254,6 +256,7 @@ impl Default for Tools {
             lfnst: false,
             large_transforms: false,
             long_term_slot: false,
+            keeps_anchor: false,
             poc_bits: POC_BITS,
             long_term_refs: false,
             output_delay: false,
@@ -381,7 +384,7 @@ fn sps_layered_head(geometry: &Geometry, tools: Tools, level_idc: u32, layers: u
     if tools.output_delay {
         slots = slots.max(REORDERED_SLOTS);
     }
-    w.put_ue((slots + usize::from(tools.long_term_slot)) as u32);
+    w.put_ue((slots + usize::from(tools.long_term_slot) + usize::from(tools.keeps_anchor)) as u32);
     w.put_ue(u32::from(tools.output_delay)); // sps_max_num_reorder_pics
     w.put_ue(0); // max_latency_increase_plus1
     write_partitioning(&mut w, partitioning);

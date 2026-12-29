@@ -374,7 +374,7 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
             opt(
                 "--anchor-log",
                 "FILE",
-                "CSV of the key frames and anchors (ltr.anchor_interval): where a reader may begin.",
+                "CSV of the key frames, anchors and small anchors (ltr.anchor_interval, ltr.anchor_levels): where a reader may begin.",
             ),
             opt(
                 "--layer-md5",

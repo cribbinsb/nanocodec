@@ -304,6 +304,8 @@ pub struct StreamInfo {
     /// keeping one carry their own reference picture sets
     /// ([`SliceReferenceSet::Explicit`]).
     pub kept_slot: KeptSlot,
+    /// The last anchor is kept too, for small ones (`ltr.anchor_levels`).
+    pub keeps_anchor: bool,
     /// Pictures may be coded before the one shown just before them
     /// (`nc_encoder::delays_output`): slices carry their own reference picture
     /// sets and output lags coding by one picture.
@@ -340,7 +342,7 @@ impl StreamInfo {
         let largest = largest.unwrap_or(0) as u32;
         // A long-term or second reference is kept beside the structure's
         // pictures.
-        let kept = largest + u32::from(self.kept_slot.is_kept());
+        let kept = largest + u32::from(self.kept_slot.is_kept()) + u32::from(self.keeps_anchor);
         // A B picture has the anchor after it beside the one before.
         kept + u32::from(self.output_delay) + 1
     }

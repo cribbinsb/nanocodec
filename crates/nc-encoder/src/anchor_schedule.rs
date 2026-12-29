@@ -20,6 +20,12 @@
 //! - **A key** also comes once its age has cost its anchors that much bit by bit (a slow
 //!   change of light): what each cost beyond the cheapest this key allowed.
 //!
+//! With small anchors (`ltr.anchor_levels` 2), which read the last anchor, one of either kind
+//! comes every `shortest` pictures: an anchor once `longest` have passed since the last, else
+//! a small one. A new scene has its key at any picture. (Anchors placed by their cost over a
+//! small one came too often, 3 % more bits on the 24 clips: the costs are those of source
+//! pictures, and do not show how much finer than its source's match the last anchor is.)
+//!
 //! So the worst a changed scene costs is one key frame. (Motion that leaves nothing of the
 //! key and little to code from one picture to the next has a key every `longest` pictures.)
 //!
@@ -44,6 +50,8 @@ const KEY_PRICE: f64 = 1.5;
 pub(crate) enum Due {
     /// An anchor, or the next base-layer picture after it.
     Anchor,
+    /// Likewise a small anchor.
+    Small,
     /// Likewise a key frame.
     Key,
 }
@@ -54,8 +62,12 @@ pub(crate) struct AnchorSchedule {
     /// Fewest and most pictures from a key or anchor to the next.
     shortest: u64,
     longest: u64,
+    /// Whether small anchors fill longer gaps.
+    small: bool,
     /// Index of the last key or anchor.
     last: u64,
+    /// Index of the last key or anchor of either kind.
+    last_place: u64,
     /// Index of the last picture judged.
     judged: Option<u64>,
     /// What was decided, and the index of the picture it was decided on.
@@ -72,12 +84,27 @@ impl AnchorSchedule {
         Self {
             shortest,
             longest,
+            small: false,
             last: 0,
+            last_place: 0,
             judged: None,
             decided: None,
             cheapest: None,
             excess: 0.0,
         }
+    }
+
+    /// With small anchors between them.
+    pub fn with_small(self) -> Self {
+        Self {
+            small: true,
+            ..self
+        }
+    }
+
+    /// Whether picture `index` is at least a small anchor.
+    pub fn small_due(&self, index: u64) -> bool {
+        self.small && index >= self.last_place + self.shortest
     }
 
     /// Whether picture `index` is one to measure and [`Self::judge`].
@@ -106,7 +133,7 @@ impl AnchorSchedule {
         let cheapest = self.cheapest.map_or(anchor, |least| least.min(anchor));
         self.cheapest = Some(cheapest);
         let extra = (anchor - ordinary).max(0.0);
-        let affords = extra * self.longest as f64 <= KEY_SHARE * since as f64;
+        let affords = !self.small && extra * self.longest as f64 <= KEY_SHARE * since as f64;
         let last_chance = since >= self.longest;
         // What the next anchor would cost if it read this picture as its key.
         let renewed = if last_chance && !affords {
@@ -116,6 +143,7 @@ impl AnchorSchedule {
         };
         let new_scene = anchor - renewed > KEY_PRICE - anchor;
         if !(new_scene || affords || last_chance) {
+            self.decided = self.small_due(index).then_some((index, Due::Small));
             return;
         }
         self.excess += anchor - cheapest;
@@ -126,18 +154,24 @@ impl AnchorSchedule {
     /// What picture `index` is to be, if a base-layer one.
     pub fn due(&self, index: u64) -> Option<Due> {
         match self.decided {
+            // A small one that waited for the base layer until an anchor is due is that.
+            Some((_, Due::Small)) if index >= self.last + self.longest => Some(Due::Anchor),
             Some((from, due)) if index >= from => Some(due),
             // Never measured (it was not the next in order): at any cost.
             _ if index >= self.last + self.longest => Some(Due::Anchor),
+            _ if self.small_due(index) => Some(Due::Small),
             _ => None,
         }
     }
 
-    /// Picture `index` was coded as a key frame (`key`) or an anchor.
-    pub fn coded(&mut self, index: u64, key: bool) {
-        self.last = index;
+    /// Picture `index` was coded as a key frame or an anchor of either kind.
+    pub fn coded(&mut self, index: u64, place: Due) {
+        self.last_place = index;
         self.decided = None;
-        if key {
+        if place != Due::Small {
+            self.last = index;
+        }
+        if place == Due::Key {
             self.cheapest = None;
             self.excess = 0.0;
         }
@@ -159,8 +193,16 @@ mod tests {
 
     /// The keys and anchors of `pictures` after a key, each measured as `at` says.
     fn places(pictures: u64, at: impl Fn(u64) -> (f64, f64)) -> Vec<(u64, Due)> {
-        let mut schedule = AnchorSchedule::new(5, 20);
-        schedule.coded(0, true);
+        run(AnchorSchedule::new(5, 20), pictures, at)
+    }
+
+    /// The same of `schedule`.
+    fn run(
+        mut schedule: AnchorSchedule,
+        pictures: u64,
+        at: impl Fn(u64) -> (f64, f64),
+    ) -> Vec<(u64, Due)> {
+        schedule.coded(0, Due::Key);
         let mut out = Vec::new();
         for index in 1..=pictures {
             if schedule.considers(index) {
@@ -168,11 +210,31 @@ mod tests {
                 schedule.judge(index, Some(costs(ordinary, anchor)));
             }
             if let Some(due) = schedule.due(index) {
-                schedule.coded(index, due == Due::Key);
+                schedule.coded(index, due);
                 out.push((index, due));
             }
         }
         out
+    }
+
+    #[test]
+    fn small_anchors_fill_the_gaps() {
+        let small = || AnchorSchedule::new(5, 20).with_small();
+        for costs in [(0.02, 0.05), (0.4, 0.9)] {
+            let places = run(small(), 45, |_| costs);
+            let expected = (5..=45).step_by(5).map(|at| match at % 20 {
+                0 => (at, Due::Anchor),
+                _ => (at, Due::Small),
+            });
+            assert!(places.iter().copied().eq(expected), "{places:?}");
+        }
+        let new_scene = |index| match index {
+            0..32 => (0.02, 0.05),
+            32 => (1.0, 1.0),
+            _ => (0.02, 1.0),
+        };
+        let places = run(small(), 40, new_scene);
+        assert!(places.contains(&(33, Due::Key)), "{places:?}");
     }
 
     #[test]

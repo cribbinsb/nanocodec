@@ -317,7 +317,7 @@ impl CodecBackend for HevcBackend {
                 width,
                 height,
                 if info.explicit_reference_sets() {
-                    configured_long_term_slot(config) + 1
+                    nc_encoder::kept_slots_end(config)
                 } else {
                     reference_slots(config.temporal_layers)
                 },

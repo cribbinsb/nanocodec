@@ -76,7 +76,7 @@
 //! # Recordings
 //!
 //! For video that is stored and read at any moment, `ltr.anchor_interval` makes key frames
-//! rare and keeps every picture quick to reach; `mux::Clip` names the packets a still or a
+//! rare and keeps every picture quick to reach (quicker with `ltr.anchor_levels` 2); `mux::Clip` names the packets a still or a
 //! clip needs. The example `stored_clip` records, takes a still and cuts a clip; the guide
 //! is `docs/stored-video.md`.
 //!

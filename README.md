@@ -211,6 +211,8 @@ nanocodec encode --codec av1 --preset faster --input camera.yuv --width 1280 --h
 ```
 
 - **Adaptive:** anchors come often where little changes, further apart where the picture moves, and a new scene gets a new key.
+- **Quicker still:** `ltr.anchor_levels=2` adds small anchors between them: at most 7 pictures decoded for any still in this
+  setting, not 21, for 1 to 2% more bits (3 to 5% on body-worn cameras).
 - **Gain:** on 24 camera clips at 5 pictures a second, AV1 `faster` took 19.0% fewer bits than with a key every 4 seconds
   (PSNR; fixed cameras 30.7%, body-worn 1.1%), and decoded 5.8 pictures on average to show one instead of 10.4.
 - **Clips without coding again:** the Rust muxer picks the packets a clip needs and hides those that are only decoded.

@@ -1,0 +1,13 @@
+pass     jm_base_aso                                 0.01s
+pass     jm_base_fmo_dispersed_aso                   0.01s
+pass     jm_base_redundant                           0.01s
+pass     jm_ext_dp_aso                               0.01s
+pass     jm_ext_dp_b                                 0.01s
+pass     jm_ext_dp_cip                               0.01s
+pass     jm_ext_dp_slices                            0.01s
+pass     jm_ext_si                                   0.01s
+
+Baseline                 progressive  3/3
+Extended                 progressive  5/5
+
+h264-jm: 8/8 streams match the reference decoder (8-bit 8/8) [Baseline 3/3; Extended 5/5]

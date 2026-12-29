@@ -43,7 +43,7 @@ fn max_listed_distance(poc_bits: u32) -> u32 {
 
 /// RPL0 entries a picture lists: its reference, the T0 picture and the
 /// long-term slot's picture.
-pub(crate) const MAX_LISTED: usize = 3;
+pub(crate) const MAX_LISTED: usize = 4;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Syntax {
@@ -67,7 +67,7 @@ pub(crate) struct Syntax {
 }
 impl Syntax {
     pub const FLAT: Self = Self {
-        distances: [1, 0, 0],
+        distances: [1, 0, 0, 0],
         long_term: [false; MAX_LISTED],
         count: 1,
         active: 1,
@@ -113,8 +113,9 @@ pub(crate) struct References {
     names_long_term: bool,
     /// The current picture is an inter picture (an intra one is an IDR).
     inter: bool,
-    /// The stream has a frame of delay (`headers::Tools::output_delay`).
-    output_delay: bool,
+    /// The lists name every picture the engine keeps (`FrameReferences::kept`): in a stream
+    /// with a frame of delay (`headers::Tools::output_delay`) or small anchors.
+    lists_kept: bool,
 }
 impl References {
     /// References of a temporal structure, with the engine's long-term
@@ -132,13 +133,13 @@ impl References {
                 long_term_refs,
                 ..Syntax::FLAT
             },
-            pocs: vec![0; slots + usize::from(long_term)],
+            pocs: vec![0; slots + usize::from(long_term) + usize::from(tools.keeps_anchor)],
             poc_bits,
             long_term_slot,
             long_term_poc: None,
             names_long_term: false,
             inter: false,
-            output_delay: tools.output_delay,
+            lists_kept: tools.output_delay || tools.keeps_anchor,
         }
     }
     pub fn begin(&mut self, plan: FrameReferences, poc: u16, inter: bool) {
@@ -149,7 +150,7 @@ impl References {
         let distance_to = |slot: usize| u32::from(poc.wrapping_sub(self.pocs[slot])) & lsb_mask;
         let distance = if inter { distance_to(slot) } else { 1 };
         self.syntax = Syntax {
-            distances: [distance, 0, 0],
+            distances: [distance, 0, 0, 0],
             long_term: [false; MAX_LISTED],
             count: 1,
             active: 1,
@@ -163,8 +164,8 @@ impl References {
         if !inter {
             return;
         }
-        if self.output_delay {
-            self.list_delayed(poc);
+        if self.lists_kept {
+            self.list_kept(poc);
             return;
         }
         // A top-layer picture using T1 must retain T0 for the next base
@@ -227,11 +228,11 @@ impl References {
     }
 
     /// The lists of the inter picture at `poc` in a stream with a frame of
-    /// delay, its reference listed: the second reference, active, or the
+    /// delay or small anchors, its reference listed: the second reference, active, or the
     /// following picture in RPL1, then what later pictures still read and
     /// this one does not replace. The long-term reference's picture is a long-term
     /// entry once the structure neither reads nor keeps it.
-    fn list_delayed(&mut self, poc: u16) {
+    fn list_kept(&mut self, poc: u16) {
         let plan = self.plan;
         let lsb_mask = (1u32 << self.poc_bits) - 1;
         let back = |held: u16| u32::from(poc.wrapping_sub(held)) & lsb_mask;
@@ -463,8 +464,8 @@ mod tests {
         refs.commit(6);
         // A top-layer picture lists its reference, T0 and the long-term one.
         refs.begin(plan(1, SlotMask::NONE), 7, true);
-        assert_eq!(refs.syntax.distances, [1, 3, 7]);
-        assert_eq!(refs.syntax.long_term, [false, false, true]);
+        assert_eq!(refs.syntax.distances, [1, 3, 7, 0]);
+        assert_eq!(refs.syntax.long_term, [false, false, true, false]);
         assert_eq!((refs.syntax.count, refs.syntax.active), (3, 1));
         refs.commit(7);
         // A recovery picture predicts from the long-term slot and lists none

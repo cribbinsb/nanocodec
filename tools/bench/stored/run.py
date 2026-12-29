@@ -91,25 +91,28 @@ def quality_arms(fixed: dict) -> list[dict]:
     return [quality("quality", loose), quality("quality-tight", tight)]
 
 
-#: `--anchors`: seconds between keys, and fewest and most between anchors (0: none).
-ANCHOR_LAYOUTS = ((KEY_SECONDS, 0, 0), (16, 0, 0), (16, 1, 1), (16, 2, 2), (16, 4, 4), (16, 1, 2), (16, 1, 4), (32, 1, 4))
+#: `--anchors`: seconds between keys, fewest and most between anchors (0: none), and
+#: `ltr.anchor_levels` where it is not 1.
+ANCHOR_LAYOUTS = ((KEY_SECONDS, 0, 0), (16, 0, 0), (16, 1, 1), (16, 2, 2), (16, 4, 4), (16, 1, 2), (16, 1, 4), (32, 1, 4),
+                  (16, 1, 4, 2), (32, 1, 4, 2), (32, 1, 8, 2))
 #: The rungs they are compared at.
 ANCHOR_RUNGS = FOCUS + (("av1", "medium"),)
 
 
 #: The layouts compared in the rate modes too.
-ANCHOR_RATE_LAYOUTS = ((KEY_SECONDS, 0, 0), (16, 0, 0), (16, 1, 1), (16, 1, 4))
+ANCHOR_RATE_LAYOUTS = ((KEY_SECONDS, 0, 0), (16, 0, 0), (16, 1, 1), (16, 1, 4), (16, 1, 4, 2))
 
 
-def anchor_extra(fewest: int, most: int) -> list[str]:
+def anchor_extra(fewest: int, most: int, levels: int = 1) -> list[str]:
     """The options of anchors `fewest` to `most` seconds apart (0: none)."""
     return ["--param", f"ltr.anchor_interval={fewest * FPS}",
-            "--param", f"ltr.anchor_max_interval={most * FPS}"] if fewest else []
+            "--param", f"ltr.anchor_max_interval={most * FPS}",
+            "--param", f"ltr.anchor_levels={levels}"] if fewest else []
 
 
-def anchor_name(fewest: int, most: int) -> str:
+def anchor_name(fewest: int, most: int, levels: int = 1) -> str:
     """Such an arm's mode."""
-    return f"anchor{fewest}-{most}" if fewest else ""
+    return f"anchor{fewest}-{most}" + "+small" * (levels - 1) if fewest else ""
 
 
 def anchor_arms() -> list[dict]:
@@ -173,13 +176,16 @@ def psnr_yuv(log: Path, width: int, height: int) -> tuple[float, list[float]]:
 
 
 def pictures_decoded(marks: Path, sizes: list[int]) -> list[int]:
-    """Pictures decoded to show each input: its key, its last anchor and those coded after it."""
-    out, needed = [], 0
+    """Pictures decoded to show each input: its key, its last anchor, a small one after that,
+    and those coded after it."""
+    out, needed, reached = [], 0, 0
     with marks.open() as rows:
         kinds = {int(row["frame"]): row["kind"] for row in csv.DictReader(rows)}
     for at, size in enumerate(sizes):
         if at in kinds:
-            needed = 1 if kinds[at] == "key" else 2
+            if kinds[at] != "small_anchor":
+                reached = 1 if kinds[at] == "key" else 2
+            needed = reached + (kinds[at] == "small_anchor")
         elif size:
             needed += 1
         out.append(needed)

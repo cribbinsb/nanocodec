@@ -63,6 +63,8 @@ both standard decoders and our own (nceval.conformance.gate_stream):
     anchors  rare keys with anchors between them (`ltr.anchor_interval`), medium: every
              decoder is also given each key with the stream from a later anchor on, all
              between the two left out, and shows the same pictures (`anchor_start_fault`)
+    smallanchors  the same with small anchors (`ltr.anchor_levels` 2), which read the last
+             anchor: it is given too
     refresh  intra refresh instead of periodic keys, in CBR (not VP9/AV2)
     refreshloss  `refresh` without frame holds, one coded unit left out: every
              standard decoder that decodes on past a lost reference shows the
@@ -313,6 +315,9 @@ DELAYED_KEYS = ("--keyframe", "5", "--keyframe", "6", "--keyframe", "40",
 # The `anchors` case: the furthest a picture that is no anchor reads its key from is the
 # LONGEST_STEP pictures of a layered mini-GOP.
 ANCHORS_KEY_PERIOD, ANCHOR_INTERVAL, LONGEST_STEP = 48, 10, 4
+# The `smallanchors` case: pictures from one anchor of either kind to the next, and the most
+# between those that read the key.
+SMALL_ANCHOR_INTERVAL, FAR_ANCHOR_INTERVAL = 5, 20
 # Pictures from one base-layer picture to the next in layered pairs, the longest pattern.
 LAYERED_PAIRS_PERIOD = 4
 # `refreshloss` with a frame of delay, by B pattern (`TemporalPattern`'s codes, or drawn).
@@ -356,7 +361,8 @@ class Case:
         if self.kind.startswith("switch"):
             return SWITCH
         return {"large": LARGE, "patterns": PATTERNS, "delayed": PATTERNS,
-                "delayedkeys": PATTERNS, "anchors": PATTERNS, "still": STILL,
+                "delayedkeys": PATTERNS, "anchors": PATTERNS,
+                "smallanchors": PATTERNS, "still": STILL,
                 "stillqp": STILL, "farqp": FLICKER,
                 "widefarqp": FLICKER_WIDE}.get(self.kind, SMALL)
 
@@ -451,6 +457,10 @@ class Case:
             "anchors": ["--bitrate", kbps(MID_BPP), "--intra-period", str(ANCHORS_KEY_PERIOD),
                         "--param", f"ltr.anchor_interval={ANCHOR_INTERVAL}",
                         "--param", f"ltr.anchor_max_interval={ANCHOR_INTERVAL}"],
+            "smallanchors": ["--bitrate", kbps(MID_BPP), "--intra-period", str(ANCHORS_KEY_PERIOD),
+                             "--param", f"ltr.anchor_interval={SMALL_ANCHOR_INTERVAL}",
+                             "--param", f"ltr.anchor_max_interval={FAR_ANCHOR_INTERVAL}",
+                             "--param", "ltr.anchor_levels=2"],
             "refresh": ["--bitrate", kbps(MID_BPP), "--intra-refresh", str(REFRESH_PERIOD)],
             # Every input coded, so each coded unit is one reconstructed picture.
             "refreshloss": ["--bitrate", kbps(MID_BPP), "--intra-refresh", str(REFRESH_PERIOD),
@@ -520,7 +530,7 @@ def cases(codecs: list[Codec]) -> list[Case]:
             if spatial_layers(codec, preset) == 1
             for kind in kinds
             if not (kind.startswith("refresh") and codec in NO_INTRA_REFRESH)]
-    base += [Case(codec, MEDIUM, kind) for codec in codecs for kind in ("timed", "anchors")]
+    base += [Case(codec, MEDIUM, kind) for codec in codecs for kind in ("timed", "anchors", "smallanchors")]
     base += [Case(codec, MEDIUM, "layerssecond") for codec in codecs
              if codec in SECOND_REFERENCE_WITH_LAYERS_CODECS]
     base += [Case(codec, MEDIUM, f"contextchain{layers}") for codec in codecs
@@ -719,7 +729,7 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
     if case.kind == "delayedkeys" and (fault := key_start_fault(
             case, stream, rate_log, result.gate.frame_hashes, binary, paths)):
         return Outcome(case, False, fault, repro)
-    if case.kind == "anchors" and (fault := anchor_start_fault(
+    if case.kind in ("anchors", "smallanchors") and (fault := anchor_start_fault(
             case, stream, rate_log, result.gate.frame_hashes, binary, paths)):
         return Outcome(case, False, fault, repro)
     if layer_md5 is not None:
@@ -753,14 +763,23 @@ def anchor_start_fault(case: Case, stream: Path, rate_log: Path, hashes: list[st
                        binary: Path, paths: Paths) -> str:
     """What is wrong where a decoder goes from a key of `stream` straight to an anchor after
     it ("": nothing), as `key_start_fault`. An anchor is a picture that reads its key alone,
-    from further than any other does."""
+    from further than any other does; a small one reads the last anchor so (and the key, where
+    pictures have a second reference)."""
     rows = coded_rows(rate_log)
-    parts, key = [], 0
+    parts, key, anchor = [], 0, 0
     for at, row in enumerate(rows):
         if row["type"] == "Key":
-            key = at
-        elif at - key > LONGEST_STEP and picture_references(row) == [picture_index(rows[key])]:
+            key = anchor = at
+            continue
+        reads = set(picture_references(row))
+        if reads == {picture_index(rows[key])} and at - key > LONGEST_STEP:
+            anchor = at
             parts.append([key, *range(at, len(rows))])
+        elif (at - anchor > LONGEST_STEP and picture_index(rows[anchor]) in reads
+              and reads <= {picture_index(rows[key]), picture_index(rows[anchor])}):
+            parts.append([key, anchor, *range(at, len(rows))])
+    if case.kind == "smallanchors" and sum(part[2] > part[1] + 1 for part in parts) < 2:
+        return "hardly any small anchors, so little was checked"
     if len(parts) < 2 * (ANCHORS_KEY_PERIOD // ANCHOR_INTERVAL - 1):
         return f"only {len(parts)} anchors, so little was checked"
     return parts_fault(case, stream, len(rows), hashes, parts, binary, paths)

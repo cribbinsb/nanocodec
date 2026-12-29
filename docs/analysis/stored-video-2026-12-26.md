@@ -146,3 +146,52 @@ block choices of a whole key frame, held until it is written.
 A pool shared by encoders on one thread could save the last column at most, for every encoder but one, and
 never the references. Not built: it needs a new interface through every codec, and for H.264 saves nothing
 to speak of. Worth another look if hundreds of HEVC or AV1 streams have to fit in one machine.
+
+## Where fixed anchors cost bits (2026-12-28)
+
+A user report: at a held quality, anchors at a fixed one-second spacing made four crowd clips and two
+body-worn ones larger than a key every 4 s. Reproduced on nine of its clips (diagnosis only, nothing is tuned
+on them): AV1 Faster, 5 pictures/s, `--quality` 90 to 140 under 4 Mbit/s, no holds, the first 60 s at most,
+luma-PSNR BD-rate against a key every 4 s. "Decoded": pictures decoded for one still, mean and most.
+
+| Layout (key at most every 32 s) | Crowds (4) | Body-worn (2) | Quiet cameras (3) | Decoded |
+|---|---|---|---|---|
+| No anchors | -6.0 to -2.9 % | -4.5, +1.6 % | -67 to -62 % | 73.5 (160) |
+| Anchor every 4 s | -2.9 to +0.6 % | -0.1, +1.8 % | -54 to -47 % | 11.3 (21) |
+| Anchors 1 to 4 s | -1.4 to +2.7 % | +2.2, +8.1 % | -62 to -46 % | 6.4 (21) |
+| Anchor every 1 s | +4.0 to +10.8 % | +11.0, +11.1 % | -62 to -48 % | 3.9 (6) |
+| Anchor every 4 s, two temporal layers | +6.6 to +16.0 % | +11.0, +16.4 % | -56 to -54 % | 6.8 (12) |
+
+- **Cause:** on the busy clips an ordinary picture already costs 16 to 28 % of a key, so rare keys save little,
+  and an anchor costs 30 to 60 % of one.
+- **Two levels of anchor** (small ones reading the last large one) were first dismissed here on an estimate of
+  size alone. That was wrong: measured, they are worth having (next section).
+- **Quiet cameras:** at `--quality 120` an unchanged picture costs 230 to 360 bytes; keys are 58 to 81 % of the
+  bytes, and dropping four ordinary pictures in five would save 7 to 13 %. A key gap above 32 s did not help on
+  two five-minute recordings (-2 % and +5 % bytes): the schedule renews the key sooner, and
+  `MAX_REFERENCE_AGE` ends it at 256 pictures in any case.
+
+## Two levels of anchor (2026-12-29)
+
+`ltr.anchor_levels` 2: an anchor from the key every `ltr.anchor_max_interval` pictures, and between them small
+anchors from the last anchor every `ltr.anchor_interval`. The same 24 clips, fixed quantizer, PSNR BD-rate against a
+key every 4 s; "Decoded" is mean and most pictures for one still.
+
+| Key at most every, anchors | Decoded | AV1 `faster` | AV1 `medium` | H.264 `veryfast` |
+|---|---|---|---|---|
+| 16 s, every 1 s | 3.9 (6) | -15.0 % | -12.5 % | -9.4 % |
+| 16 s, 1 to 4 s | 5.8 (21) | -19.0 % | -15.8 % | -11.7 % |
+| 16 s, every 4 s + small every 1 s | 4.4 (7) | -18.0 % | -13.9 % | -10.6 % |
+| 32 s, 1 to 4 s | 6.2 (21) | -20.8 % | -17.1 % | -12.3 % |
+| 32 s, every 4 s + small every 1 s | 4.5 (7) | -19.8 % | -15.1 % | -10.5 % |
+| 32 s, every 8 s + small every 1 s | 4.5 (7) | -19.0 % | -14.0 % | -9.0 % |
+
+- **Against an anchor every 1 s** (16 s keys, nearly the same decoding): 3.3 % smaller in AV1 `faster` (21 of 24 clips),
+  1.3 % in AV1 `medium` (13), 1.4 % in H.264 (15). One clip, `pool_otw_homes_00168`, is 15 to 17 % larger in
+  AV1; why was not established.
+- **Against 1 to 4 s:** 1 to 2 % larger on average, for a third of the decoding at worst. Body-worn clips pay 3 to
+  5 % more.
+- **Placing anchors by cost, tried first:** an anchor in place of a small one wherever the source pictures said the
+  difference paid off. Worse with a 4 s spacing (AV1 `faster`, 32 s keys: -16.5 %) and level with an 8 s one
+  (-19.4 %). The fixed rule is simpler and keeps the better 4 s result.
+- **CPU:** measured on a shared box with other work running, so no figure is given.

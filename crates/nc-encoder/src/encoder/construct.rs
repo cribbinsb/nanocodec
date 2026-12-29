@@ -27,8 +27,8 @@ use crate::in_frame_rate::InFrameRate;
 use crate::inheritance::Inheritance;
 use crate::key_clock::KeyClock;
 use crate::ltr::{
-    LongTermReference, anchors_requested, configured_long_term_slot, long_term_feedback_requested,
-    reference_reach,
+    LongTermReference, anchors_requested, configured_long_term_slot, kept_slots_end,
+    long_term_feedback_requested, reference_reach, small_anchors_requested,
 };
 use crate::moving_camera::MovingCamera;
 use crate::noise_skip::NoiseMap;
@@ -620,7 +620,7 @@ pub(super) fn long_term_reference<B: CodecBackend>(
         ));
     }
     let slot = configured_long_term_slot(config);
-    if slot >= MAX_REFERENCE_SLOTS {
+    if kept_slots_end(config) > MAX_REFERENCE_SLOTS {
         return Err(ConfigError::LongTermReference(
             "no reference slot left beside this many temporal layers",
         ));
@@ -640,7 +640,12 @@ pub(super) fn long_term_reference<B: CodecBackend>(
         ));
     }
     let ltr = if anchors > 0 {
-        LongTermReference::with_anchors((anchors, longest), slot, config.intra_period)
+        let ltr = LongTermReference::with_anchors((anchors, longest), slot, config.intra_period);
+        if small_anchors_requested(&config.params) {
+            ltr.with_small_anchors()
+        } else {
+            ltr
+        }
     } else {
         LongTermReference::new(interval, slot, config.intra_period)
     };
@@ -658,11 +663,7 @@ pub(super) fn pool_slots(
     config: &EncoderConfig,
     long_term: bool,
 ) -> usize {
-    let long_term_slots = if long_term {
-        configured_long_term_slot(config) + 1
-    } else {
-        1
-    };
+    let long_term_slots = if long_term { kept_slots_end(config) } else { 1 };
     structure.slot_count().max(long_term_slots)
 }
 
@@ -727,7 +728,7 @@ pub(super) fn context_chain<B: CodecBackend>(
     config: &EncoderConfig,
     layers: &LayerParams,
 ) -> Option<ContextChain> {
-    let slot = configured_long_term_slot(config) + 1;
+    let slot = kept_slots_end(config);
     (B::CONTEXT_CHAIN.provided() && config.temporal_layers > 1 && slot < MAX_REFERENCE_SLOTS).then(
         || {
             ContextChain::new(

@@ -18,7 +18,12 @@ pub enum PacketKind {
     /// The last key alone, and nothing after it needs what lies between
     /// (`nc_encoder::FrameMetadata::anchor`). The stream does not say so: keep the mark.
     Anchor,
-    /// The packets before it, from the last anchor or key on.
+    /// The last anchor (or key, where none came after it) and that one's key, alone; nothing
+    /// after it needs what lies between (`nc_encoder::FrameMetadata::small_anchor`). A store
+    /// that does not keep this mark may call it [`Self::Other`]: its clips are right, and
+    /// longer to decode.
+    SmallAnchor,
+    /// The packets before it, from the last anchor of either kind or key on.
     Other,
 }
 
@@ -35,6 +40,8 @@ pub struct PacketEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clip {
     key: usize,
+    /// The anchor a small one that the clip goes on from reads.
+    anchor: Option<usize>,
     rest: Range<usize>,
     /// When the first picture to show is shown; those before it are only decoded.
     pub start: i64,
@@ -82,7 +89,9 @@ impl Clip {
             (index[..=first].iter()).rposition(|entry| entry.kind == kind && entry.pts <= start)
         };
         let key = last(PacketKind::Key)?;
-        let resumes = last(PacketKind::Anchor).map_or(key + 1, |anchor| anchor.max(key + 1));
+        let anchor = last(PacketKind::Anchor).filter(|&anchor| anchor > key);
+        let small = last(PacketKind::SmallAnchor).filter(|&small| small > anchor.unwrap_or(key));
+        let resumes = small.or(anchor).unwrap_or(key + 1);
         let after = (index.iter())
             .rposition(|entry| entry.pts < to)
             .map_or(first, |at| at.max(first))
@@ -94,6 +103,7 @@ impl Clip {
             .min();
         Some(Self {
             key,
+            anchor: anchor.filter(|_| small.is_some()),
             rest: resumes..after,
             start,
             end,
@@ -102,7 +112,9 @@ impl Clip {
 
     /// The clip's packets, as places in the index, in decoding order.
     pub fn packets(&self) -> impl Iterator<Item = usize> + use<> {
-        iter::once(self.key).chain(self.rest.clone())
+        iter::once(self.key)
+            .chain(self.anchor)
+            .chain(self.rest.clone())
     }
 }
 
@@ -110,7 +122,7 @@ impl Clip {
 mod tests {
     use super::*;
 
-    /// Packets of `kinds` (`K`, `A`, others) shown at `times`.
+    /// Packets of `kinds` (`K`, `A`, `S` a small one, others) shown at `times`.
     fn index(kinds: &str, times: &[i64]) -> Vec<PacketEntry> {
         assert_eq!(kinds.len(), times.len());
         (kinds.chars().zip(times))
@@ -119,6 +131,7 @@ mod tests {
                 kind: match kind {
                     'K' => PacketKind::Key,
                     'A' => PacketKind::Anchor,
+                    'S' => PacketKind::SmallAnchor,
                     _ => PacketKind::Other,
                 },
             })
@@ -139,6 +152,17 @@ mod tests {
         assert_eq!(cut(&stored, 60, 99), (vec![6, 7], 60, None));
         assert_eq!(cut(&stored, 10, 20), (vec![0, 1], 10, Some(20)));
         assert_eq!(cut(&stored, 50, 70), (vec![0, 4, 5, 6], 50, Some(70)));
+    }
+
+    #[test]
+    fn a_small_anchor_brings_the_anchor_it_reads() {
+        let times: Vec<i64> = (0..11).collect();
+        let stored = index("K.S.A.S.K.S", &times);
+        assert_eq!(cut(&stored, 7, 8), (vec![0, 4, 6, 7], 7, Some(8)));
+        assert_eq!(cut(&stored, 5, 6), (vec![0, 4, 5], 5, Some(6)));
+        // No anchor since the key: the small one reads the key.
+        assert_eq!(cut(&stored, 3, 4), (vec![0, 2, 3], 3, Some(4)));
+        assert_eq!(cut(&stored, 10, 11), (vec![8, 10], 10, None));
     }
 
     #[test]

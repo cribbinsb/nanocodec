@@ -1,0 +1,5 @@
+building the SIMD128, relaxed and scalar modules (web profile; logs /home/ubuntu/ncbox/trees/rel17-65bc3a61/target/web-{simd128,relaxed,scalar}.log)
+built the simd128 module (+371s)
+built the relaxed module (+371s)
+built the scalar module (+371s)
+Built web/pkg, web/pkg/relaxed and web/pkg/scalar. Serve with: python3 -m http.server 8765 --bind 127.0.0.1 --directory web

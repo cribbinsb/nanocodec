@@ -54,6 +54,11 @@ picture against the picture before it, against the key, and alone:
   one key. If the change comes right after a key it can take until the greatest spacing.
 - **The light changes slowly:** once the key's age has cost its anchors as much as a key, it is renewed.
 
+**Two levels** (`ltr.anchor_levels=2`) bound the wait much more tightly. Anchors then come at the greatest spacing, and *small
+anchors* fill the gaps at the least spacing. A small anchor reads the last anchor and nothing else, so it costs less than one
+that reads the older key. To show picture 47, with 5 and 20 as the spacings, a reader decodes the key (0), the anchor (40), the
+small anchor (45), 46 and 47: 5 pictures.
+
 It works in all six codecs, is off by default, and needs nothing from the decoder: the streams are standard ones.
 
 ## Record
@@ -71,15 +76,17 @@ nanocodec encode --codec av1 --preset faster --input camera.yuv --width 1280 --h
 |---|---|
 | `ltr.anchor_interval` | Least pictures between anchors; 0 (the default) is no anchors |
 | `ltr.anchor_max_interval` | Most pictures between anchors. It bounds the wait for any picture. 0 (the default) is four times the least; equal to the least gives a fixed spacing |
+| `ltr.anchor_levels` | 2 fills the gaps with small anchors, `ltr.anchor_interval` apart. 1 is the default. With 5 and 20, no picture needs more than 7 decoded, against 21 |
 | `--intra-period` | Most pictures between keys, at most 255 with anchors |
 | `--quality`, `--max-bitrate` | Hold a quality instead of a bitrate, under a ceiling. The better mode for recordings: a set bitrate gains little from anchors |
-| `--anchor-log` | A CSV of the keys and anchors, by input picture |
+| `--anchor-log` | A CSV of the keys (`key`), anchors (`anchor`) and small anchors (`small_anchor`), by input picture |
 
-**Keep the marks.** The stream does not say which pictures are anchors. In Rust they are `FrameMetadata::anchor`; with the
+**Keep the marks.** The stream does not say which pictures are anchors. In Rust they are `FrameMetadata::anchor` and `FrameMetadata::small_anchor`; with the
 command line, `--anchor-log`. The C API can turn anchors on but does not give the marks yet.
 
-**Keep the index.** For each packet store its place and size in the file, its time, and whether it is a key, an anchor or
-neither. An input that is like the one before may give no packet at all: the picture before stays on show.
+**Keep the index.** For each packet store its place and size in the file, its time, and whether it is a key, an anchor, a
+small anchor or none of these. A reader that takes a small anchor for an ordinary picture is still right, only slower; one that
+takes it for an anchor shows wrong pictures. An input that is like the one before may give no packet at all: the picture before stays on show.
 
 ## Take a still
 
@@ -107,7 +114,7 @@ program is [`stored_clip.rs`](../crates/nanocodec/examples/stored_clip.rs)
 
 ## Cut a clip
 
-A clip is a copy of packets: the key, the last anchor before its first picture, and everything from there to its end. The
+A clip is a copy of packets: the key, the last anchor before its first picture, the last small one after that, and everything from there to its end. The
 pictures before the first wanted one have to be decoded but not shown. MP4 has a standard way to say so, the edit list:
 
 ```rust
@@ -155,6 +162,11 @@ to show one at a random moment, on average and at most.
 | 16 s, 1 to 2 s | 4.3, 11 | -15.8 % | -12.7 % | -9.2 % |
 | **16 s, 1 to 4 s** | **5.8, 21** | **-19.0 %** | **-15.8 %** | **-11.7 %** |
 | 32 s, 1 to 4 s | 6.2, 21 | -20.8 % | -17.1 % | -12.3 % |
+| 16 s, every 4 s, small every 1 s | 4.4, 7 | -18.0 % | -13.9 % | -10.6 % |
+| **32 s, every 4 s, small every 1 s** | **4.5, 7** | **-19.8 %** | **-15.1 %** | **-10.5 %** |
+
+**Which to choose:** two levels if stills must come quickly, or are taken often: a third of the decoding at worst for 1 to 2 %
+more bits. One level if size matters most, or the cameras are body-worn, where small anchors cost 3 to 5 % more.
 
 By kind of camera, 16 s keys and anchors 1 to 4 s apart:
 
@@ -163,6 +175,9 @@ By kind of camera, 16 s keys and anchors 1 to 4 s apart:
 | AV1 `faster` | -30.7 % | -15.9 % | -1.1 % |
 | AV1 `medium` | -27.9 % | -12.9 % | +2.8 % |
 | H.264 `veryfast` | -21.7 % | -5.4 % | +0.9 % |
+| AV1 `faster`, two levels | -31.4 % | -16.2 % | +3.8 % |
+| AV1 `medium`, two levels | -27.7 % | -11.3 % | +8.1 % |
+| H.264 `veryfast`, two levels | -21.1 % | -6.4 % | +4.3 % |
 
 By rate mode, the same setting against 4 s keys in the same mode:
 
@@ -170,6 +185,8 @@ By rate mode, the same setting against 4 s keys in the same mode:
 |---|---|---|
 | Held quality (`--quality`) | -15.2 % (body-worn +1.9 %) | -13.2 % (body-worn +0.1 %) |
 | Set bitrate, 30 s buffer | -2.1 % (worst clip +8 %) | -1.1 % (worst clip +14 %) |
+| Held quality, two levels | -14.2 % (body-worn +7.1 %) | -12.1 % (body-worn +3.5 %) |
+| Set bitrate, 30 s buffer, two levels | -2.9 % (worst clip +11 %) | -2.9 % (worst clip +15 %) |
 
 **CPU:** on a shared, busy machine, so roughly: AV1 `faster` took 9 % less than with a key every 4 seconds and H.264
 `veryfast` 4 % more. Without anchors the encoder does no extra work.
