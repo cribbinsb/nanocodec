@@ -593,6 +593,7 @@ impl VvcParams {
     /// The SPS's optional tools.
     fn tools(&self) -> headers::Tools {
         headers::Tools {
+            keeps_anchor: false,
             alf: self.alf >= 0.5,
             isp: self.isp >= 0.5,
             dep_quant: self.dep_quant >= 0.5,

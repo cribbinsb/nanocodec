@@ -582,6 +582,7 @@ fn no_packet() -> SentUnit {
             rate_misprediction: None,
             context_saved: false,
             anchor: false,
+            small_anchor: false,
         },
         layers: Vec::new(),
         codes: Vec::new(),

@@ -26,11 +26,14 @@
 //!   to the next key every list is placed by commands, as the decoder's initial
 //!   lists may start with a picture the model does not have.
 
+use std::ops::Range;
+
 use nc_encoder::{FramePlan, FrameReferences, FrameType, MAX_REFERENCE_SLOTS};
 
 use super::{
-    IDR_LONG_TERM_FRAME_IDX, LONG_TERM_EXTRA_FRAMES, ListModification, MARK_LONG_TERM_FRAME_IDX,
-    Marking, NAL_REF_IDC_BASE, NAL_REF_IDC_NONE, PictureReferences, Release, nal_ref_idc,
+    ANCHOR_LONG_TERM_FRAME_IDX, IDR_LONG_TERM_FRAME_IDX, LONG_TERM_EXTRA_FRAMES, ListModification,
+    MARK_LONG_TERM_FRAME_IDX, Marking, NAL_REF_IDC_BASE, NAL_REF_IDC_NONE, PictureReferences,
+    Release, nal_ref_idc,
 };
 use crate::params::MAX_FRAME_NUM;
 
@@ -60,8 +63,12 @@ struct Held {
 /// The model of the buffer (module notes).
 #[derive(Debug, Clone)]
 pub struct ReorderedReferences {
-    /// The slot of the long-term picture, in a stream that has one.
-    long_term_slot: Option<usize>,
+    /// The slots of the long-term pictures: the engine's long-term slot and, with small
+    /// anchors, the last anchor's after it, which must outlive the gap in `frame_num` a
+    /// reader leaves who goes on at a small one.
+    long_term_slots: Range<usize>,
+    /// Slices carry order counts: pictures may be coded before the one shown before them.
+    counts_order: bool,
     /// `max_num_ref_frames`.
     max_frames: usize,
     /// The pictures held, in coding order.
@@ -78,14 +85,19 @@ pub struct ReorderedReferences {
 }
 
 impl ReorderedReferences {
-    /// An empty buffer for a structure of `structure_slots` slots, and a
-    /// long-term picture in slot `long_term_slot` beside them.
+    /// An empty buffer for a structure of `structure_slots` slots, and
+    /// long-term pictures in `long_term_slots` beside them.
     #[must_use]
-    pub fn new(long_term_slot: Option<usize>, structure_slots: usize) -> Self {
-        let extra = long_term_slot.map_or(0, |_| LONG_TERM_EXTRA_FRAMES);
+    pub fn new(long_term_slots: Range<usize>, structure_slots: usize, counts_order: bool) -> Self {
+        let extra = if long_term_slots.is_empty() {
+            0
+        } else {
+            LONG_TERM_EXTRA_FRAMES
+        };
         let max_frames = structure_slots + extra;
         Self {
-            long_term_slot,
+            long_term_slots,
+            counts_order,
             max_frames,
             held: Vec::with_capacity(max_frames),
             slots: [0; MAX_REFERENCE_SLOTS],
@@ -101,9 +113,15 @@ impl ReorderedReferences {
             return self.key();
         }
         let refs = &plan.references;
-        if refs.is_recovery() {
+        if (self.long_term_slots.clone()).contains(&refs.reference.slot) {
             self.after_loss = true;
-            self.held.retain(|held| held.long_term.is_some());
+            // A mark releases by command, not by the window, so of the short-term pictures
+            // a decoder still has it must name one to make room; the last is there for
+            // every reader (one who left it out has a frame in the gap's place).
+            let marks = (self.long_term_slots.clone()).any(|slot| refs.refresh.contains(slot));
+            let last = self.last;
+            self.held
+                .retain(|held| held.long_term.is_some() || (marks && held.number == last));
         }
         let order_count = self.count_order(refs);
         let number = self.last + 1;
@@ -117,7 +135,7 @@ impl ReorderedReferences {
             active_references: 1,
             second_modification: None,
             list1_modification: None,
-            order_count: Some(order_count),
+            order_count: self.counts_order.then_some(order_count),
             following_is_short_term: false,
             marking: Marking::ShortTerm,
         };
@@ -131,7 +149,7 @@ impl ReorderedReferences {
             let list = self.p_list();
             if let Some(second) = second {
                 coded.active_references = 2;
-                if !list.starts_with(&[first, second]) {
+                if self.after_loss || !list.starts_with(&[first, second]) {
                     coded.list_modification = Some(self.command(first, number));
                     coded.second_modification = Some(self.command(second, number));
                     debug_assert!(
@@ -150,7 +168,7 @@ impl ReorderedReferences {
     }
 
     fn key(&mut self) -> PictureReferences {
-        let long_term = self.long_term_slot.is_some();
+        let long_term = !self.long_term_slots.is_empty();
         self.held.clear();
         self.held.push(Held {
             number: 0,
@@ -162,7 +180,7 @@ impl ReorderedReferences {
         self.last_order_count = 0;
         self.after_loss = false;
         PictureReferences {
-            order_count: Some(0),
+            order_count: self.counts_order.then_some(0),
             ..PictureReferences::key(long_term)
         }
     }
@@ -259,14 +277,14 @@ impl ReorderedReferences {
         let needed: Vec<u32> = (0..MAX_REFERENCE_SLOTS)
             .filter(|&slot| {
                 !refs.refresh.contains(slot)
-                    && (refs.kept.contains(slot) || self.long_term_slot == Some(slot))
+                    && (refs.kept.contains(slot) || self.long_term_slots.contains(&slot))
             })
             .map(|slot| self.slots[slot])
             .collect();
         let needs = |held: &Held| needed.contains(&held.number);
-        let marks = self
-            .long_term_slot
-            .is_some_and(|slot| refs.refresh.contains(slot));
+        let marked = (self.long_term_slots.clone()).find(|&slot| refs.refresh.contains(slot));
+        let marks = marked.is_some();
+        let long_term = marked.map(|slot| self.mark_index(slot));
         // The window removes the oldest short-term picture of a full buffer.
         let full = self.held.len() == self.max_frames;
         let removed = self.short_terms().next().copied().filter(|_| full);
@@ -284,11 +302,14 @@ impl ReorderedReferences {
             self.held.retain(|&held| Some(held) != removed);
             None
         } else {
-            let (keep, released): (Vec<_>, Vec<_>) = self.held.iter().partition(|held| needs(held));
+            let (keep, mut released): (Vec<_>, Vec<_>) =
+                self.held.iter().partition(|held| needs(held));
             self.held = keep;
+            // The picture that takes its index releases it (§8.2.5.4.6), and a reader who
+            // left it out has none to release.
+            released.retain(|held| held.long_term.is_none() || held.long_term != long_term);
             Some(Self::release(&released, number))
         };
-        let long_term = marks.then(|| self.free_index());
         debug_assert!(self.held.len() < self.max_frames, "the buffer overflows");
         self.held.push(Held {
             number,
@@ -322,10 +343,14 @@ impl ReorderedReferences {
         release
     }
 
-    /// The index a mark takes: the one no held picture has. A mark is a base
+    /// The index a mark in `slot` takes: an anchor kept for small ones always the same; the
+    /// long-term reference the one no held picture has. Its mark is a base
     /// picture, which leaves one slot of the structure, so at most one
     /// earlier long-term picture is still held.
-    fn free_index(&self) -> u32 {
+    fn mark_index(&self, slot: usize) -> u32 {
+        if slot > self.long_term_slots.start {
+            return ANCHOR_LONG_TERM_FRAME_IDX;
+        }
         MARK_LONG_TERM_FRAME_IDX
             .into_iter()
             .find(|&idx| self.held.iter().all(|held| held.long_term != Some(idx)))
@@ -494,9 +519,9 @@ mod tests {
     fn a_receiver_finds_the_references_across_any_switch() {
         for (seed, long_term) in [(1, false), (2, true), (3, true)] {
             let mut draws = SplitMix64::new(seed);
-            let slot = long_term.then_some(LONG_TERM_SLOT);
+            let slot = LONG_TERM_SLOT..LONG_TERM_SLOT + usize::from(long_term);
             let mut structure = TemporalStructure::adaptive(3).with_delay(None, true);
-            let mut sender = ReorderedReferences::new(slot, STRUCTURE_SLOTS);
+            let mut sender = ReorderedReferences::new(slot, STRUCTURE_SLOTS, true);
             let mut receiver = Receiver {
                 max_frames: sender.max_frames,
                 ..Receiver::default()

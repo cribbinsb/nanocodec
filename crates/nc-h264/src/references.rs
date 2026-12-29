@@ -68,6 +68,8 @@
 //!   order, B slices, and a long-term picture later pictures may still read
 //!   once it is replaced are `reordered.rs`'s, a model of the whole buffer.
 
+use std::ops::Range;
+
 use nc_common::decode::{DecodeError, annex_b_units};
 use nc_encoder::{FramePlan, FrameReferences, FrameType, MAX_REFERENCE_SLOTS, SlotMask};
 
@@ -91,6 +93,8 @@ pub const NAL_REF_IDC_NONE: u8 = 0;
 pub const IDR_LONG_TERM_FRAME_IDX: u32 = 0;
 /// The two `LongTermFrameIdx` values marks alternate between.
 const MARK_LONG_TERM_FRAME_IDX: [u32; 2] = [1, 2];
+/// The index of the last anchor, kept for small ones (`ltr.anchor_levels`).
+const ANCHOR_LONG_TERM_FRAME_IDX: u32 = MARK_LONG_TERM_FRAME_IDX[0];
 /// `MaxLongTermFrameIdx + 1` once a picture was marked (MMCO 4).
 pub const LONG_TERM_FRAME_INDICES: u32 = 3;
 /// DPB frames beside the structure's with a long-term reference: the
@@ -417,19 +421,24 @@ impl LongTermDpb {
 pub enum StreamReferences {
     /// Every picture is shown before the one coded next.
     InOrder(ReferenceTracker),
-    /// Some are not.
+    /// Some are not, or two pictures are kept beside the structure's.
     Reordered(ReorderedReferences),
 }
 
 impl StreamReferences {
-    /// An empty buffer of `structure_slots` slots and, in slot
-    /// `long_term_slot`, a long-term picture beside them.
+    /// An empty buffer of `structure_slots` slots and, in `long_term_slots`
+    /// (at most two), long-term pictures beside them.
     #[must_use]
-    pub fn new(reordering: bool, long_term_slot: Option<usize>, structure_slots: usize) -> Self {
-        if reordering {
-            Self::Reordered(ReorderedReferences::new(long_term_slot, structure_slots))
+    pub fn new(reordering: bool, long_term_slots: Range<usize>, structure_slots: usize) -> Self {
+        if reordering || long_term_slots.len() > 1 {
+            Self::Reordered(ReorderedReferences::new(
+                long_term_slots,
+                structure_slots,
+                reordering,
+            ))
         } else {
-            Self::InOrder(ReferenceTracker::new(long_term_slot, structure_slots))
+            let slot = (!long_term_slots.is_empty()).then_some(long_term_slots.start);
+            Self::InOrder(ReferenceTracker::new(slot, structure_slots))
         }
     }
 

@@ -197,6 +197,10 @@ pub struct FrameMetadata {
     /// the last key frame alone, and nothing after it reads anything between the
     /// two. A reader may decode that key and go on here.
     pub anchor: bool,
+    /// The frame is a small anchor (`ltr.anchor_levels` 2): the same, but it reads the last
+    /// [`Self::anchor`] after that key alone. A reader may decode the key, that anchor and
+    /// go on here.
+    pub small_anchor: bool,
     /// Rate control coded the frame far from its own prediction
     /// (`rate_control/misprediction.rs`): a loud diagnostic, `None` within
     /// the band, without rate control, and on spatial units (whose layers'
@@ -607,12 +611,15 @@ struct FrameSchedule {
 }
 
 /// The frame's structure decisions once analysed (`frame_schedule.rs`).
+#[allow(clippy::struct_excessive_bools)] // independent facts, each read on its own
 struct FrameDecision {
     frame_type: FrameType,
     key: bool,
     recovery: bool,
     /// The recovery is an anchor (`ltr.anchor_interval`).
     anchor: bool,
+    /// It is a small one (`ltr.anchor_levels`).
+    small_anchor: bool,
     references: FrameReferences,
     /// The cadence depth of an analysed frame (`block_plan.rs`).
     depth: Option<f64>,

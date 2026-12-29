@@ -65,6 +65,7 @@
     only the last key frame, so key frames can be rare: a reader decodes the key, the last anchor before the wanted picture and
     what follows it. Anchors are at least that many frames apart and at most <code>ltr.anchor_max_interval</code> (four times as
     many unless given): close together where little changes, further apart where the picture moves. A new scene gets a new key.
+    <code>ltr.anchor_levels=2</code> adds small anchors between them, which read the last anchor, so fewer frames are decoded.
     The stream does not mark anchors, so keep the list <code>--anchor-log</code> writes:</p>
 <pre class="run"><code>nanocodec encode --codec av1 --input in.yuv --width 640 --height 360 --fps 30 --frames 150 \
   --quality 120 --max-bitrate 2000 --intra-period 240 --param ltr.anchor_interval=15 \

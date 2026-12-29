@@ -39,6 +39,7 @@ pub(super) fn sequence_tools(params: &VvcParams, config: &EncoderConfig) -> (boo
     let tools = headers::Tools {
         long_term_refs: long_term,
         output_delay: nc_encoder::delays_output(&config.params),
+        keeps_anchor: nc_encoder::small_anchors_requested(&config.params),
         // GDR pictures start the sweeps of an encoder created with intra
         // refresh; the engine refuses a sweep switched on later
         // (`intra_refresh_can_start`), which would code trailing pictures

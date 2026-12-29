@@ -36,6 +36,10 @@
 //! `ltr.anchor_max_interval` where they are not, and a key that no longer helps them is
 //! renewed before its time (`anchor_schedule.rs`).
 //!
+//! With `ltr.anchor_levels` 2 a longer gap is filled with small anchors, which read the last
+//! anchor alone (it is kept in the slot after the key's) and are otherwise the same: a reader
+//! then decodes the key, that anchor, the small one, and what follows it.
+//!
 //! Frame indices are the coded-frame indices of `FrameMetadata::index`.
 
 use nc_analysis::link::{ReferenceLink, SlotMask};
@@ -66,6 +70,13 @@ pub fn configured_long_term_slot(config: &EncoderConfig) -> usize {
     } else {
         long_term_slot(config.temporal_layers)
     }
+}
+
+/// The slot after the kept frames of the stream `config` describes: the long-term one and,
+/// with small anchors, the last anchor.
+#[must_use]
+pub fn kept_slots_end(config: &EncoderConfig) -> usize {
+    configured_long_term_slot(config) + 1 + usize::from(small_anchors_requested(&config.params))
 }
 
 /// Oldest frame any reference may name, in frames. Codecs size their
@@ -107,6 +118,14 @@ pub fn anchors_requested(params: &ParamOverrides) -> bool {
     LtrParams::from_overrides(params).anchor_interval.round() as u32 > 0
 }
 
+/// Whether `params` ask for small anchors (`ltr.anchor_levels` 2) and leave gaps for them.
+#[must_use]
+pub fn small_anchors_requested(params: &ParamOverrides) -> bool {
+    let ltr = LtrParams::from_overrides(params);
+    let gaps = (ltr.anchor_max_interval - ltr.anchor_interval).abs() >= 0.5;
+    anchors_requested(params) && ltr.anchor_levels >= 1.5 && gaps
+}
+
 /// Farthest back, in coded frames, the reference of any frame
 /// (`FrameReferences::reference`) of a stream configured by `config`
 /// reaches: the structure's longest distance and, with a long-term
@@ -140,8 +159,18 @@ pub(crate) enum LtrAction {
     /// Predict it from the acknowledged LTR (a loss was reported), or as an
     /// anchor from the key.
     Recover,
+    /// Code it as a small anchor, from the last anchor.
+    Small,
     /// Code a key frame (a loss was reported and no LTR can recover it).
     Key,
+}
+
+impl LtrAction {
+    /// Whether the frame restarts the layer pattern: nothing after it reads the short-term
+    /// frames before it.
+    pub fn restarts(self) -> bool {
+        matches!(self, Self::Recover | Self::Small)
+    }
 }
 
 /// The LTR state between frames.
@@ -168,6 +197,10 @@ pub(crate) struct LongTermReference {
     /// When anchors come, in a stream with them: the LTR is then the last key
     /// frame and nothing else is marked.
     anchors: Option<AnchorSchedule>,
+    /// Whether small anchors read the last anchor, kept in the next slot.
+    small: bool,
+    /// Index of the last key or anchor, where small ones read it.
+    last_anchor: u64,
 }
 
 impl LongTermReference {
@@ -184,6 +217,8 @@ impl LongTermReference {
             lost: None,
             base_step: 1,
             anchors: None,
+            small: false,
+            last_anchor: 0,
         }
     }
 
@@ -196,6 +231,15 @@ impl LongTermReference {
             // The key frames due come by themselves; this is for a longer interval.
             age_limit: MAX_REFERENCE_AGE,
             ..Self::new(1, slot, intra_period)
+        }
+    }
+
+    /// With small anchors between the anchors.
+    pub fn with_small_anchors(self) -> Self {
+        Self {
+            anchors: self.anchors.map(AnchorSchedule::with_small),
+            small: true,
+            ..self
         }
     }
 
@@ -248,11 +292,7 @@ impl LongTermReference {
     /// The key frame anchors read, from frame `index`, in a stream with them.
     pub fn key_link(&self, index: u64) -> Option<ReferenceLink> {
         let held = self.held.filter(|_| self.codes_anchors())?;
-        let distance = u32::try_from(index.saturating_sub(held)).ok()?;
-        Some(ReferenceLink {
-            slot: self.slot,
-            distance: distance.max(1),
-        })
+        Some(link(self.slot, held, index))
     }
 
     /// Whether the key frame anchors read is too old at frame `index` for a later
@@ -285,6 +325,7 @@ impl LongTermReference {
                 match self.anchor_due(index) {
                     Some(Due::Key) => LtrAction::Key,
                     Some(Due::Anchor) => LtrAction::Recover,
+                    Some(Due::Small) => LtrAction::Small,
                     None => LtrAction::None,
                 }
             };
@@ -320,26 +361,37 @@ impl LongTermReference {
         &self,
         action: LtrAction,
         index: u64,
-        references: FrameReferences,
+        mut references: FrameReferences,
     ) -> FrameReferences {
+        if self.small && action != LtrAction::Recover {
+            references.kept.0 |= SlotMask::only(self.slot + 1).0;
+        }
         match action {
             LtrAction::None | LtrAction::Key => references,
             LtrAction::Mark => FrameReferences {
                 refresh: SlotMask(references.refresh.0 | SlotMask::only(self.slot).0),
                 ..references
             },
-            LtrAction::Recover => FrameReferences {
-                reference: ReferenceLink {
-                    slot: self.slot,
-                    distance: u32::try_from(index - self.held.unwrap_or(index))
-                        .unwrap_or(u32::MAX)
-                        .max(1),
-                },
-                // Every short-term slot: the frames they held may be lost.
-                refresh: SlotMask((1 << self.slot) - 1),
+            LtrAction::Recover => {
+                // An anchor stays for the small ones after it.
+                let kept = if self.small { 1 << (self.slot + 1) } else { 0 };
+                FrameReferences {
+                    reference: link(self.slot, self.held.unwrap_or(index), index),
+                    refresh: SlotMask(self.short_term().0 | kept),
+                    ..references
+                }
+            }
+            LtrAction::Small => FrameReferences {
+                reference: link(self.slot + 1, self.last_anchor, index),
+                refresh: self.short_term(),
                 ..references
             },
         }
+    }
+
+    /// Every short-term slot, which a restart refreshes: the frames they held may be lost.
+    fn short_term(&self) -> SlotMask {
+        SlotMask((1 << self.slot) - 1)
     }
 
     /// Whether its recovery frames are anchors (`ltr.anchor_interval`).
@@ -355,11 +407,18 @@ impl LongTermReference {
             self.acknowledged = false;
             self.last_mark = index;
         }
-        if key || action == LtrAction::Recover {
-            self.lost = None;
-            if let Some(schedule) = self.anchors.as_mut() {
-                schedule.coded(index, key);
-            }
+        let place = match action {
+            _ if key => Due::Key,
+            LtrAction::Recover => Due::Anchor,
+            LtrAction::Small => Due::Small,
+            _ => return,
+        };
+        self.lost = None;
+        if place != Due::Small {
+            self.last_anchor = index;
+        }
+        if let Some(schedule) = self.anchors.as_mut() {
+            schedule.coded(index, place);
         }
     }
 
@@ -368,6 +427,15 @@ impl LongTermReference {
     /// structure are ever dropped).
     pub fn protects(&self, index: u64) -> bool {
         self.action(index, true) != LtrAction::None
+    }
+}
+
+/// The frame `held` in `slot`, as frame `index` names it.
+fn link(slot: usize, held: u64, index: u64) -> ReferenceLink {
+    let distance = u32::try_from(index.saturating_sub(held)).unwrap_or(u32::MAX);
+    ReferenceLink {
+        slot,
+        distance: distance.max(1),
     }
 }
 

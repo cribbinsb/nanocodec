@@ -271,6 +271,132 @@ fn check_spreading<B: CodecBackend>(codec: Codec) {
     }
 }
 
+/// Small anchors: the key, the last anchor and everything from a small one on, and the key
+/// and everything from an anchor on, decode as coded, whatever the structure.
+fn check_small<B: CodecBackend>(codec: Codec) {
+    let layouts: [(&str, &[(&str, f32)]); 6] = [
+        ("flat", &[("layers.count", 1.)]),
+        ("L1T3", &[("layers.count", 3.), ("layers.adaptive", 0.)]),
+        (
+            "second reference",
+            &[("layers.count", 1.), ("refs.second", 1.)],
+        ),
+        (
+            "a frame of delay",
+            &[("layers.count", 1.), ("structure.delay_frames", 1.)],
+        ),
+        (
+            "L1T3, second reference",
+            &[
+                ("layers.count", 3.),
+                ("layers.adaptive", 0.),
+                ("refs.second", 2.),
+            ],
+        ),
+        (
+            "a frame of delay, second reference",
+            &[
+                ("layers.count", 1.),
+                ("structure.delay_frames", 1.),
+                ("refs.second", 1.),
+            ],
+        ),
+    ];
+    for (name, layout) in layouts {
+        for rate in [false, true] {
+            let case = format!("{codec:?} {name}, rate control {rate}");
+            let mut config = config(codec, layout);
+            config
+                .params
+                .set("ltr.anchor_max_interval", FAR_ANCHORS as f32);
+            config.params.set("ltr.anchor_levels", 2.);
+            let coded = code_in_order::<B>(config, rate, SMALL_INPUTS);
+            let (mut key, mut anchor, mut small) = (0, 0, 0);
+            for (at, c) in coded.iter().enumerate() {
+                let metadata = &c.frame.metadata;
+                let mut kept = vec![&coded[key]];
+                if metadata.frame_type == FrameType::Key {
+                    (key, anchor) = (at, at);
+                    continue;
+                } else if metadata.anchor {
+                    anchor = at;
+                } else if metadata.small_anchor {
+                    small += 1;
+                    if anchor > key {
+                        kept.push(&coded[anchor]);
+                    }
+                } else {
+                    continue;
+                }
+                kept.extend(&coded[at..]);
+                let shown = delayed_decoded(codec, kept.iter().map(|c| &c.frame.data[..]));
+                kept.sort_by_key(|c| c.frame.metadata.input);
+                assert_eq!(shown.len(), kept.len(), "{case}, from {at}");
+                for (picture, c) in shown.iter().zip(kept) {
+                    let input = c.frame.metadata.input;
+                    assert!(*picture == c.recon, "{case}, from {at}: input {input}");
+                }
+            }
+            assert!(small >= 2 && anchor > key, "{case}: {small} small ones");
+        }
+    }
+}
+
+/// Enough for both kinds after most keys.
+const SMALL_INPUTS: usize = 90;
+/// Inputs in which every row of [`changing`] is replaced once.
+const CHANGE_PERIOD: usize = 12;
+
+/// A picture some rows of which every input replaces, for good: the older a picture, the
+/// less of this one it shows.
+fn changing(input: usize) -> nc_common::Picture {
+    let mut picture = frame(0);
+    let mut luma = picture.plane_mut(nc_common::PlaneIndex::Y).view_mut();
+    let height = luma.height();
+    for y in 0..height {
+        let turn = y * CHANGE_PERIOD / height;
+        let replaced = (input + CHANGE_PERIOD - turn) / CHANGE_PERIOD;
+        for (x, sample) in luma.row_mut(y).iter_mut().enumerate() {
+            let cell = (x / 4) * 31 + (y / 4) * 57 + replaced * 101;
+            *sample = 40 + (cell * cell % 173) as u8;
+        }
+    }
+    picture
+}
+
+/// The coded frames, in coding order.
+fn code_in_order<B: CodecBackend>(config: EncoderConfig, rate: bool, inputs: usize) -> Vec<Coded> {
+    let mut encoder = Encoder::<B>::new_delayed(config).unwrap();
+    if rate {
+        encoder
+            .set_rate_control(RateControlConfig::new(100_000))
+            .unwrap();
+    }
+    let mut coded = Vec::new();
+    let mut take = |encoder: &Encoder<B>, frame: Option<EncodedFrame>| {
+        let recon = picture_bytes(encoder.reconstruction());
+        let more = frame.is_some();
+        coded.extend(frame.map(|frame| Coded { frame, recon }));
+        more
+    };
+    for input in 0..inputs {
+        let source = changing(input);
+        let first = encoder
+            .encode_delayed(&RawFrame::from_picture(&source), None)
+            .unwrap();
+        take(&encoder, first);
+        loop {
+            let waiting = encoder.encode_waiting();
+            if !take(&encoder, waiting) {
+                break;
+            }
+        }
+    }
+    let last = encoder.finish_delayed();
+    take(&encoder, last);
+    coded
+}
+
 #[test]
 fn h264_goes_on_at_every_anchor() {
     check::<nc_h264::H264Backend>(Codec::H264);
@@ -311,6 +437,36 @@ fn av2_goes_on_at_every_anchor() {
     check::<nc_av2::Av2Backend>(Codec::Av2);
     check_delayed::<nc_av2::Av2Backend>(Codec::Av2);
     check_spreading::<nc_av2::Av2Backend>(Codec::Av2);
+}
+
+#[test]
+fn h264_goes_on_at_every_small_anchor() {
+    check_small::<nc_h264::H264Backend>(Codec::H264);
+}
+
+#[test]
+fn hevc_goes_on_at_every_small_anchor() {
+    check_small::<nc_hevc::HevcBackend>(Codec::Hevc);
+}
+
+#[test]
+fn vvc_goes_on_at_every_small_anchor() {
+    check_small::<nc_vvc::VvcBackend>(Codec::Vvc);
+}
+
+#[test]
+fn av1_goes_on_at_every_small_anchor() {
+    check_small::<nc_av1::Av1Backend>(Codec::Av1);
+}
+
+#[test]
+fn vp9_goes_on_at_every_small_anchor() {
+    check_small::<nc_vp9::Vp9Backend>(Codec::Vp9);
+}
+
+#[test]
+fn av2_goes_on_at_every_small_anchor() {
+    check_small::<nc_av2::Av2Backend>(Codec::Av2);
 }
 
 /// A new scene that then stands still, its repeats coded as frames, renews the key too.

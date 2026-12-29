@@ -60,7 +60,7 @@ def report_anchors(clips: list[dict], curves: dict) -> None:
         print(f"{codec} {preset}, against a key every {KEY_SECONDS} s")
         for key, *anchor in ANCHOR_LAYOUTS:
             arm = (codec, preset, 0, key, "full", anchor_name(*anchor) or "qp")
-            print(f"  key {key:2} s, {anchor_name(*anchor):9} {pictures_decoded(curves, arm, clips)}  "
+            print(f"  key {key:2} s, {anchor_name(*anchor):15} {pictures_decoded(curves, arm, clips)}  "
                   f"{compare(curves, base, arm, clips)}")
     for codec, preset in FOCUS:
         for mode in ("cbr30s", "quality"):

@@ -24,7 +24,7 @@ impl<B: CodecBackend> Encoder<B> {
         let on_schedule = self.periodic_key();
         let key_horizon = self.key_horizon(scheduled == FrameType::Key && !on_schedule);
         // A recovery frame restarts the layer pattern, as a key frame does.
-        let recovery = ltr_action == LtrAction::Recover;
+        let recovery = ltr_action.restarts();
         let anchor = recovery && self.codes_anchors();
         // A plugged controller chooses the stretch's structure before it is
         // planned (`plugged_structure.rs`).
@@ -157,7 +157,8 @@ impl<B: CodecBackend> Encoder<B> {
             frame_type,
             key,
             recovery,
-            anchor: recovery && self.codes_anchors(),
+            anchor: ltr_action == LtrAction::Recover && self.codes_anchors(),
+            small_anchor: ltr_action == LtrAction::Small,
             references,
             depth,
             referenced,

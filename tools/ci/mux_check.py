@@ -102,10 +102,10 @@ def cases() -> list[Case]:
                         Case(**base, delay=True, given_dts=True)]
                 out += [Case(**base, rotate=turn) for turn in (90, 180, 270)]
                 if container == "mp4":
-                    # Not from a picture VP9 only shows again (28 in the first stream with a delay, 27
-                    # in the one with anchors): FFmpeg leaves it out with the hidden packet it came in.
+                    # Not from a picture VP9 only shows again (28 in both streams with a delay):
+                    # FFmpeg leaves it out with the hidden packet it came in.
                     out += [Case(**base, start=27, sound=sound), Case(**base, start=27, delay=True),
-                            Case(**base, start=27, anchors=True), Case(**base, start=28, anchors=True, delay=True)]
+                            Case(**base, start=27, anchors=True), Case(**base, start=29, anchors=True, delay=True)]
                     # Over the key at 40; and one picture for a moment.
                     out += [Case(**base, start=27, end=47, anchors=True, delay=delay) for delay in (False, True)
                             if not (delay and codec == "vp9")]

@@ -144,12 +144,14 @@ pub(super) fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     let timing = headers::read_sps_timing(&mut r)?;
     let colour = read_colour(&mut r)?;
     // The DPB size says whether the stream keeps the long-term slot's
-    // picture, and the POC LSB length whether it is held long; the other
-    // tool flags were read above.
-    let tools = [false, true]
+    // picture and an anchor beside it, and the POC LSB length whether it is
+    // held long; the other tool flags were read above.
+    let kept = [(false, false), (true, false), (true, true)];
+    let tools = kept
         .into_iter()
-        .flat_map(|listed| [(listed, false), (listed, true)])
-        .map(|(listed, held)| headers::Tools {
+        .flat_map(|kept| [(kept, false), (kept, true)])
+        .map(|((listed, keeps_anchor), held)| headers::Tools {
+            keeps_anchor,
             gdr,
             ..tools.with_long_term_slot(listed, held)
         })

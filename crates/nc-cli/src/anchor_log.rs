@@ -1,5 +1,5 @@
-//! `--anchor-log`: where a reader may begin. One CSV row `frame,kind` for every key frame
-//! and anchor (`nc_encoder::FrameMetadata::anchor`), `frame` counting input frames: the
+//! `--anchor-log`: where a reader may begin. One CSV row `frame,kind` for every key frame,
+//! anchor and small anchor (`nc_encoder::FrameMetadata::anchor`, `small_anchor`), `frame` counting input frames: the
 //! stream itself does not say which of its pictures are anchors.
 
 use std::io::Write;
@@ -23,10 +23,11 @@ impl AnchorLog {
 
     /// A unit whose picture is `shows` was written. Rows are few: each is flushed.
     pub(crate) fn write(&mut self, shows: &FrameMetadata) -> Result<(), String> {
-        let kind = match (&shows.frame_type, shows.anchor) {
-            (FrameType::Key, _) => "key",
-            (_, true) => "anchor",
-            _ => return Ok(()),
+        let kind = match &shows.frame_type {
+            FrameType::Key => "key",
+            _ if shows.anchor => "anchor",
+            _ if shows.small_anchor => "small_anchor",
+            FrameType::Inter => return Ok(()),
         };
         let Some(out) = &mut self.0 else {
             return Ok(());

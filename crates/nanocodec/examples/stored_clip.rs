@@ -55,11 +55,13 @@ fn draw(index: usize) -> Vec<u8> {
     frame
 }
 
-/// Record: a key at most every 16 seconds, anchors 1 to 4 seconds apart, a held quality.
+/// Record: a key at most every 16 seconds, anchors every 4 with small ones every
+/// second between them, a held quality.
 fn record() -> Result<(Vec<PacketEntry>, Vec<Stored>), Box<dyn Error>> {
     let mut params = preset_params(Codec::Av1, 1, "faster")?;
     params.set("ltr.anchor_interval", 5.0);
     params.set("ltr.anchor_max_interval", 20.0);
+    params.set("ltr.anchor_levels", 2.0);
     let mut encoder = Encoder::<Av1Backend>::new(EncoderConfig {
         codec: Codec::Av1,
         width: WIDTH,
@@ -87,6 +89,7 @@ fn record() -> Result<(Vec<PacketEntry>, Vec<Stored>), Box<dyn Error>> {
                 kind: match (&unit.shows.frame_type, unit.shows.anchor) {
                     (FrameType::Key, _) => PacketKind::Key,
                     (_, true) => PacketKind::Anchor,
+                    _ if unit.shows.small_anchor => PacketKind::SmallAnchor,
                     _ => PacketKind::Other,
                 },
             });

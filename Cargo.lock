@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-av1",
  "nanocodec-av2",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-analysis"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-analysis",
  "nanocodec-common",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-av1"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-av2"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-capi"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-av1",
  "nanocodec-common",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-cli"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "memmap2",
  "nanocodec-av1",
@@ -114,14 +114,14 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-common"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "nanocodec-decoder"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-av1",
  "nanocodec-av2",
@@ -136,14 +136,14 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-dsp"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-common",
 ]
 
 [[package]]
 name = "nanocodec-encoder"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-analysis",
  "nanocodec-common",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-h264"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-hevc"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -171,21 +171,21 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-mux"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-common",
 ]
 
 [[package]]
 name = "nanocodec-rtp"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-common",
 ]
 
 [[package]]
 name = "nanocodec-vp9"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-vvc"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-web"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-av1",
  "nanocodec-av2",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "nc-checkasm"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "nanocodec-av1",
  "nanocodec-common",

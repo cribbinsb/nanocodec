@@ -371,6 +371,7 @@ pub(super) fn coded_frame(
             references: decision.referenced,
             context_saved: decision.references.context.save.is_some(),
             anchor: decision.anchor,
+            small_anchor: decision.small_anchor,
             rate_misprediction,
         },
         layers: Vec::new(),
