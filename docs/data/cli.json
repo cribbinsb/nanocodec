@@ -62,7 +62,7 @@
     {"flag": "--rate-log", "value": "FILE", "help": "With --bitrate: one CSV row per frame of rate control's state."},
     {"flag": "--sse-log", "value": "FILE", "help": "Per-plane squared error of every shown picture against --sse-reference (CSV)."},
     {"flag": "--sse-reference", "value": "PATH", "help": "The reference frames for --sse-log."},
-    {"flag": "--anchor-log", "value": "FILE", "help": "CSV of the key frames and anchors (ltr.anchor_interval): where a reader may begin."},
+    {"flag": "--anchor-log", "value": "FILE", "help": "CSV of the key frames, anchors and small anchors (ltr.anchor_interval, ltr.anchor_levels): where a reader may begin."},
     {"flag": "--layer-md5", "value": "FILE", "help": "CSV of each layer picture's size, bytes and MD5."},
     {"flag": "--spatial-stats", "value": "FILE", "help": "JSON summary of per-layer bytes, rates and references."},
     {"flag": "--simulate-loss", "value": "FRAME[:LAYER]", "help": "Report frame FRAME (or spatial layer LAYER of it) lost; every other frame is acknowledged."}]}]},
